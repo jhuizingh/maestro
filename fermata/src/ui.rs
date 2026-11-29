@@ -1,6 +1,7 @@
 //! Rendering. Pure functions of `App` state.
 use crate::api::{Badge, Decision, DecisionStatus, EntryKind, Session, Task};
 use crate::app::{App, DecisionRow, Filter, Scope, View};
+use crate::sort;
 use crate::theme::{self, Marks};
 use crate::util::{parse_ts, rel_age, truncate};
 use chrono::Utc;
@@ -196,7 +197,7 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
     }
     let keys = match app.view {
         View::Tasks => {
-            "j/k move · / filter · Enter detail · o/e/p/c open ticket/epic/PR/CI · w session · : input · * / + pin · r refresh · u mine/everyone · M mode · C context · ? help · q quit"
+            "j/k move · / filter · S sort · Enter detail · o/e/p/c open ticket/epic/PR/CI · w session · : input · * / + pin · r refresh · u mine/everyone · M mode · C context · ? help · q quit"
         }
         View::Detail if app.wide() && app.list_focus => {
             "j/k list · Tab/Enter timeline · v conversation · o/e/p/c open · w session · a/: answer · Q ask · A resend · 1-9 option · r refresh · * / + pin · Esc back"
@@ -208,10 +209,10 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
             "o/e/p/c open · w session · v conversation · a/: answer · Q ask · A resend · 1-9 option · j/k timeline · J/K item text · Enter open item · r refresh · * / + pin · Esc back"
         }
         View::Decisions => {
-            "j/k move · / filter · 1-9 pick option · a answer · Q ask · Enter detail · o/p open · Esc back"
+            "j/k move · / filter · S sort · 1-9 pick option · a answer · Q ask · Enter detail · o/p open · Esc back"
         }
         View::Sessions => {
-            "0-9/M-a..z jump · / filter · Enter jump/reopen · r reply · e describe · x close · X closed list · S snapshot · L restore · l log · v transcript · o task"
+            "0-9/M-a..z jump · / filter · S sort · Enter jump/reopen · r reply · e describe · x close · X closed list · B snapshot · L restore · l log · v transcript · o task"
         }
         View::Viewer => {
             "j/k/Space/b scroll · Enter expand · / search · n/N next/prev · t transcript · g/G top/end · Esc back"
@@ -222,6 +223,56 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
     };
     let keys = format!("{keys} · m mouse {}", if app.mouse { "on" } else { "off" });
     f.render_widget(Paragraph::new(keys).style(theme::dim()), l2);
+}
+
+/// A list's name plus its sort: the column it is sorted by, or while `S` waits on a list with
+/// no header row (Decisions), the fields to pick from with their letters bracketed.
+fn sorted(app: &App, view: View, name: String) -> String {
+    let Some((names, cur)) = app.sort_for(view) else {
+        return name;
+    };
+    if app.sorting && app.view == View::Decisions && view == View::Decisions {
+        let fields: Vec<String> = names
+            .iter()
+            .zip(sort::letters(&names))
+            .filter_map(|(n, l)| {
+                let i = sort::letter_at(n, l?)?;
+                Some(format!("{}[{}]{}", &n[..i], &n[i..i + 1], &n[i + 1..]))
+            })
+            .collect();
+        return format!("{name} · sort: {}", fields.join(" "));
+    }
+    match cur {
+        Some(s) => format!("{name} · {}", sort::label(&names, s)),
+        None => name,
+    }
+}
+
+/// A table's header row. While `S` waits, each sortable column's letter is highlighted; the
+/// sorted column carries its direction.
+fn sort_header(app: &App, cells: &[&'static str]) -> Row<'static> {
+    let Some((names, cur)) = app.sort_for(app.view) else {
+        return Row::new(cells.to_vec()).style(theme::header_row());
+    };
+    let letters = sort::letters(&names);
+    Row::new(cells.iter().map(|c| {
+        let Some(col) = names.iter().position(|n| n == c) else {
+            return Cell::from(*c);
+        };
+        let mut spans = match letters[col].and_then(|l| sort::letter_at(c, l)) {
+            Some(i) if app.sorting => vec![
+                Span::raw(&c[..i]),
+                Span::styled(&c[i..i + 1], theme::sort_letter()),
+                Span::raw(&c[i + 1..]),
+            ],
+            _ => vec![Span::raw(*c)],
+        };
+        if let Some(s) = cur.filter(|s| s.col == col) {
+            spans.push(Span::raw(format!(" {}", sort::arrow(s))));
+        }
+        Cell::from(Line::from(spans))
+    }))
+    .style(theme::header_row())
 }
 
 /// A list's title: the count, as `shown/total` plus the filter when one is on.
@@ -556,9 +607,11 @@ fn draw_tasks(f: &mut Frame, app: &App, area: Rect) {
         Constraint::Length(6),
         Constraint::Length(4),
     ];
-    let header = Row::new(["", "state", "task", "title", "ticket", "PR", "list", "age"])
-        .style(theme::header_row());
-    let name = format!("Tasks · {}", scope_label(app));
+    let header = sort_header(
+        app,
+        &["", "state", "task", "title", "ticket", "PR", "list", "age"],
+    );
+    let name = sorted(app, View::Tasks, format!("Tasks · {}", scope_label(app)));
     let title = if app.tasks().is_empty() && !app.snap.loading {
         format!(" {name} — none in flight ")
     } else {
@@ -955,14 +1008,18 @@ fn draw_list_column(f: &mut Frame, app: &App, area: Rect, focused: bool) {
     let (items, sel, title): (Vec<ListItem>, usize, String) = match app.detail_from {
         View::Decisions => {
             let ds = app.visible_decisions();
-            let name = format!("Decisions · {}", scope_label(app));
+            let name = sorted(
+                app,
+                View::Decisions,
+                format!("Decisions · {}", scope_label(app)),
+            );
             let title = list_title(&name, ds.len(), app.decisions().len(), &app.dfilter);
             let (items, at) = decision_list(app, &ds, app.dsel);
             (items, at, title)
         }
         _ => {
             let ts = app.origin_list();
-            let name = format!("Tasks · {}", scope_label(app));
+            let name = sorted(app, View::Tasks, format!("Tasks · {}", scope_label(app)));
             let title = list_title(&name, ts.len(), app.tasks().len(), &app.tfilter);
             let (items, at) = task_list(app, &ts, app.sel);
             (items, at, title)
@@ -985,7 +1042,11 @@ fn draw_list_column(f: &mut Frame, app: &App, area: Rect, focused: bool) {
 fn draw_decisions(f: &mut Frame, app: &App, area: Rect) {
     let total = app.decisions().len();
     let ds = app.visible_decisions();
-    let name = format!("Decisions · {}", scope_label(app));
+    let name = sorted(
+        app,
+        View::Decisions,
+        format!("Decisions · {}", scope_label(app)),
+    );
     if total == 0 {
         f.render_widget(
             Paragraph::new("No decisions.").block(Block::bordered().title(format!(" {name} "))),
@@ -1103,18 +1164,20 @@ fn draw_sessions(f: &mut Frame, app: &App, area: Rect) {
         Constraint::Length(4),
         Constraint::Length(6),
     ];
-    let header = Row::new([
-        "",
-        "status",
-        "tmux",
-        "worktree",
-        "branch",
-        "task",
-        "description",
-        "age",
-        "calls",
-    ])
-    .style(theme::header_row());
+    let header = sort_header(
+        app,
+        &[
+            "",
+            "status",
+            "tmux",
+            "worktree",
+            "branch",
+            "task",
+            "description",
+            "age",
+            "calls",
+        ],
+    );
     let mut st = TableState::default().with_selected((n > 0).then_some(at));
     f.render_stateful_widget(
         Table::new(rows, widths)
@@ -1123,7 +1186,11 @@ fn draw_sessions(f: &mut Frame, app: &App, area: Rect) {
                 format!(
                     "{}— Enter reopen · e describe · X live ",
                     list_title(
-                        &format!("Closed sessions · {}", scope_label(app)),
+                        &sorted(
+                            app,
+                            View::Sessions,
+                            format!("Closed sessions · {}", scope_label(app))
+                        ),
                         n,
                         app.session_total(),
                         &app.sfilter
@@ -1133,7 +1200,11 @@ fn draw_sessions(f: &mut Frame, app: &App, area: Rect) {
                 format!(
                     "{}— X closed ",
                     list_title(
-                        &format!("Sessions · {}", scope_label(app)),
+                        &sorted(
+                            app,
+                            View::Sessions,
+                            format!("Sessions · {}", scope_label(app))
+                        ),
                         n,
                         app.session_total(),
                         &app.sfilter
@@ -1277,6 +1348,7 @@ fn draw_health(f: &mut Frame, app: &App, area: Rect) {
 fn draw_help(f: &mut Frame, area: Rect) {
     let text = "\
 Views:   t tasks · d decisions · s sessions · H health · ? help · q quit · Esc back · R full reload
+Sort:    S then a highlighted letter: sort by that column (again flips it) · S S default order
 Scope:   M all contexts ↔ one context · C pick the context · [ ] previous/next context
          all contexts: each context's items in their own block, under a heading
          u mine ↔ everyone (Tasks): mine = assigned to you, unassigned, or waiting on you
@@ -1293,7 +1365,7 @@ Decide:  1-9 pre-fill option N into the input bar · a free-form answer · Enter
 Session: Enter jump (tmux switch-client) · r quick reply · l session log · v transcript · o its task
          0-9, M-a..M-z  act on the row with that key, as Enter (M- needs Option sent as Meta)
          e describe · x close (confirm: y kill claude + pane, k kill claude only) · X closed list
-         (Enter there reopens with claude --resume, confirmed) · S save snapshot · L restore (confirmed)
+         (Enter there reopens with claude --resume, confirmed) · B save snapshot · L restore (confirmed)
 Filter:  / on Tasks, Decisions or Sessions narrows the list as you type · Enter locks it
          Esc (typing or locked) shows the whole list again · Up/Down move while typing
 Mouse:   m toggles mouse capture (off by default so text selection works)
@@ -1381,6 +1453,26 @@ mod tests {
         term.draw(|f| draw(f, app)).unwrap();
         let buf = term.backend().buffer().clone();
         buf.content().iter().map(|c| c.symbol()).collect()
+    }
+
+    #[test]
+    fn sorted_lists_say_so_in_the_header_and_title() {
+        let mut app = fix();
+        app.m.tasks = vec![jt("ctx-1"), jt("ctx-2")];
+        app.load();
+        app.tsort = Some(crate::sort::Sort {
+            col: 6,
+            desc: false,
+        });
+        let s = screen(&mut app, 120);
+        assert!(
+            s.contains("age ▲") && s.contains("Tasks · all contexts · by age ▲"),
+            "{s}"
+        );
+        app.view = View::Decisions;
+        app.sorting = true;
+        let s = screen(&mut app, 160);
+        assert!(s.contains("sort: [t]ask [q]uestion [s]tate [a]ge"), "{s}");
     }
 
     #[test]

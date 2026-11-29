@@ -192,6 +192,22 @@ always starts on mine.
   the same item across reloads, re-sorts and session changes, wherever it moves. When the
   selected item leaves the list (a decision was answered, say), the cursor stays on the same row,
   clamped to the list's new length.
+- **Sorting lists** (`S` on Tasks, Decisions or Sessions). `S` highlights each sortable column's
+  letter in the header: its first letter, or the first of its later letters that no earlier column
+  took (Tasks: `s`tate, `t`ask, t`i`tle, ti`c`ket, `P`R, `l`ist, `a`ge). The next key picks: a
+  letter sorts by that column ascending, the same letter again flips it, `S` goes back to the
+  default order, and anything else cancels. Decisions has no header row, so while `S` waits its
+  title lists the fields with the letter bracketed (`[t]ask [q]uestion [s]tate [a]ge`).
+  - A column sort **replaces** the default tiered order outright; the title says `by age ▲` and
+    the header marks the column, so a sorted list is never mistaken for the default. Ties keep
+    their default order (the sort is stable), and missing values sort last in either direction.
+  - Age ascending is newest first, as the column reads. State sorts by badge urgency, a session's
+    status by needs-you, working, idle, closed.
+  - In all-contexts mode the sort applies within each context's block; the blocks stay.
+  - Each list keeps its own sort for the life of the process (not saved). The Decisions sort is
+    its own: sorting Tasks leaves Decisions in default task order.
+  - The cursor stays on its item across a re-sort, and Sessions' index keys follow the sorted
+    order, as they follow any displayed order.
 - **Filtering lists** (`/` on Tasks, Decisions or Sessions), k9s-style. `/` opens a filter
   prompt in the footer and the list narrows as you type. Enter locks the view with that filter;
   Esc while typing clears it and shows the whole list again; Esc on a locked filtered view does
@@ -653,7 +669,7 @@ Refinements made while building M1–M4. These are the current behaviour.
   answer keys say so.
 - Sessions: `Enter` jump (`tmux switch-client`), `r` quick reply to that pane, `l` session log,
   `v` session transcript, `o` the session's task, `e` describe, `x` close, `X` toggle the closed
-  list (where `Enter` reopens and `e` edits the record's description), `S` save a snapshot, `L`
+  list (where `Enter` reopens and `e` edits the record's description), `B` save a snapshot (backup), `L`
   restore the latest snapshot. Close, reopen and restore always ask first (see "Session actions").
   `0`–`9` and `M-a`…`M-z` act on the row showing that index key, as `Enter` would. Digits mean
   this only in Sessions; Decisions and detail keep them for options. `M-` needs the terminal to
@@ -1148,7 +1164,7 @@ replace ccmon's Python hooks, whose records fermata used to read.
   Unlike ccmon this does not pass `--dangerously-skip-permissions`, which many setups disallow.
 - **Reopen** (confirm) relaunches a closed record, named `resume-<id prefix>` when it has no
   tmux session. The session-start hook removes the closed record.
-- **Snapshots.** `S` (or `fermata snapshot save`) writes `snapshots/<UTC time>.json` and a copy
+- **Snapshots.** `B` (or `fermata snapshot save`) writes `snapshots/<UTC time>.json` and a copy
   as `snapshots/latest.json` under the store root: one entry per live session whose claude still
   runs and that has a worktree and a tmux session (`tmux_session`, `worktree`, `branch`,
   `session_id`, `status`, `last_activity`; ccmon's field names). `L` (confirm, or `fermata

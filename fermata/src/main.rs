@@ -28,6 +28,7 @@ mod routing;
 mod server;
 mod sessions;
 mod signature;
+mod sort;
 mod store;
 mod theme;
 mod transcript;
