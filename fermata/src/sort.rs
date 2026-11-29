@@ -24,21 +24,31 @@ pub struct Sort {
     pub desc: bool,
 }
 
-/// Each column's sort letter: its first letter, else the first of its later letters no earlier
-/// column took. Assigned in column order; a column whose letters are all taken gets none.
+/// Each column's sort letter: its first letter when no earlier column's first letter took it,
+/// else its first later letter still free. First letters win, so `age` keeps `a` after `task`.
 pub fn letters(names: &[&str]) -> Vec<Option<char>> {
+    let lower = |n: &str| -> Vec<char> {
+        n.chars()
+            .map(|c| c.to_ascii_lowercase())
+            .filter(|c| c.is_ascii_lowercase())
+            .collect()
+    };
     let mut taken: Vec<char> = vec![];
-    names
+    let mut out: Vec<Option<char>> = names
         .iter()
         .map(|n| {
-            let c = n
-                .chars()
-                .map(|c| c.to_ascii_lowercase())
-                .find(|c| c.is_ascii_lowercase() && !taken.contains(c));
+            let c = lower(n).first().copied().filter(|c| !taken.contains(c));
             taken.extend(c);
             c
         })
-        .collect()
+        .collect();
+    for (i, n) in names.iter().enumerate() {
+        if out[i].is_none() {
+            out[i] = lower(n).into_iter().find(|c| !taken.contains(c));
+            taken.extend(out[i]);
+        }
+    }
+    out
 }
 
 /// Where in `name` the letter `c` sits, for highlighting it in a header.
@@ -213,6 +223,32 @@ mod tests {
             ]
         );
         assert_eq!(letters(&["ab", "ab", "ab"]), [Some('a'), Some('b'), None]);
+    }
+
+    #[test]
+    fn a_first_letter_beats_an_earlier_fallback() {
+        let l = letters(&names(SESSIONS));
+        let at = |n: &str| l[SESSIONS.iter().position(|c| c.name == n).unwrap()];
+        assert_eq!(at("age"), Some('a'));
+        assert_eq!(at("task"), Some('k'));
+        assert_eq!(at("tmux"), Some('t'));
+        let d = letters(DECISIONS);
+        assert_eq!(d, [Some('t'), Some('q'), Some('s'), Some('a')]);
+    }
+
+    #[test]
+    fn age_sorts_by_elapsed_time_not_text() {
+        // 5m, 2h and 3d ago, with mixed offsets: text order would put 2h first.
+        let ts = [
+            "2026-11-29T11:55:00Z",
+            "2026-11-29T02:00:00-08:00",
+            "2026-11-26T12:00:00+00:00",
+        ];
+        let mut v: Vec<&str> = vec![ts[2], ts[0], ts[1]];
+        v.sort_by(|a, b| cmp(age(Some(a)), age(Some(b)), false));
+        assert_eq!(v, ts);
+        v.sort_by(|a, b| cmp(age(Some(a)), age(Some(b)), true));
+        assert_eq!(v, [ts[2], ts[1], ts[0]]);
     }
 
     #[test]

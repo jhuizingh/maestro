@@ -193,8 +193,11 @@ always starts on mine.
   selected item leaves the list (a decision was answered, say), the cursor stays on the same row,
   clamped to the list's new length.
 - **Sorting lists** (`S` on Tasks, Decisions or Sessions). `S` highlights each sortable column's
-  letter in the header: its first letter, or the first of its later letters that no earlier column
-  took (Tasks: `s`tate, `t`ask, t`i`tle, ti`c`ket, `P`R, `l`ist, `a`ge). The next key picks: a
+  letter in the header: its first letter, unless an earlier column's first letter is the same, else
+  the first of its later letters still free. First letters are handed out before any fallback, so a
+  fallback never takes another column's first letter (Tasks: `s`tate, `t`ask, t`i`tle, ti`c`ket,
+  `P`R, `l`ist, `a`ge; Sessions: `s`tatus, `t`mux, `w`orktree, `b`ranch, tas`k`, `d`escription,
+  `a`ge, `c`alls). The next key picks: a
   letter sorts by that column ascending, the same letter again flips it, `S` goes back to the
   default order, and anything else cancels. Decisions has no header row, so while `S` waits its
   title lists the fields with the letter bracketed (`[t]ask [q]uestion [s]tate [a]ge`).
