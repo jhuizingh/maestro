@@ -920,8 +920,14 @@ Refinements made while building M1–M4. These are the current behaviour.
   `SOURCE_DATE_EPOCH` fixes the time for reproducible builds.
 - `--version`, the Help title and the Health view all show it, so which source a running
   build came from, and how old it is, can be read off the screen.
-- The build script re-runs when `HEAD`, the checked-out branch's ref, `src/` or `Cargo.toml`
-  changes, so the stamp tracks the source rather than the last `cargo clean`.
+- The build script re-runs when `HEAD`, the checked-out branch's ref, `src/`, `Cargo.toml`,
+  `plugin.json` or the marketplace file changes, so the stamp tracks the source rather than the
+  last `cargo clean`.
+- The version `--version` prints is `Cargo.toml`'s, and fermata is also a plugin with its own
+  version in `.claude-plugin/plugin.json` and the repo's `.claude-plugin/marketplace.json`.
+  `build.rs` refuses to build when either of those (when present) differs from `Cargo.toml`, so
+  the two cannot drift. **Bumping fermata** means changing all four together: `Cargo.toml`,
+  `Cargo.lock` (`cargo build` rewrites it), `plugin.json` and the marketplace entry.
 
 ### Health
 
