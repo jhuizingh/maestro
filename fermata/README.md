@@ -86,8 +86,9 @@ an older baton, fermata cannot tell who you are and shows everyone, saying so in
 | Detail | same open keys · `a`/`:` answer · `Q` ask a question · `A` resend an answer that failed or was not received · `1`-`9` pre-fill option · `j`/`k` timeline · `J`/`K` scroll the highlighted item's full text · `Enter` open item · `v` the task's conversation: its turns, decisions, workers and notes, oldest first · `r` refresh |
 | Detail, 140+ columns | the list stays as a left column: `j`/`k` move it and the detail follows · `Tab`/`Enter` focus the timeline · `Tab` back to the list |
 | Decisions | `j`/`k` · `1`-`9` pre-fill option · `a` answer · `Q` ask a question · `Enter` detail, or on a prompt open in a pane, go to that pane |
-| Sessions | `Enter` jump · `0`–`9`, `M-a`…`M-z` jump to the row with that key (`M-` needs Option sent as Meta) · `r` quick reply · `e` describe · `x` close (asks: `y` kill claude + pane, `k` claude only) · `X` closed list (`Enter` reopens, asks first) · `S` save snapshot · `L` restore snapshot (asks first) · `l` session log · `v` transcript · `o` the session's task |
+| Sessions | `Enter` jump · `0`–`9`, `M-a`…`M-z` jump to the row with that key (`M-` needs Option sent as Meta) · `r` quick reply · `e` describe · `x` close (asks: `y` kill claude + pane, `k` claude only) · `X` closed list (`Enter` reopens, asks first) · `B` save snapshot (backup) · `L` restore snapshot (asks first) · `l` session log · `v` transcript · `o` the session's task |
 | Tasks, Decisions, Sessions | `/` filter as you type (k9s-style) · `Enter` lock it · `Esc` (typing or locked) back to the whole list |
+| Tasks, Decisions, Sessions | `S` then a highlighted column letter: sort by that column (the same letter flips it) · `S` `S` back to the default order |
 | Viewer | `j`/`k` · `Space`/`b` page · `g`/`G` · `Enter` expand tool call · `/` search · `n`/`N` · `t` the transcript behind the entry |
 
 Input goes to the task's live session pane, else to the orchestrator pane prefixed

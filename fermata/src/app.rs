@@ -5,6 +5,7 @@ use crate::api::{
     Session, State, Task, TaskRef, Verb,
 };
 use crate::desk::Desk;
+use crate::sort::{self, Sort};
 use anyhow::Result;
 use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
@@ -396,6 +397,12 @@ pub struct App {
     pub tfilter: Filter,
     pub dfilter: Filter,
     pub sfilter: Filter,
+    /// Each list's column sort (`S`, then a letter); `None` is its default order.
+    pub tsort: Option<Sort>,
+    pub dsort: Option<Sort>,
+    pub ssort: Option<Sort>,
+    /// `S` was pressed: the next key picks a column.
+    pub sorting: bool,
     pub show_closed: bool,
     pub closed: Vec<Session>,
     pub status: String,
@@ -444,6 +451,10 @@ impl App {
             tfilter: Filter::default(),
             dfilter: Filter::default(),
             sfilter: Filter::default(),
+            tsort: None,
+            dsort: None,
+            ssort: None,
+            sorting: false,
             show_closed: false,
             closed: vec![],
             status: "loading…".into(),
@@ -668,6 +679,20 @@ impl App {
     /// The scope's tasks, yours only unless `everyone`, in list order: grouped by context in
     /// all-contexts mode.
     pub fn tasks(&self) -> Vec<&Task> {
+        let mut v: Vec<&Task> = self
+            .snap
+            .tasks
+            .iter()
+            .filter(|t| self.shown_to_you(t))
+            .collect();
+        if let Some(s) = self.tsort {
+            sort::apply(&mut v, sort::TASKS, s);
+        }
+        self.arrange(v, |t| Some(&t.context))
+    }
+
+    /// [`App::tasks`] in the default order, whatever the Tasks sort.
+    fn tasks_by_default(&self) -> Vec<&Task> {
         let v = self.snap.tasks.iter().filter(|t| self.shown_to_you(t));
         self.arrange(v.collect(), |t| Some(&t.context))
     }
@@ -717,9 +742,11 @@ impl App {
         };
     }
 
-    /// One row per unresolved decision, in task order; a task's own oldest first.
+    /// One row per unresolved decision, in default task order (a task's own oldest first), or
+    /// by the Decisions sort within each context's block.
     pub fn decisions(&self) -> Vec<DecisionRow<'_>> {
-        self.tasks()
+        let mut v: Vec<DecisionRow> = self
+            .tasks_by_default()
             .into_iter()
             .flat_map(|t| {
                 t.decisions.iter().map(move |d| DecisionRow {
@@ -727,7 +754,15 @@ impl App {
                     decision: d,
                 })
             })
-            .collect()
+            .collect();
+        if let Some(s) = self.dsort {
+            let key = |r: &DecisionRow| sort::decision_key(s.col, r.task, r.decision);
+            v.sort_by(|a, b| sort::cmp(key(a), key(b), s.desc));
+            if self.grouped() {
+                v.sort_by_key(|r| self.ctx_rank(Some(&r.task.context)));
+            }
+        }
+        v
     }
 
     /// Decisions waiting on you, across the scope (answered ones wait on the orchestrator).
@@ -787,14 +822,15 @@ impl App {
     ) -> Vec<&'a T> {
         let mut v: Vec<&T> = v.into_iter().filter(|x| self.in_scope(ctx(x))).collect();
         if self.grouped() {
-            let rank = |x: &'a T| {
-                ctx(x)
-                    .and_then(|c| self.contexts().position(|k| k.name == c))
-                    .unwrap_or(usize::MAX)
-            };
-            v.sort_by_key(|x| rank(x));
+            v.sort_by_key(|x| self.ctx_rank(ctx(x)));
         }
         v
+    }
+
+    /// A context's block position in all-contexts mode; no context goes last.
+    fn ctx_rank(&self, ctx: Option<&str>) -> usize {
+        ctx.and_then(|c| self.contexts().position(|k| k.name == c))
+            .unwrap_or(usize::MAX)
     }
 
     /// Change the scope, keeping each cursor on its item where it is still shown.
@@ -1374,7 +1410,11 @@ impl App {
         } else {
             &self.snap.sessions
         };
-        self.arrange(all.iter().collect(), |s| s.context.as_deref())
+        let mut v: Vec<&Session> = all.iter().collect();
+        if let Some(s) = self.ssort {
+            sort::apply(&mut v, sort::SESSIONS, s);
+        }
+        self.arrange(v, |s| s.context.as_deref())
     }
 
     pub fn session_total(&self) -> usize {
@@ -1392,6 +1432,53 @@ impl App {
 
     pub fn task_for_session(&self, s: &Session) -> Option<&Task> {
         self.snap.task(s.task.as_ref()?)
+    }
+
+    /// The sort field names of the list on screen, and its current sort.
+    pub fn sort_of(&self) -> Option<(Vec<&'static str>, Option<Sort>)> {
+        self.sort_for(self.view)
+    }
+
+    /// The sort field names of list `view`, and its current sort.
+    pub fn sort_for(&self, view: View) -> Option<(Vec<&'static str>, Option<Sort>)> {
+        match view {
+            View::Tasks => Some((sort::names(sort::TASKS), self.tsort)),
+            View::Decisions => Some((sort::DECISIONS.to_vec(), self.dsort)),
+            View::Sessions => Some((sort::names(sort::SESSIONS), self.ssort)),
+            _ => None,
+        }
+    }
+
+    /// The key after `S`: a column's letter sorts by it, `S` restores the default order.
+    fn on_sort_key(&mut self, code: KeyCode) {
+        let Some((names, cur)) = self.sort_of() else {
+            return;
+        };
+        let next = match code {
+            KeyCode::Char('S') => None,
+            KeyCode::Char(c) => match sort::pick(cur, &names, c) {
+                Some(s) => s,
+                None => {
+                    self.status = format!("no column sorts on {c}");
+                    return;
+                }
+            },
+            _ => {
+                self.status = "sort unchanged".into();
+                return;
+            }
+        };
+        let picks = self.picks();
+        match self.view {
+            View::Tasks => self.tsort = next,
+            View::Decisions => self.dsort = next,
+            _ => self.ssort = next,
+        }
+        self.restore(picks);
+        self.status = match next {
+            Some(s) => format!("sorted {}", sort::label(&names, s)),
+            None => "default order".into(),
+        };
     }
 
     pub fn on_key(&mut self, k: KeyEvent) {
@@ -1457,6 +1544,11 @@ impl App {
             }
             return;
         }
+        if self.sorting {
+            self.sorting = false;
+            self.on_sort_key(k.code);
+            return;
+        }
         // Before the global keys, so `M-d` picks a row rather than switching views.
         if self.view == View::Sessions
             && let Some(i) = index_of_key(&k)
@@ -1477,6 +1569,13 @@ impl App {
             }
             KeyCode::Char('/') if self.filter().is_some() => {
                 self.edit_filter(|f| f.editing = true);
+                return;
+            }
+            KeyCode::Char('S') if self.filter().is_some() => {
+                self.sorting = true;
+                self.status =
+                    "sort by: a highlighted letter (again flips it) · S default order · Esc cancel"
+                        .into();
                 return;
             }
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Backspace => {
@@ -1791,7 +1890,7 @@ impl App {
                     });
                 }
             }
-            KeyCode::Char('S') => self.run_action(Verb::SnapshotSave),
+            KeyCode::Char('B') => self.run_action(Verb::SnapshotSave),
             KeyCode::Char('L') => self.run_action(Verb::SnapshotRestore),
             KeyCode::Enter if self.show_closed => {
                 if let Some(s) = cur {
@@ -2738,6 +2837,71 @@ pub mod tests {
             t.task.title = (*title).into();
         }
         s
+    }
+
+    fn decided(app: &App) -> Vec<String> {
+        app.visible_decisions()
+            .iter()
+            .map(|r| r.task.id.clone())
+            .collect()
+    }
+
+    #[test]
+    fn s_then_a_letter_sorts_and_the_cursor_keeps_its_item() {
+        let mut app = fix();
+        app.load_snap(titled(&[
+            ("x-1", "Cherry"),
+            ("x-2", "apple"),
+            ("x-3", "banana"),
+        ]));
+        app.on_key(key('S'));
+        assert!(app.sorting);
+        app.on_key(key('i'));
+        assert_eq!(shown(&app), ["x-2", "x-3", "x-1"], "by title, any case");
+        assert_eq!(
+            app.visible_tasks()[app.sel].id,
+            "x-1",
+            "the cursor followed x-1"
+        );
+        assert_eq!(app.status, "sorted by title ▲");
+        // The same letter flips it; the Decisions list keeps its own (default) order.
+        app.on_key(key('S'));
+        app.on_key(key('i'));
+        assert_eq!(shown(&app), ["x-1", "x-3", "x-2"]);
+        assert_eq!(decided(&app), ["x-1", "x-2", "x-3"]);
+        // A letter no column has leaves the sort; any other key cancels without acting.
+        app.on_key(key('S'));
+        app.on_key(key('z'));
+        assert_eq!(app.status, "no column sorts on z");
+        app.on_key(key('S'));
+        app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!((app.sel, app.view), (0, View::Tasks));
+        assert_eq!(shown(&app), ["x-1", "x-3", "x-2"]);
+        // S S: back to the default order.
+        app.on_key(key('S'));
+        app.on_key(key('S'));
+        assert_eq!(shown(&app), ["x-1", "x-2", "x-3"]);
+        assert_eq!(app.tsort, None);
+        assert_eq!(app.status, "default order");
+    }
+
+    #[test]
+    fn decisions_sort_on_their_own_fields() {
+        let mut app = fix();
+        app.load_snap(snap_of(&["a", "c", "b"]));
+        app.on_key(key('d'));
+        assert_eq!(app.view, View::Decisions);
+        app.on_key(key('S'));
+        app.on_key(key('t'));
+        assert_eq!(decided(&app), ["a", "b", "c"]);
+        app.on_key(key('S'));
+        app.on_key(key('t'));
+        assert_eq!(decided(&app), ["c", "b", "a"]);
+        assert_eq!(
+            shown(&app),
+            ["a", "c", "b"],
+            "Tasks keeps its default order"
+        );
     }
 
     #[test]

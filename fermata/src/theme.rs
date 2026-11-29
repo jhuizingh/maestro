@@ -40,6 +40,10 @@ pub fn bold() -> Style {
 pub fn selected() -> Style {
     Style::default().bg(SELECTED_BG)
 }
+/// A header's sort letter while `S` waits for one.
+pub fn sort_letter() -> Style {
+    Style::default().fg(ACCENT).add_modifier(Modifier::REVERSED)
+}
 pub fn header_row() -> Style {
     Style::default().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
 }
