@@ -15,10 +15,61 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// The `version` field of a JSON file, found by `pick`; `None` when the file is absent.
+fn json_version(
+    path: &Path,
+    pick: impl Fn(&serde_json::Value) -> Option<&serde_json::Value>,
+) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text)
+        .unwrap_or_else(|e| panic!("{}: not valid JSON: {e}", path.display()));
+    let ver = pick(&v)
+        .and_then(|v| v.get("version"))
+        .and_then(|v| v.as_str());
+    Some(
+        ver.unwrap_or_else(|| panic!("{}: no fermata version field", path.display()))
+            .to_string(),
+    )
+}
+
+/// Refuse to build when the crate version and the plugin version disagree (see DESIGN.md,
+/// "Build identity"): `--version` prints the crate's, users read the plugin's.
+fn check_version(dir: &Path) {
+    let crate_ver = std::env::var("CARGO_PKG_VERSION").unwrap();
+    let plugin = dir.join(".claude-plugin/plugin.json");
+    let market = dir.join("../.claude-plugin/marketplace.json");
+    println!("cargo:rerun-if-changed={}", plugin.display());
+    println!("cargo:rerun-if-changed={}", market.display());
+    let found = [
+        (plugin.clone(), json_version(&plugin, |v| Some(v))),
+        (
+            market.clone(),
+            json_version(&market, |m| {
+                m.get("plugins")?
+                    .as_array()?
+                    .iter()
+                    .find(|p| p.get("name").and_then(|n| n.as_str()) == Some("fermata"))
+            }),
+        ),
+    ];
+    for (path, ver) in found {
+        if let Some(ver) = ver
+            && ver != crate_ver
+        {
+            panic!(
+                "fermata version mismatch: Cargo.toml says {crate_ver}, {} says {ver}. \
+                 Bump Cargo.toml, Cargo.lock, plugin.json and the marketplace entry together.",
+                path.display()
+            );
+        }
+    }
+}
+
 fn main() {
     let dir = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=Cargo.toml");
+    check_version(&dir);
     println!("cargo:rerun-if-env-changed=FERMATA_BUILD_COMMIT");
     println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
     // HEAD moves on checkout; the branch ref (or packed-refs) moves on commit.
