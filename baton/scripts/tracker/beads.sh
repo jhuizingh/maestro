@@ -517,6 +517,20 @@ case "$VERB" in
     _reg_update "$ID" "$BRANCH" "$@"
     ;;
 
+  rename-branch)
+    _need_id "${1:-}"
+    [ -n "${2:-}" ] && [ -n "${3:-}" ] || _die "rename-branch needs <id> <old-branch> <new-branch>"
+    ID="$1"; OLD="$2"; NEW="$3"; shift 3
+    REPO=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --repo) REPO="${2:-}"; shift 2 || _die "option '$1' needs a value" ;;
+        *) _die "rename-branch: unknown option '$1'" ;;
+      esac
+    done
+    _reg_rename "$ID" "$OLD" "$NEW" "$REPO"
+    ;;
+
   # ============================================================ decisions ======================
   # Stored as events in the same bd comment stream as the registry; see lib-decisions.sh.
   decide)
@@ -546,7 +560,7 @@ case "$VERB" in
       verbs: ["get","list","ready","children","deps","label-list","whoami",
               "create","update","claim","close","reopen",
               "label-add","label-remove","link","note","state",
-              "record-branch","list-branches","update-branch",
+              "record-branch","list-branches","update-branch","rename-branch",
               "decide","reply","resolve","decisions",
               "capabilities","health","install-tool",
               "sync","sync-status","remote","init","bootstrap"]

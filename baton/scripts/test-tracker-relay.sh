@@ -78,7 +78,7 @@ case "$verb" in
   note)
     need "$1"; case "$2" in -*) die "note text looks like a flag" ;; esac
     put "$1" ".notes = (if .notes == \"\" then \"\" else .notes + \"\n\" end) + $(jq -n --arg v "$2" '$v')" ;;
-  record-branch|update-branch) need "$1"; id="$1"; shift; put "$id" ".branches += [$(jq -cn '$ARGS.positional' --args -- "$@")]" ;;
+  record-branch|update-branch|rename-branch) need "$1"; id="$1"; shift; put "$id" ".branches += [$(jq -cn '$ARGS.positional' --args -- "$@")]" ;;
   decide|reply|resolve)
     need "$1"; id="$1"; shift; put "$id" ".decisions += [$(jq -cn '$ARGS.positional' --args -- "$verb" "$@")]"
     if [ "$verb" = decide ]; then
@@ -347,6 +347,10 @@ _has "update with nothing to change is refused" "$(OP update '["x-1"]' | _err)" 
 _has "non-string args are refused"        "$(OP claim '[1]' | _err)" "array of strings"
 _has "a NUL in text is refused"           "$(OP note '["x-1","a\u0000b"]' | _err)" "not a valid text"
 _has "a newline in a branch word is refused" "$(OP record-branch '["x-1","--branch","a\nb"]' | _err)" "not a valid word"
+_eq  "a rename-branch op is valid"       "$(OP rename-branch '["x-1","old","new"]' | _valid)" 0
+_eq  "…and with --repo"                   "$(OP rename-branch '["x-1","old","new","--repo","maestro"]' | _valid)" 0
+_has "…but needs both names"              "$(OP rename-branch '["x-1","old"]' | _err)" "positional"
+_has "…and takes no other flag"           "$(OP rename-branch '["x-1","old","new","--worktree","/x"]' | _err)" "not allowed"
 _has "an undefined handle is refused"     "$(OP label-add '["relay:9","x"]' | _err)" "used before any create"
 _has "a create without a handle is refused" "$(OP create '["T"]' | _err)" "handle"
 _has "a foreign session is refused"       "$(OP claim '["x-1"]' | jq -c '.session="t" | .id="t/1"' | _err)" "does not match its branch"

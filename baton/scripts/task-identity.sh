@@ -62,9 +62,15 @@
 #   task-identity.sh --leaf <id> --slug <slug> --kind review --pr <n> --head <headRefName>
 #   task-identity.sh --worktree <path>                          # resolve a worktree (preferred)
 #   task-identity.sh --carrier-leaf <path>                      # the recorded leaf, and nothing else
+#   task-identity.sh --set-carrier-branch <path> --branch <br>  # record a renamed branch
 #   task-identity.sh --branch <branch>                          # recompute from a branch string
 #   task-identity.sh --write-carrier <path> --leaf <id> --slug <slug> [--branch <br>]
 #                    [--kind review --pr <n>]
+#
+# --set-carrier-branch rewrites the `branch=` line of an EXISTING carrier and nothing else, for
+# scripts/rename-branch.sh after `git branch -m`. Leaf, slug, jira, kind and pr are identity and
+# do not change when a branch is renamed. Non-zero, with the file untouched, when there is no
+# carrier: a rename is not the place to invent one.
 #
 # --carrier-leaf reads the carrier alone (rung 1): no context, no tracker, no guessing. Non-zero
 # when the path has none. For callers that run too often to pay for the ladder.
@@ -103,7 +109,7 @@ CARRIER_FILE='baton-identity'
 
 FORMAT=json
 CTX_SRC=""
-LEAF=""; SLUG=""; BR=""; JIRA=""; WT=""; WRITE_WT=""; CARRIER_WT=""
+LEAF=""; SLUG=""; BR=""; JIRA=""; WT=""; WRITE_WT=""; CARRIER_WT=""; SETBR_WT=""
 BACKFILL=no
 TRACKER_CMD=""
 MODE=""
@@ -124,12 +130,13 @@ while [ $# -gt 0 ]; do
     --worktree)      WT="${2:-}";   shift 2 ;;
     --write-carrier) WRITE_WT="${2:-}"; shift 2 ;;
     --carrier-leaf)  CARRIER_WT="${2:-}"; MODE=carrier-leaf; shift 2 ;;
+    --set-carrier-branch) SETBR_WT="${2:-}"; MODE=set-carrier-branch; shift 2 ;;
     --backfill)      BACKFILL=yes; shift ;;
     --no-backfill)   BACKFILL=no; shift ;;
     --tracker-cmd)   TRACKER_CMD="${2:-}"; shift 2 ;;
     --format)        FORMAT="${2:-json}"; shift 2 ;;
     --context)       CTX_SRC="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,90p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,98p' "$0"; exit 0 ;;
     *) _die "unknown argument '$1'" ;;
   esac
 done
@@ -209,6 +216,29 @@ if [ "$MODE" = carrier-leaf ]; then
   [ -n "$LEAF" ] || exit 1
   printf '%s\n' "$LEAF"
   exit 0
+fi
+
+if [ "$MODE" = set-carrier-branch ]; then
+  [ -z "$WT$WRITE_WT$LEAF$SLUG$CARRIER_WT" ] || _die "--set-carrier-branch takes only --branch"
+  [ -n "$BR" ] || _die "--set-carrier-branch needs --branch <new branch>"
+  case "$BR" in *$'\n'*|*$'\r'*) _die "--branch contains a line break" ;; esac
+  CARRIER_PATH="$(_carrier_path "$SETBR_WT")" || _die "'$SETBR_WT' is not a git worktree"
+  [ -f "$CARRIER_PATH" ] || _die "no identity carrier at $CARRIER_PATH — nothing to update"
+  _tmp="$CARRIER_PATH.tmp.$$"
+  # awk, not sed: a branch name may hold '/', '&' and '|'. ENVIRON, not -v: -v would interpret
+  # backslash escapes in the value.
+  if NEWBR="$BR" awk '
+       /^branch=/ { print "branch=" ENVIRON["NEWBR"]; seen = 1; next }
+       /^written=/ { next }
+       { print }
+       END { if (!seen) print "branch=" ENVIRON["NEWBR"] }' "$CARRIER_PATH" >"$_tmp" \
+     && printf 'written=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$_tmp" \
+     && mv -f "$_tmp" "$CARRIER_PATH"; then
+    echo "$CARRIER_PATH"
+    exit 0
+  fi
+  rm -f "$_tmp" 2>/dev/null || true
+  _die "could not update the identity carrier at $CARRIER_PATH"
 fi
 
 # Exactly one input mode.

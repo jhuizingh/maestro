@@ -158,6 +158,11 @@ jobs:
           git config --global init.defaultBranch main
           bash baton/scripts/test-home-requests.sh
 
+      # scripts/rename-branch.sh renames a task branch in git, the identity carrier and the
+      # registry together. The tests pin all three, and that every refusal changes none of them.
+      - name: rename-branch.sh keeps git, carrier and registry in step
+        run: bash baton/scripts/test-rename-branch.sh
+
       # scripts/sweep-check.sh is trusted when it prints nothing, so the tests pin each rule's
       # boundary, that a failed read is a line, and that it calls no write verb.
       - name: sweep-check.sh rules, sessions.sh seam, read-only
