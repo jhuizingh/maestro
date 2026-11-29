@@ -106,6 +106,7 @@ def spec:
     "state":         {pos: ["id","word"],     flags: {"--on":"text","--until":"word","--why":"text","--next":"text","--by":"text"}, req: []},
     "record-branch": {pos: ["id"],            flags: {"--repo":"word","--branch":"word","--worktree":"word","--status":"word","--created":"word"}, req: ["--branch"]},
     "update-branch": {pos: ["id","word"],     rest: "field"},
+    "rename-branch": {pos: ["id","word","word"], flags: {"--repo":"word"}, req: []},
     "decide":        {pos: ["id"],            flags: {"--question":"text","--option":"text","--rec":"text","--by":"word","--id":"did"}, req: ["--question","--id"], multi: ["--option"]},
     "reply":         {pos: ["id","did"],      flags: {"--kind":"rkind","--text":"text","--by":"word","--via":"word"}, req: ["--kind","--text"]},
     "resolve":       {pos: ["id","did"],      flags: {"--outcome":"text","--by":"word"}, req: []} };

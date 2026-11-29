@@ -425,6 +425,12 @@ It buys two concrete things:
 - **Provenance.** The registry is an append-only log folded on read — forced by the substrate,
   since every candidate backend stores this in a comment stream — so a bead that went through
   three branches leaves all three, each with its own history.
+- **Renaming a task's branch.** The branch name is in three places: git, the identity carrier and
+  the registry entry. A bare `git branch -m` changes only git, and every later
+  `update-branch <leaf> $BR …` then names a branch the registry has never seen.
+  [`scripts/rename-branch.sh <new>`](./scripts/rename-branch.sh), run in the worktree, renames
+  all three together, and refuses (changing nothing) while the branch has an open PR, since GitHub
+  ties a PR to its head branch name. The registry keeps the old name in `previous_branches`.
 - **Why a parked task is open.** When `baton:finish` leaves a task open on purpose
   (`keep-task-open`), it must record what the task is waiting on, and may add a date to look
   again by: `waiting_on` and `until` on the branch entry, plus a `WAITING (until …): …` note. An

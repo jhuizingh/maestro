@@ -135,7 +135,8 @@ agrees with baton's ranking (see "Ranking: review tasks waiting on you" below).
 |---|---|
 | `record-branch <id> --repo <name> --branch <b> --worktree <p> [--status <s>] [--created <ts>]` | records that a branch now exists for this task. `--repo` is the member repo's **name**, not its path — see "Branch entry". |
 | `list-branches <id>` | array of **branch entries** (below), oldest first. |
-| `update-branch <id> <branch> <field=value> …` | records new values for one branch's entry. |
+| `update-branch <id> <branch> <field=value> …` | records new values for one branch's entry. Refuses `branch=`: the name is the entry's key, not a field — rename with `rename-branch`. |
+| `rename-branch <id> <old> <new> [--repo <name>]` | records that a branch was renamed: the entry keeps its whole history under `<new>` and lists `<old>` in `previous_branches`. Refuses when `<old>` has no entry, is in two repos and no `--repo` is given, or `<new>` already has an entry (that would merge two histories). Only the registry — use `scripts/rename-branch.sh` to rename git and the identity carrier with it. |
 
 **`update --title` / `--description` revise a task's text in place; `note` does not.** `note`
 appends to the long-form notes, which is the right shape for a running log and the wrong shape
@@ -346,7 +347,7 @@ no ops are recorded, no relay branch exists, and `apply` finds nothing after one
 `BATON_TRACKER_RELAY=on|off` forces it either way. In relay mode:
 
 - The write verbs (`create`, `update`, `claim`, `close`, `reopen`, `label-add`, `label-remove`,
-  `link`, `note`, `record-branch`, `update-branch`) are **applied locally first**, so reads later
+  `link`, `note`, `record-branch`, `update-branch`, `rename-branch`) are **applied locally first**, so reads later
   in the same session see them, and then recorded. A write the backend refuses is not recorded. A
   write that cannot be recorded prints a `WARNING … NOT relayed` line and still exits 0, since the
   verb itself succeeded.
@@ -588,9 +589,13 @@ branch on it, whereas an unrecognized edge type only ever needs to not masquerad
   "until": "2026-09-05",
   "no_pr_needed": "no",
   "updated": "2026-08-29T10:02:11Z",
-  "revisions": 3
+  "revisions": 3,
+  "previous_branches": ["jbh-sh5.2-registry"]
 }
 ```
+
+`previous_branches` is there only for a branch that was renamed (`rename-branch`): its earlier
+names, oldest first. Every other field reads as if the branch had always had its current name.
 
 `status` moves `open` → `pr-open` → `merged` | `no-change` | `abandoned`. `no-change` is the
 shape `no-pr-needed` names: work that deliberately landed outside the repo.
@@ -698,7 +703,8 @@ own `priority` (`0` for a review leaf) only matters to tools that sort by it.
 
 ## The registry is an append-only log, folded on read
 
-`record-branch` and `update-branch` both **append**; nothing is ever edited or deleted.
+`record-branch`, `update-branch` and `rename-branch` all **append**; nothing is ever edited or
+deleted.
 `list-branches` reads the whole log and folds it: entries are grouped by `repo` + `branch`, and
 within a group later entries overlay earlier ones **key by key**, so a partial update touches
 only the fields it names.
@@ -718,6 +724,15 @@ in two different repos, pass `--repo <name>` to disambiguate (the same name `rec
 stored, never a path); without it the update applies to every matching entry, which is the
 right answer for the overwhelmingly common one-repo case. `baton:pr` and `baton:finish` never
 pass it, so their entries inherit the repo `baton:start` recorded.
+
+**A rename is an event in the log, not an edit.** Because `branch` is the group key, an
+`update-branch … branch=<new>` could only ever start a second, orphan group — so it is refused.
+`rename-branch` appends an entry carrying `renamed_from: <old>`, and the fold, walking the log in
+time order, moves every *earlier* entry of `<old>` (in the event's repo, or every repo when it
+names none) onto `<new>` before grouping. So the renamed entry keeps its `created`, `worktree`
+and every update, later updates by the new name land on it, and renames chain. An entry recorded
+under the old name *after* the rename is a new branch that happens to reuse the name, and stays
+separate.
 
 ### Why the registry is per-branch
 

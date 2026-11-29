@@ -369,6 +369,60 @@ _eq "a task with no branches yields an empty array, not an error" \
     "$(_t list-branches task-nobr | jq -c .)" "[]"
 
 # =============================================================================================
+echo
+echo "renaming a branch — rename-branch, and update-branch refusing branch="
+
+_mkissue task-ren open
+_t record-branch task-ren --repo maestro --branch old-name --worktree /wt/ren --created 2026-05-01T00:00:00Z
+_t update-branch task-ren old-name status=open note=started
+
+# THE BUG THIS EXISTS FOR: `branch` is the group key, yet update-branch accepted branch= as a
+# field. It appended a partial entry under the NEW name — a second group — and the real entry
+# stayed under the old name, so the registry showed the old one and the call looked like it took.
+OUT="$(_t update-branch task-ren old-name branch=new-name 2>&1)"; RC=$?
+_eq  "update-branch refuses branch= instead of silently forking a group" "$RC" "1"
+_has "…and points at rename-branch"                                     "$OUT" "rename-branch task-ren old-name new-name"
+_eq  "…and appends nothing"   "$(_t list-branches task-ren | jq -r 'map(.branch) | join(",")')" "old-name"
+
+_t rename-branch task-ren old-name new-name
+E="$(_t list-branches task-ren | jq -c '.[0]')"
+_eq "a renamed branch stays ONE entry"           "$(_t list-branches task-ren | jq -r length)" "1"
+_eq "…under its new name"                        "$(jq -r .branch <<<"$E")" "new-name"
+_eq "…keeping its worktree and creation time"    "$(jq -r '"\(.worktree) \(.created)"' <<<"$E")" "/wt/ren 2026-05-01T00:00:00Z"
+_eq "…and the fields set before the rename"      "$(jq -r .note <<<"$E")" "started"
+_eq "…with the old name kept as history"         "$(jq -c .previous_branches <<<"$E")" '["old-name"]'
+_eq "…and the rename counted as a revision"      "$(jq -r .revisions <<<"$E")" "3"
+_eq "…and the repo carried onto the event"       "$(jq -r .repo <<<"$E")" "maestro"
+
+_t update-branch task-ren new-name status=merged ready=yes
+_eq "updates by the new name land on the renamed entry" \
+    "$(_t list-branches task-ren | jq -r '.[0] | "\(.status) \(.ready) \(.worktree)"')" "merged yes /wt/ren"
+
+_t rename-branch task-ren new-name third-name
+_eq "a second rename chains, oldest name first" \
+    "$(_t list-branches task-ren | jq -c '.[0].previous_branches')" '["old-name","new-name"]'
+_eq "…and still folds to one entry with everything on it" \
+    "$(_t list-branches task-ren | jq -r '.[] | "\(.branch) \(.status) \(.worktree)"')" "third-name merged /wt/ren"
+
+OUT="$(_t rename-branch task-ren no-such other 2>&1)"; RC=$?
+_eq  "renaming a branch the registry has never seen is refused" "$RC" "1"
+_has "…naming it"                                               "$OUT" "no branch entry 'no-such'"
+
+_t record-branch task-ren --repo maestro --branch taken --worktree /wt/t --created 2026-05-02T00:00:00Z
+N="$(_t list-branches task-ren | jq -r length)"
+OUT="$(_t rename-branch task-ren third-name taken 2>&1)"; RC=$?
+_eq  "renaming onto a name that already has an entry is refused" "$RC" "1"
+_has "…because two histories would merge"                        "$OUT" "merge two histories"
+_eq  "…and nothing is written"  "$(_t list-branches task-ren | jq -r length)" "$N"
+
+_eq "renaming to the same name is refused" \
+    "$(_t rename-branch task-ren taken taken >/dev/null 2>&1; echo $?)" "1"
+_eq "rename-branch needs both names" \
+    "$(_t rename-branch task-ren taken >/dev/null 2>&1; echo $?)" "1"
+_eq "rename-branch is advertised in capabilities" \
+    "$(_t capabilities | jq -r '.verbs | index("rename-branch") != null')" "true"
+
+# =============================================================================================
 # `remote` is what baton:session-start consults BEFORE pulling, so a false "configured" is the
 # wrong direction to fail in — it would green-light a sync against a tracker with no remote, or
 # against whatever a rewritten config now points at.
@@ -437,6 +491,26 @@ _eq "a stream with no registry entries folds to []" \
 _eq "an entry with no branch is dropped — it names nothing to act on" \
     "$(_fold '[{"text":"{\"baton\":\"branch\",\"repo\":\"r\"}","created_at":"2026-01-01T00:00:00Z"}]' | jq -c .)" "[]"
 _eq "an empty stream folds to []" "$(_fold '[]' | jq -c .)" "[]"
+
+# Renames, folded directly: the shapes a backend would rarely produce in one test.
+REN='[
+ {"text":"{\"baton\":\"branch\",\"repo\":\"r\",\"branch\":\"a\",\"worktree\":\"/w\",\"created\":\"2026-01-01T00:00:00Z\",\"status\":\"open\",\"new\":true}","created_at":"2026-01-01T00:00:00Z"},
+ {"text":"{\"baton\":\"branch\",\"repo\":\"r\",\"branch\":\"b\",\"renamed_from\":\"a\"}","created_at":"2026-01-02T00:00:00Z"},
+ {"text":"{\"baton\":\"branch\",\"repo\":\"r\",\"branch\":\"a\",\"worktree\":\"/w2\",\"created\":\"2026-01-03T00:00:00Z\",\"status\":\"open\",\"new\":true}","created_at":"2026-01-03T00:00:00Z"}]'
+_eq "a name recorded again AFTER a rename is a new branch, not pulled into the renamed one" \
+    "$(_fold "$REN" | jq -r 'map("\(.branch):\(.worktree)") | join(",")')" "b:/w,a:/w2"
+_eq "…and only the renamed one carries previous_branches" \
+    "$(_fold "$REN" | jq -c 'map(.previous_branches // null)')" '[["a"],null]'
+
+REN2='[
+ {"text":"{\"baton\":\"branch\",\"repo\":\"r1\",\"branch\":\"x\",\"status\":\"open\"}","created_at":"2026-01-01T00:00:00Z"},
+ {"text":"{\"baton\":\"branch\",\"repo\":\"r2\",\"branch\":\"x\",\"status\":\"open\"}","created_at":"2026-01-01T00:00:01Z"},
+ {"text":"{\"baton\":\"branch\",\"repo\":\"r1\",\"branch\":\"y\",\"renamed_from\":\"x\"}","created_at":"2026-01-02T00:00:00Z"}]'
+_eq "a rename names its repo: the same name in another repo keeps it" \
+    "$(_fold "$REN2" | jq -r 'map("\(.repo)/\(.branch)") | sort | join(",")')" "r1/y,r2/x"
+
+_eq "an entry that was never renamed has no previous_branches key" \
+    "$(_fold "$THREE" | jq -r 'map(has("previous_branches")) | any')" "false"
 
 # =============================================================================================
 echo

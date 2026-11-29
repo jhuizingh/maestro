@@ -7,7 +7,8 @@
 #
 # THE MODEL: AN APPEND-ONLY LOG, FOLDED ON READ.
 #
-# record-branch and update-branch both APPEND an entry. Nothing is ever edited or deleted.
+# record-branch, update-branch and rename-branch all APPEND an entry. Nothing is ever edited or
+# deleted.
 # list-branches reads the whole log and folds it: entries group by repo+branch, and within a
 # group later entries overlay earlier ones KEY BY KEY, so a partial update ({"status":"merged"})
 # changes only what it names and leaves the worktree path and creation time alone.
@@ -87,9 +88,19 @@ _reg_check_status() { # $1 = status value ("" is fine — it means "not being se
 # An epoch marker rather than a list of fields for record-branch to reset: a reset list has to be
 # updated every time a field is added to REG_FIELDS, and the failure mode of forgetting is a
 # stale terminal flag on a live worktree — silent, and destructive in exactly one direction.
+#
+# --renamed-from <old> marks the entry as a RENAME EVENT: everything recorded under <old> (in the
+# entry's repo) before it now belongs to the entry's branch. Only rename-branch passes it; it is
+# not a field, so no update-branch can write one by accident.
 _reg_append() {
-  local epoch=no
-  if [ "${1:-}" = "--new" ]; then epoch=yes; shift; fi
+  local epoch=no renamed_from=""
+  while :; do
+    case "${1:-}" in
+      --new)          epoch=yes; shift ;;
+      --renamed-from) renamed_from="${2:-}"; shift 2 ;;
+      *) break ;;
+    esac
+  done
   local id="$1"; shift
   local args=() kv k v
   for kv in "$@"; do
@@ -102,9 +113,10 @@ _reg_append() {
   done
   local payload
   payload="$(jq -cn "${args[@]}" --arg _recorded "$(_reg_now)" --argjson _new \
-    "$([ "$epoch" = yes ] && echo true || echo false)" \
-    '{baton:"branch", v:1} + ($ARGS.named | del(._recorded, ._new))
-     + {recorded:$_recorded} + (if $_new then {new:true} else {} end)')" \
+    "$([ "$epoch" = yes ] && echo true || echo false)" --arg _renamed_from "$renamed_from" \
+    '{baton:"branch", v:1} + ($ARGS.named | del(._recorded, ._new, ._renamed_from))
+     + {recorded:$_recorded} + (if $_new then {new:true} else {} end)
+     + (if $_renamed_from != "" then {renamed_from:$_renamed_from} else {} end)')" \
     || _reg_die "could not build the registry entry"
   _reg_comment_add "$id" "$payload"
 }
@@ -129,6 +141,21 @@ _reg_fold() {
     # other way must not silently invert which entry wins.
     | sort_by(._at)
     | map(select((.branch // "") != ""))
+
+    # RENAMES. A rename event ({branch: new, renamed_from: old}, written by rename-branch) moves
+    # every EARLIER entry recorded under the old name onto the new one, so the group keeps its
+    # whole history under the name the branch has now. Applied in time order, which makes a chain
+    # (a to b, then b to c) land everything on c. Entries recorded under the old name AFTER the
+    # event are left alone: that name is free again, and a later record-branch may reuse it.
+    # Repo scoping: an event names its repo; an entry stating another repo is not moved, and a
+    # repo-less entry is (it names only the branch, which is the thing being renamed).
+    | reduce .[] as $e ([];
+        if (($e.renamed_from // "") != "") then
+          map(if .branch == $e.renamed_from
+                 and ((($e.repo // "") == "") or ((.repo // "") == "") or (.repo == $e.repo))
+              then .branch = $e.branch else . end)
+          + [$e]
+        else . + [$e] end)
     | . as $all
 
     # WHICH REPOS A BRANCH NAME IS KNOWN IN. update-branch names only the branch — requiring a
@@ -167,10 +194,14 @@ _reg_fold() {
         | ( [ $g | to_entries[] | select(.value.new == true) | .key ] | last ) as $ep
         | ( if $ep == null then $g else $g[$ep:] end ) as $cur
         # Overlay key by key, oldest to newest: a partial update touches only what it names.
-        | ( reduce $cur[] as $e ({}; . + ($e | del(.baton, .v, ._at, .recorded, .new))) )
+        | ( reduce $cur[] as $e ({}; . + ($e | del(.baton, .v, ._at, .recorded, .new, .renamed_from))) )
         + { created: ($cur | map(.created // empty) | first // ($cur[0]._at // "")),
             updated: ($cur[-1]._at // $cur[-1].recorded // ""),
             revisions: ($cur | length) }
+        # The names this branch had before, oldest first. Present only when it was renamed, so
+        # an entry that never was keeps exactly its old shape.
+        + ( [ $cur[] | .renamed_from // empty ] as $prev
+            | if ($prev | length) > 0 then {previous_branches: $prev} else {} end )
       )
     | sort_by(.created)
   '
@@ -186,8 +217,53 @@ _reg_list() {
 # Matching is on the branch name alone unless a repo=… is given. A task with the same branch name
 # in two repos is possible and vanishingly rare; making every caller pass a repo to update a
 # status would be friction on the common path for a case that has never occurred.
+#
+# branch= is REFUSED. `branch` is the group key, not a field an update can overlay: before this
+# check, `update-branch <id> old branch=new` was accepted and appended a partial entry under the
+# NEW name — a second group holding only what the update named — while the old group, worktree
+# and all, stayed exactly as it was. The registry showed the old name and the call looked like it
+# took. Renaming is rename-branch's job.
 _reg_update() {
   local id="$1" branch="$2"; shift 2
   [ -n "$branch" ] || _reg_die "update-branch needs a branch"
+  local kv
+  for kv in "$@"; do
+    case "$kv" in
+      branch=*) _reg_die "update-branch cannot change the branch name — use: rename-branch $id $branch ${kv#branch=}" ;;
+    esac
+  done
   _reg_append "$id" "branch=$branch" "$@"
+}
+
+# $1 = task id, $2 = old branch, $3 = new branch, $4 = repo name (optional).
+# Appends one rename event; the fold moves the old group's history onto the new name.
+#
+# Refused, with nothing written, when:
+#   - the old name has no entry: there is nothing to rename, and an event that moved nothing
+#     would still read in the log as a rename that happened;
+#   - the old name is known in two repos and no repo was given: which one is ambiguous;
+#   - the new name already has an entry in that repo: two histories would merge into one group,
+#     and the overlay would let either one's terminal flags win over the other's.
+_reg_rename() {
+  local id="$1" old="$2" new="$3" repo="${4:-}"
+  [ -n "$old" ] && [ -n "$new" ] || _reg_die "rename-branch needs <old-branch> <new-branch>"
+  [ "$old" != "$new" ] || _reg_die "rename-branch: '$old' is already the branch's name"
+  case "$new" in *$'\n'*|*$'\r'*) _reg_die "rename-branch: the new name contains a line break" ;; esac
+  local cur matches n
+  cur="$(_reg_list "$id")" || _reg_die "rename-branch: could not read the registry of $id"
+  # The repos the old name is recorded in (the fold gives "" for the plain one-repo case).
+  matches="$(jq -c --arg b "$old" --arg r "$repo" \
+    '[ .[] | select(.branch == $b and ($r == "" or (.repo // "") == $r)) | (.repo // "") ] | unique' \
+    <<<"$cur")" || _reg_die "rename-branch: could not read the registry of $id"
+  n="$(jq 'length' <<<"$matches")"
+  [ "$n" -gt 0 ] || _reg_die "rename-branch: $id has no branch entry '$old'${repo:+ in repo '$repo'}"
+  [ "$n" -eq 1 ] \
+    || _reg_die "rename-branch: '$old' is recorded in more than one repo ($(jq -r 'join(", ")' <<<"$matches")) — pass --repo"
+  repo="$(jq -r '.[0]' <<<"$matches")"
+  if jq -e --arg b "$new" --arg r "$repo" \
+       'any(.[]; .branch == $b and ((.repo // "") == $r or $r == "" or (.repo // "") == ""))' \
+       <<<"$cur" >/dev/null; then
+    _reg_die "rename-branch: $id already has a branch entry '$new'${repo:+ in repo '$repo'} — renaming onto it would merge two histories"
+  fi
+  _reg_append --renamed-from "$old" "$id" ${repo:+"repo=$repo"} "branch=$new"
 }

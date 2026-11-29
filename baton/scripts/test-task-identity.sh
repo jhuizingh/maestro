@@ -230,6 +230,24 @@ _eq "--carrier-leaf never guesses from a name" \
 _eq "--carrier-leaf fails outside a repository" \
     "$("$IDENT" --carrier-leaf "$TMP/none" 2>/dev/null && echo resolved || echo rejected)" "rejected"
 
+# --- recording a renamed branch -----------------------------------------------------------------
+CAR="$(git -C "$TMP/wts/art-rev-pr-12" rev-parse --path-format=absolute --git-dir)/baton-identity"
+"$IDENT" --set-carrier-branch "$TMP/wts/art-rev-pr-12" --branch 'feat/a&b|c' >/dev/null
+_eq "--set-carrier-branch rewrites branch=, '/', '&' and '|' intact" \
+    "$(sed -n 's/^branch=//p' "$CAR")" 'feat/a&b|c'
+_eq "…leaving leaf, slug, kind and pr as they were" \
+    "$(grep -E '^(leaf|slug|kind|pr)=' "$CAR" | tr '\n' ' ')" "leaf=art-rev slug=pr-12 kind=review pr=12 "
+_eq "…with exactly one branch= and one written= line" \
+    "$(grep -cE '^(branch|written)=' "$CAR")" "2"
+_eq "…and the worktree still resolves to the same leaf" \
+    "$(_id --worktree "$TMP/wts/art-rev-pr-12" | jq -r .leaf)" "art-rev"
+_eq "--set-carrier-branch never invents a carrier" \
+    "$("$IDENT" --set-carrier-branch "$TMP/wts/jbh-ddd-bare" --branch x 2>/dev/null && echo wrote || echo refused)" "refused"
+_eq "…nor writes one where there was none" \
+    "$([ -f "$(git -C "$TMP/wts/jbh-ddd-bare" rev-parse --path-format=absolute --git-dir)/baton-identity" ] && echo yes || echo no)" "no"
+_eq "--set-carrier-branch needs --branch" \
+    "$("$IDENT" --set-carrier-branch "$TMP/wts/art-rev-pr-12" 2>/dev/null && echo wrote || echo refused)" "refused"
+
 echo
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
