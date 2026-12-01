@@ -18,6 +18,7 @@ pub const EVENTS: &[&str] = &[
     "pre-tool-use",
     "permission-request",
     "post-tool-use",
+    "post-tool-use-failure",
 ];
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -321,20 +322,7 @@ fn handle(event: &str, data: &Value, id: &str, store: &Store, probe: &dyn Probe)
                 r.insert("ask".into(), text.into());
             })
         }
-        "post-tool-use" => {
-            if s(data, "tool_name") != "AskUserQuestion" {
-                return Ok(());
-            }
-            let Some(rec) = store.read(Kind::Live, id) else {
-                return Ok(());
-            };
-            prompts::answer(store, &prompts::open_ids(&rec), &data["tool_response"])?;
-            touch(store, id, data, |r, _| {
-                r.insert("status".into(), "working".into());
-                r.insert("idle_since".into(), Value::Null);
-                clear_prompt(r);
-            })
-        }
+        "post-tool-use" | "post-tool-use-failure" => dialog_done(event, data, id, store),
         other => bail!(
             "unknown hook event {other:?} (expected one of {})",
             EVENTS.join(", ")
@@ -373,6 +361,52 @@ fn record_turn(
     }
 }
 
+/// A dialog tool returned: answered (`post-tool-use`), or dismissed or rejected
+/// (`post-tool-use-failure`). Only the dialog this call opened is cleared.
+fn dialog_done(event: &str, data: &Value, id: &str, store: &Store) -> Result<()> {
+    if !DIALOG_TOOLS.contains(&s(data, "tool_name")) {
+        return Ok(());
+    }
+    let Some(rec) = store.read(Kind::Live, id) else {
+        return Ok(());
+    };
+    let call = s(data, "tool_use_id");
+    let ours = |r: &Record| {
+        let open = r.get("prompt").and_then(|p| p["tool_use_id"].as_str());
+        call.is_empty() || open.is_none_or(|o| o.is_empty() || o == call)
+    };
+    if !ours(&rec) {
+        return Ok(());
+    }
+    let failed = event == "post-tool-use-failure";
+    if !failed && s(data, "tool_name") == "AskUserQuestion" {
+        prompts::answer(store, &prompts::open_ids(&rec), &data["tool_response"])?;
+    }
+    touch(store, id, data, |r, t| {
+        if !ours(r) {
+            return;
+        }
+        // A dismissed dialog usually ends the turn, and no Stop follows.
+        let (status, idle) = match failed {
+            true => ("idle", Value::from(t)),
+            false => ("working", Value::Null),
+        };
+        r.insert("status".into(), status.into());
+        r.insert("idle_since".into(), idle);
+        clear_prompt(r);
+    })?;
+    if failed {
+        store.log(
+            id,
+            &format!(
+                "DIALOG_CLOSED: {} failed or was dismissed",
+                s(data, "tool_name")
+            ),
+        )?;
+    }
+    Ok(())
+}
+
 fn clear_prompt(r: &mut Record) {
     for k in ["prompt_open", "prompt", "ask"] {
         r.insert(k.into(), Value::Null);
@@ -408,7 +442,8 @@ fn pre_tool_use(data: &Value, id: &str, store: &Store, probe: &dyn Probe) -> Res
             ids = qs.iter().map(|_| prompts::mint_id()).collect();
         }
     }
-    let prompt = dialog.then(|| prompts::of_tool(tool, input, ids.clone(), agent));
+    let prompt =
+        dialog.then(|| prompts::of_tool(tool, input, ids.clone(), agent, s(data, "tool_use_id")));
     let prompt = serde_json::to_value(prompt)?;
     touch(store, id, data, |r, t| {
         let n = r.get("tool_calls").and_then(Value::as_u64).unwrap_or(0);
@@ -823,6 +858,57 @@ mod tests {
             r["prompt"]["at"] = "2020-01-01T00:00:00Z".into()
         })
         .unwrap();
+    }
+
+    #[test]
+    fn a_dismissed_dialog_is_cleared_and_only_its_own() {
+        let t = scratch("hook-dismiss");
+        let st = &t.1;
+        fire(
+            st,
+            "session-start",
+            json!({"session_id":"q-1","cwd":"/wt/a"}),
+        );
+        let open = |call: &str| {
+            fire(
+                st,
+                "pre-tool-use",
+                json!({"session_id":"q-1","cwd":"/wt/a","tool_name":"AskUserQuestion",
+                    "tool_use_id":call,"tool_input":{"questions":[{"question":"Which?"}]}}),
+            );
+        };
+        let done = |ev: &str, call: &str| {
+            fire(
+                st,
+                ev,
+                json!({"session_id":"q-1","tool_name":"AskUserQuestion","tool_use_id":call}),
+            );
+        };
+        open("toolu_1");
+        assert_eq!(get(st, "q-1")["prompt"]["tool_use_id"], "toolu_1");
+        // Another call's result says nothing about this dialog.
+        done("post-tool-use-failure", "toolu_0");
+        assert_eq!(get(st, "q-1")["prompt_open"], "AskUserQuestion");
+        done("post-tool-use-failure", "toolu_1");
+        let r = get(st, "q-1");
+        assert!(r["prompt"].is_null() && r["prompt_open"].is_null());
+        assert_eq!(r["status"], "idle");
+        // A plan dialog's answer clears it too.
+        fire(
+            st,
+            "pre-tool-use",
+            json!({"session_id":"q-1","tool_name":"ExitPlanMode","tool_use_id":"toolu_2",
+                "tool_input":{"plan":"1. x"}}),
+        );
+        assert_eq!(get(st, "q-1")["prompt"]["kind"], "plan");
+        fire(
+            st,
+            "post-tool-use",
+            json!({"session_id":"q-1","tool_name":"ExitPlanMode","tool_use_id":"toolu_2"}),
+        );
+        let r = get(st, "q-1");
+        assert!(r["prompt"].is_null());
+        assert_eq!(r["status"], "working");
     }
 
     #[test]

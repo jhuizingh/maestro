@@ -1102,15 +1102,17 @@ replace ccmon's Python hooks, whose records fermata used to read.
   |---|---|
   | `session-start` | Retire the seat's older record (below); create or refresh this one: `claude_pid`, tmux `session`/`window`/`pane`/`target`, `tmux_pane_id` (`$TMUX_PANE`), `worktree` (cwd), `branch`, `transcript_path`, status `idle`, the prompt cleared. A new record lifts `description` off a `closed/` record for the same id and deletes it. |
   | `user-prompt-submit` | `working`; the prompt cleared; `last_prompt` = first 120 characters on one line; log `PROMPT:`; mark matching answer deliveries received and log `RECEIVED: delivery <ids>` (see "Answer delivery"). Claude Code fires this for messages it injects too; one that starts (after whitespace) with `<agent-message`, `<task-notification` or `[SYSTEM NOTIFICATION` still sets `working` but keeps the last human `last_prompt` and logs `AGENT_MESSAGE:` instead. Open the turn record with the ids in the prompt's segments (see "Conversation"). |
-  | `pre-tool-use` | `working`, `last_tool`, `tool_calls` + 1; for `AskUserQuestion`/`ExitPlanMode` the prompt opens (`prompt_open` = the tool, `prompt` = its text and options; a question in a task worktree is mirrored, see "Prompts"), any other tool clears it. While a question or plan dialog is open, a call by another agent, or one within 2 seconds (made side by side with it), changes only the counters. On an `Agent` (or `Task`) call, the unlinked-worker check below. |
+  | `pre-tool-use` | `working`, `last_tool`, `tool_calls` + 1; for `AskUserQuestion`/`ExitPlanMode` the prompt opens (`prompt_open` = the tool, `prompt` = its text, options and `tool_use_id`; a question in a task worktree is mirrored, see "Prompts"), any other tool clears it. While a question or plan dialog is open, a call by another agent, or one within 2 seconds (made side by side with it), changes only the counters. On an `Agent` (or `Task`) call, the unlinked-worker check below. |
   | `notification` | `notification_type` (top level; ccmon's nested `notification.type` also accepted), compared without `_` and case: `permission_prompt` → `needs_permission`; `idle_prompt`, `elicitation_dialog` → `needs_input`; `auth_success` → `working`. `permission_prompt` and `elicitation_dialog` also open a prompt (`permission`, `elicitation`; the text is the message plus the pending `ask`), unless a question or plan dialog is already open; other types leave it alone, since `idle_prompt` can fire while a dialog is up. Another type whose message asks a question ("which option", "should I", …) → `needs_input`; anything else is only logged, as `(ignored)`. |
   | `permission-request` | Only `ask` = the tool and a short form of its input, for the notification to show. It does not open a prompt: a request approved by a rule or at once would leave one behind. Never prints anything, so the dialog proceeds. |
-  | `post-tool-use` | Registered for `AskUserQuestion` only: keeps the answer for the mirrored decisions and clears the prompt. |
+  | `post-tool-use` | Registered for `AskUserQuestion` and `ExitPlanMode` only: keeps a question's answer for the mirrored decisions, `working`, and clears the prompt. |
+  | `post-tool-use-failure` | Same two tools: the dialog was dismissed or rejected. `idle` (the turn usually ends with no Stop), the prompt cleared; log `DIALOG_CLOSED`. |
   | `stop` | `idle`, "Waiting for input", the prompt cleared, `last_message` = the end of `last_assistant_message`, when the payload has one; log `STOP`; close the turn record (see "Conversation"). The `idle_prompt` notification overwrites the status about a minute later, so the log line is what shows Stop fired. |
   | `subagent-stop` | Only `last_activity`; log `SUBAGENT_STOP`, with `type=` and `id=` when the payload has `agent_type` / `agent_id`. ccmon marked the session idle here, which wrongly cleared `needs_input` or `working` when a background agent finished. |
   | `session-end` | Remove the live record. A named one (non-empty `description`) is archived to `closed/` first, unless the reason is `clear`. ccmon had this hook but never registered it. |
 
-  "The prompt cleared" means `prompt_open`, `prompt` and `ask` together.
+  "The prompt cleared" means `prompt_open`, `prompt` and `ask` together. Both post-tool-use events
+  clear only the dialog their `tool_use_id` opened.
   Every update stamps `last_activity` and, when the payload has one, `transcript_path`.
 - **Unlinked-worker check** (opt-in: `workers.warn_unlinked: true` in the context's
   `fermata.yaml`). A safety net for the `<task-id>:` convention; it never blocks the call. It
@@ -1131,7 +1133,7 @@ replace ccmon's Python hooks, whose records fermata used to read.
 - **`claude_pid`** is the hook's parent, skipping up to three `sh`/`bash`/`zsh`/`dash` parents in
   case a shell did not exec. Verified against a live headless session: it names `claude`.
 - **Plugin.** `fermata/` is also a Claude Code plugin in the maestro marketplace:
-  `.claude-plugin/plugin.json` and `hooks/hooks.json`, which registers the nine events above
+  `.claude-plugin/plugin.json` and `hooks/hooks.json`, which registers the ten events above
   (10s timeout) through `hooks/run.sh <event>`. The wrapper runs `$FERMATA_BIN`, else `fermata`
   on `PATH`, else `~/.cargo/bin/fermata`; with none it drains stdin and exits 0, so the plugin
   without the binary is a no-op. A binary older than `fermata hook` exits 1 with usage, a
@@ -1145,8 +1147,12 @@ replace ccmon's Python hooks, whose records fermata used to read.
   to `closed/`, the live one removed), re-checked under the store lock so a hook that just
   rewrote the record wins. It logs `SWEPT: claude pid N is gone`; logs are kept. A record with no
   `claude_pid` is left alone, and a record that does not parse is removed only once it is an
-  hour old. The TUI sweeps every minute (not in `--dry-run`); `fermata cleanup [--dry-run]` runs
-  it once. Unlike ccmon's `cleanup.py` it does not end sessions for being idle or for their
+  hour old. The sweep also settles dialogs (`prompts::settle`): a question or plan dialog whose
+  `tool_use_id` already has its `tool_result` in the transcript (the last 4 MB) closed without a
+  hook, so the prompt is cleared, the session set `idle`, and `DIALOG_CLOSED` logged. Claude
+  Code writes that result for an answer, an `Esc` and a rejection alike. A record from before
+  `tool_use_id` was kept is left alone. The TUI sweeps every minute (not in `--dry-run`);
+  `fermata cleanup [--dry-run]` runs it once. Unlike ccmon's `cleanup.py` it does not end sessions for being idle or for their
   recorded pane being gone: a live claude is never swept.
 
 ### Session actions
@@ -1264,8 +1270,12 @@ question is a decision like any other.
   question` (it ends in `?` or a numbered list) or `finished, nothing pending`; else the
   notification. The detail pane's session line shows it too, but while the task has an open
   decision the line is reduced to the session's status, since the decision already says it.
-- **Known gaps.** `Esc` on a dialog fires no hook, so the prompt stays listed until the session's
-  next event. A permission that was approved stays listed until the next tool call or stop.
+- **Dialogs that close without a hook.** `Esc` on a dialog fires no hook and usually ends the turn
+  with no Stop, so nothing else would clear the record: it stayed `needs_permission` with the
+  question open, a reply held for it was never released, and an answered mirror showed beside an
+  open pane row for good. `post-tool-use-failure` clears it when Claude Code sends that event, and
+  the sweep's transcript check (see "Dead sessions") within a minute when it does not.
+- **Known gaps.** A permission that was approved stays listed until the next tool call or stop.
 
 ### Answer delivery
 
@@ -1303,13 +1313,14 @@ saw it. Answers were lost to dialogs, glued together, or mangled, and nothing sh
 - **Holding.** The hooks keep `prompt_open` on the session record: `pre-tool-use` sets it for
   `AskUserQuestion` and `ExitPlanMode`; `notification` sets it for `permission_prompt`
   (`permission`) and `elicitation_dialog` (`elicitation`); `pre-tool-use` of any other tool,
-  `user-prompt-submit`, `stop` and `session-start` clear it. Routing re-reads the record at send
+  both post-tool-use events for the dialog's own call, `user-prompt-submit`, `stop` and
+  `session-start` clear it, and the sweep clears a dialog whose result is in the transcript. Routing re-reads the record at send
   time (the engine's copy can lag a dialog opening) and holds rather than types. Whenever sessions
   change, and every 5 s, the engine releases held answers whose session has left the dialog: under
   the store lock, so two fermata instances never both send one. A held answer whose session ends, or
   whose pane no longer runs Claude Code, becomes `note only`. Known gap: after an approved permission `prompt_open` stays set until the
   session's next tool call or stop, so the answer waits until then; `PostToolUse` is hooked for
-  `AskUserQuestion` alone, to keep the per-tool-call hook cost at one event.
+  the two dialog tools alone, to keep the per-tool-call hook cost at one event.
 - **Logging.** Every routed, released, resent and received answer logs one `INFO` line (task,
   context, route, pane, session, state, text length; never the text). These are the only `INFO`
   lines.

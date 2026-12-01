@@ -89,11 +89,12 @@ pub fn questions(input: &Value) -> Vec<Question> {
 }
 
 /// The prompt a dialog tool opens. `ids` are the decisions minted for its questions.
-pub fn of_tool(tool: &str, input: &Value, ids: Vec<String>, agent: &str) -> Prompt {
+pub fn of_tool(tool: &str, input: &Value, ids: Vec<String>, agent: &str, call: &str) -> Prompt {
     let base = Prompt {
         at: now(),
         agent: agent.into(),
         decisions: ids,
+        tool_use_id: call.into(),
         ..Default::default()
     };
     if tool == "ExitPlanMode" {
@@ -519,6 +520,68 @@ pub fn sync_real(store: &Store, wait: bool) -> Result<Vec<String>> {
     })
 }
 
+/// How much of a transcript's end is searched for a dialog's result.
+const RESULT_LOOK: u64 = 4 * 1024 * 1024;
+
+/// Whether the transcript holds the result of tool call `call`: answered, dismissed or rejected.
+pub fn returned(transcript: &Path, call: &str) -> bool {
+    use std::io::BufRead;
+    let Ok((r, _)) = crate::transcript::open_tail(transcript, RESULT_LOOK) else {
+        return false;
+    };
+    let is_result = |b: &Value| b["type"] == "tool_result" && b["tool_use_id"] == call;
+    r.lines().map_while(Result::ok).any(|l| {
+        l.contains(call)
+            && serde_json::from_str::<Value>(&l).is_ok_and(|e| {
+                let c = e["message"]["content"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                c.iter().any(is_result)
+            })
+    })
+}
+
+/// Close dialogs the hooks never saw close (`Esc` fires none): a question or plan whose call
+/// already has its result in the transcript. Returns one line per session settled.
+pub fn settle(store: &Store) -> Result<Vec<String>> {
+    let mut out = vec![];
+    for s in store.sessions(Kind::Live) {
+        let Some(p) = s.prompt.as_ref() else { continue };
+        let call = p.tool_use_id.clone();
+        let dialog = matches!(p.kind.as_str(), "question" | "plan");
+        let Some(tp) = s.transcript_path.as_deref().filter(|t| !t.is_empty()) else {
+            continue;
+        };
+        if !dialog || call.is_empty() || !returned(Path::new(tp), &call) {
+            continue;
+        }
+        let mut done = false;
+        store.update(Kind::Live, &s.session_id, |r| {
+            let open = r.get("prompt").and_then(|p| p["tool_use_id"].as_str());
+            if open != Some(call.as_str()) {
+                return;
+            }
+            let t = now();
+            for k in ["prompt_open", "prompt", "ask"] {
+                r.insert(k.into(), Value::Null);
+            }
+            r.insert("status".into(), "idle".into());
+            r.insert("status_message".into(), "Waiting for input".into());
+            r.insert("idle_since".into(), t.into());
+            done = true;
+        })?;
+        if done {
+            store.log(
+                &s.session_id,
+                &format!("DIALOG_CLOSED: {call} has its result in the transcript"),
+            )?;
+            out.push(format!("{}: closed dialog {call}", s.session_id));
+        }
+    }
+    Ok(out)
+}
+
 /// What the session is asking, as far as its record says.
 fn shown(s: &Session) -> Option<Prompt> {
     if s.status == "dead" {
@@ -864,9 +927,9 @@ mod tests {
     fn reads_odd_input() {
         assert!(questions(&json!({})).is_empty());
         assert!(questions(&json!({"questions":[{"question":" "},{"x":1}]})).is_empty());
-        let p = of_tool("AskUserQuestion", &Value::Null, vec![], "");
+        let p = of_tool("AskUserQuestion", &Value::Null, vec![], "", "");
         assert!(p.text.contains("open in the pane"));
-        let p = of_tool("ExitPlanMode", &json!({"plan":"1. x"}), vec![], "");
+        let p = of_tool("ExitPlanMode", &json!({"plan":"1. x"}), vec![], "", "");
         assert_eq!(
             (p.kind.as_str(), p.text.as_str()),
             ("plan", "Approve this plan?\n1. x")
@@ -913,6 +976,39 @@ mod tests {
             (j.decisions.len(), j.decisions[0].prompt.clone()),
             (1, None)
         );
+    }
+
+    /// A dialog dismissed with `Esc` fires no hook; its result in the transcript closes it.
+    #[test]
+    fn settle_closes_a_dialog_whose_result_is_in_the_transcript() {
+        let t = scratch("settle");
+        let st = &t.1;
+        let tp = t.0.join("t.jsonl");
+        let use_line = json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":"toolu_1","name":"AskUserQuestion"}]}});
+        std::fs::write(&tp, format!("{use_line}\n")).unwrap();
+        let rec = |id: &str, call: &str| {
+            json!({"session_id":id,"status":"needs_permission","prompt_open":"AskUserQuestion",
+                "transcript_path":tp,
+                "prompt":{"kind":"question","text":"Which?","decisions":[D],"tool_use_id":call}})
+        };
+        put(&st.root, Kind::Live, "s", rec("s", "toolu_1"));
+        put(&st.root, Kind::Live, "old", rec("old", ""));
+        assert!(settle(st).unwrap().is_empty(), "still open");
+        let result = json!({"type":"user","message":{"content":[{"type":"tool_result",
+            "tool_use_id":"toolu_1","is_error":true,"content":"The user doesn't want to proceed"}]}});
+        std::fs::write(&tp, format!("{use_line}\n{result}\n")).unwrap();
+        assert_eq!(settle(st).unwrap().len(), 1);
+        let r = st.read(Kind::Live, "s").unwrap();
+        assert!(r["prompt"].is_null() && r["prompt_open"].is_null());
+        assert_eq!(r["status"], "idle");
+        assert!(open_ids(&r).is_empty(), "so sync resolves the mirror");
+        let old = st.read(Kind::Live, "old").unwrap();
+        assert_eq!(
+            old["prompt_open"], "AskUserQuestion",
+            "no call id, left alone"
+        );
+        assert!(settle(st).unwrap().is_empty());
     }
 
     #[test]

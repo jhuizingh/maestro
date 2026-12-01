@@ -480,6 +480,9 @@ pub struct Prompt {
     pub decisions: Vec<String>,
     /// The subagent that asked; empty for the main one.
     pub agent: String,
+    /// The dialog tool's call, whose result in the transcript means the dialog closed.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub tool_use_id: String,
 }
 
 /// A live or closed session record (see `store`).

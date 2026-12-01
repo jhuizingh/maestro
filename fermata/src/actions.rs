@@ -562,6 +562,9 @@ impl Actions {
                 out.push(format!("ended {line}"));
             }
         }
+        if !self.dry_run {
+            out.extend(crate::prompts::settle(&self.store)?);
+        }
         for id in self.store.unreadable_live(SWEEP_UNREADABLE_AGE) {
             if self.dry_run {
                 out.push(format!("would remove unreadable record {}", short(&id)));
