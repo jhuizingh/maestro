@@ -442,7 +442,7 @@ could relate to baton:
 | **B. Crew as baton's worker launcher** | `baton:start` hands a leaf to a Crew bot or task through the Gateway API, in the leaf's worktree; baton keeps the tracker, gates and finish | Feasible (Appendix A): `kirocrew chat --headless --cwd <worktree> --approval-mode trust --until-done --json` with documented exit codes. But the worker is headless and owned by Crew's gateway, a daemon that must be running; there is no interactive session in tmux. Medium |
 | **C. Crew as the orchestrator, baton as skills** | Crew's conductor replaces the home session; baton's skills (installed into `.kiro`, which Crew reads) give its workers the tracker, worktree and PR discipline | baton's home flow (session-start, sweep, cleanup) and fermata lose their role. Largest change to how work is run |
 
-Recommendation after Phase 0: **build A; keep B as a later, optional worker mode; don't plan C.**
+Decided 2026-12-03: **only A for the moment.** The reasoning after Phase 0:
 - A is the minimum that keeps the current workflow working when Claude Code goes away, and B
   needs A's kiro install anyway.
 - B works without any change to Crew. It could become a second `handoff` mode ("headless worker
@@ -560,8 +560,8 @@ Answered 2026-12-02: **Phase 0 account.** A personal Free account (Builder ID) o
 The spike ran on it; findings are in Appendix A. Confirming on the employer's account remains a
 check for the work machine, not a blocker.
 
-2. **Crew shape (§5).** After Phase 0: A now, B later as an optional headless worker mode, no
-   C. Confirm, or say how Crew is expected to be used at work if that points elsewhere.
+Answered 2026-12-03: **Crew shape: only A for the moment.** baton runs kiro-cli directly; Crew
+is unused. B and C are not planned; either can be reopened later with the Appendix A findings.
 Answered 2026-12-02: **a well-defined workflow state set**, taking tracker and pull/merge request
 status into account, with PRs optional. That is designed in
 [`workflow-state-model.md`](./workflow-state-model.md), which defines the `workflow` field of
