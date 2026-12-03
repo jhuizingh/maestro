@@ -61,10 +61,12 @@ USAGE:
   fermata hook <event>           Claude Code hook: read its JSON on stdin, update the session
                                  record, always exit 0 (events: session-start, session-end,
                                  notification, stop, subagent-stop, user-prompt-submit,
-                                 pre-tool-use, permission-request, post-tool-use)
+                                 pre-tool-use, permission-request, post-tool-use,
+                                 post-tool-use-failure)
   fermata goto                   jump to the running fermata pane, or start fermata in a tmux
                                  session ($FERMATA_SESSION, default \"fermata\") and jump there
-  fermata cleanup [--dry-run]    end records whose claude process is gone (the TUI and server do this
+  fermata cleanup [--dry-run]    end records whose claude process is gone, and clear dialogs whose
+                                 result is already in the transcript (the TUI and server do this
                                  every minute)
   fermata snapshot save|restore|list
                                  save the running sessions; relaunch the latest snapshot's
