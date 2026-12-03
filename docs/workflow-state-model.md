@@ -225,6 +225,7 @@ The derived workflow state is written into the state directory's `tasks/<leaf>.j
 ```json
 {
   "schema": 1, "leaf": "ctx-42", "title": "…", "driver": "pat",
+  "last_activity": {"at": "…", "what": "session: tool call", "source": "hook"},
   "workflow": {
     "phase": "in-review", "ball": "reviewer", "who": ["sam"], "until": null,
     "flags": ["ci-failing"],
@@ -246,6 +247,9 @@ The derived workflow state is written into the state directory's `tasks/<leaf>.j
   finishes), so they are **refreshed**: by baton's own skills when they act, by the home
   session's sweep, and optionally by a small poller (`state.sh refresh`, from launchd or cron,
   every few minutes for tasks in `in-review`). A reader shows the age of what it shows.
+- **`last_activity`** is the newest activity of any kind on the task (a session event, a
+  lifecycle step, a tracker or PR change seen on refresh), with what it was. Readers show it as a
+  column, and the `stalled` flag is computed from it (`jbh-2t9p`).
 - **The title is the only descriptive tracker field copied**, for display. Descriptions, notes and
   decisions stay in the tracker, and readers that want them go through `tracker.sh`. This
   supersedes the earlier "no tracker facts in the directory" recommendation: the facts the phase
