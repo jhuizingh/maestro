@@ -283,6 +283,49 @@ The derived workflow state is written into the state directory's `tasks/<leaf>.j
   machine. A team-wide view (others' tasks) comes from the tracker and the forge, with the same
   pure function computing phase and ball for those tasks.
 
+## Transitions are tracked
+
+Every change of a task's workflow state is recorded, which gives an audit trail, durations (time
+in review, time blocked, time waiting on the driver), and the basis for `last_activity` and
+`stalled`.
+
+**What counts as a transition:** a change in the derived `phase`, `ball` (including `who`) or
+`flags`. Raw hook events are not transitions: "a tool was called" changes nothing a reader shows,
+and logging it would rebuild the noisy log this avoids.
+
+**Where it goes: an append-only log plus a snapshot.**
+
+- **Appended** as one line to `events/<leaf>.jsonl`, the event log the state directory already
+  has:
+  ```json
+  {"kind": "transition", "at": "…", "occurred_at": "…", "from": {"phase": "active", "ball": "agent"},
+   "to": {"phase": "in-review", "ball": "ci"}, "cause": "change opened #412", "source": "skill:pr"}
+  ```
+  An append is the cheapest write there is (nothing is rewritten). Small appends from several
+  writers (hooks from different sessions, skills) don't interleave on a local filesystem. A
+  watcher reads only the new lines.
+- **The snapshot** `tasks/<leaf>.json` is rewritten, by writing a temporary file and renaming it,
+  **only when a shown value changes**. `last_activity` is coalesced to at most one rewrite a
+  minute.
+
+**`occurred_at` beside `at`.** Facts from the forge and the tracker change while no baton session
+is watching and are seen at the next refresh. `at` is when baton observed the change, and
+`occurred_at` is when it happened, if the source says (review `submitted_at`, `merged_at`).
+Durations use `occurred_at` when present, so "time in review" isn't off by the poller's sleep.
+
+**Not in the tracker.** Each tracker write is a commit and a push, and the tracker already keeps
+the big moves durably (claim, branch registry, declared state, close). Instead,
+`baton:cleanup-worktrees` writes **one summary note** per task (its timeline and time per phase)
+before it deletes the task's files: one tracker write per task in total.
+
+**Volume.** A task changes phase about 5–8 times in its life, and its ball a few times per agent
+turn. Across a busy day that is a few hundred lines of about 150 bytes each, under 100 KB. That is
+small next to what the session hooks write today: fermata rewrites a session's JSON on every tool
+call, and the state directory's writer avoids that by writing only on change.
+
+**Retention.** The log goes with the task's files at cleanup, after the summary note. Keeping an
+`archive/` of finished logs for cross-task metrics is a later, opt-in decision.
+
 ## Phased tasks
 
 - **W1: the contract.** `references/workflow-state.md`: phases, balls, flags, the transition
@@ -294,8 +337,8 @@ The derived workflow state is written into the state directory's `tasks/<leaf>.j
 - **W3: integration modes.** The `integration:` config block and schema; `direct` mode in
   `baton:finish`; `none` mode replacing the `no-pr-needed` special cases (the label kept as an
   alias); `merge: auto-when-green` subsuming `autonomous-safe` (the label kept as an alias).
-- **W4: state directory writes.** `tasks/<leaf>.json` gets `workflow`; skills write it on every
-  transition; `state.sh refresh` and the optional poller.
+- **W4: state directory writes.** `tasks/<leaf>.json` gets `workflow`, rewritten only on change;
+  every transition is appended to `events/<leaf>.jsonl`; cleanup writes the one summary note; `state.sh refresh` and the optional poller.
 - **W5: GitLab.** `forge/gitlab.sh` with `glab`, when a context needs it.
 
 W1 is independent of everything else. W2 is independent of the kiro work. W4 depends on the

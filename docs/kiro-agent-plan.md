@@ -494,11 +494,9 @@ Answered 2026-12-02: **fermata reads only baton.** baton hooks write the state o
 into a baton data directory in a baton-defined format (the seam), and tools like fermata watch it
 (§4.1).
 
-3. **Transcripts (§4.1).** Recommended: keep full transcripts out of the interface. The event log
-   carries each turn's prompt and final message, and a session may carry an opaque
-   `transcript: {format, path}` pointer that a reader may follow. The alternative is to have
-   writers copy whole turns into the directory, which duplicates the agent's store and grows
-   without bound.
+Answered 2026-12-02: **transcripts stay out of the interface.** Events carry each turn's prompt
+and final message; a session may carry an opaque `transcript: {format, path}` pointer.
+
 4. **Tracker facts in the directory?** Superseded by the workflow state model: the facts the
    phase is derived from (tracker status, declared state, PR state) are stored as dated inputs
    beside it, plus the title for display. Descriptions, notes and decisions stay in the tracker.
