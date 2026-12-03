@@ -92,6 +92,31 @@ position, since a task can be blocked while queued or while active. Equally, "wa
 | `nobody` | deliberately parked, or nothing left to do | declared `paused`; phases `done` and `dropped` |
 | `unknown` | the facts available can't decide | missing or contradictory inputs |
 
+**The ball values fall into four groups**, so a reader can show a heading such as "Blocked"
+without the model needing a blocked phase:
+
+| group | balls | reads as |
+|---|---|---|
+| moving | `agent`, `ci` | nothing to do, it's progressing |
+| needs a person | `me`, `reviewer`, `author` | someone named has to act |
+| blocked | `dependency`, `external` | can't move until something else happens |
+| parked | `date`, `nobody` | deliberately not moving |
+
+`unknown` stands outside the groups and is always shown.
+
+**Why blocked is a ball, not a phase.** There are two kinds of blocked, and both can happen at any
+point in the lifecycle:
+- **`dependency`** (another task first) is a *fact*. It comes from a blocker edge in the tracker,
+  `who` names the task, and it clears itself when that task closes.
+- **`external`** (outside circumstances) is a *claim*. It is declared with `blocked --on <what>`,
+  with an optional `until` to look again, after which the `overdue` flag fires.
+
+A task can be blocked while `queued` (can't start), `active` (waiting for credentials midway),
+`in-review` (a release freeze) or `landed` (waiting on a deploy before closing). A blocked phase
+would erase that position, so nothing would say where the task resumes. As a ball, the task reads
+`active · blocked on ctx-17`, and when ctx-17 closes the ball moves while the phase stays right.
+The same reasoning keeps `waiting on CI` and `waiting on a reviewer` as balls rather than phases.
+
 "me" is the **driver**: the tracker assignee, else whoever claimed the task. In a team context it
 can be someone else, and a reader shows `ball: me (who: pat)` as `waiting on pat`. The person
 running the reader sees their own tasks as "waiting on you".
