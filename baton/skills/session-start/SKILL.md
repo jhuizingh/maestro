@@ -8,8 +8,9 @@ allowed-tools: Bash(*), Read, ToolSearch, CronCreate, CronList, CronDelete
 ### Step 1 — Resolve context(s)
 
 ```bash
-# Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
 BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
 _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
 [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -53,8 +54,9 @@ Read `startup_tasks` from the context and execute each, in order. Built-in task 
     ```bash
     claude plugins marketplace update maestro 2>&1 | tail -3   # refresh the channel
     claude plugins update baton@maestro       2>&1 | tail -3   # unconditional — it knows
-    # Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+    # Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
     BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+    [ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
     _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
     [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
     [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -84,8 +86,9 @@ Read `startup_tasks` from the context and execute each, in order. Built-in task 
     directly. Pull, push, then check, in that order:
 
     ```bash
-    # Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+    # Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
     BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+    [ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
     _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
     [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
     [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -174,8 +177,9 @@ Read `startup_tasks` from the context and execute each, in order. Built-in task 
   open on purpose by `baton:finish`. Read each one's reason from its branch registry through
   `scripts/parked.sh`, the same reader `baton:status` uses:
   ```bash
-  # Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+  # Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
   BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+  [ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
   _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
   [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
   [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -195,8 +199,9 @@ Read `startup_tasks` from the context and execute each, in order. Built-in task 
   never run unless the context lists it. Check once now, then schedule the same check in this
   session. The lines and their meaning are in `../../references/sweep.md`.
   ```bash
-  # Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+  # Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
   BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+  [ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
   _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
   [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
   [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"

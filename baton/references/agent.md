@@ -1,0 +1,223 @@
+# The agent provider interface
+
+baton drives a coding agent: it opens sessions in it, installs itself into it, and asks what it
+can do. It does all of that through **one seam**, `scripts/agent.sh`. `agent.type` in a context's
+`context.yaml` selects the backend that answers, and that selection is the only place in baton
+that knows which agent it is.
+
+This file is the contract: the verb set, the shapes that cross the seam, and what a new backend
+has to implement. Read it before adding a verb, a backend, or a caller. It is the same shape as
+the tracker seam ([tracker.md](./tracker.md)), on purpose.
+
+```
+  skills, scripts, hooks, shell/baton.zsh, fermata
+          │
+          │  agent.sh <verb> …                  ← the only thing callers may use
+          ▼
+  scripts/agent.sh                             ← dispatch: reads agent.type (default claude-code)
+          │
+          ├─ scripts/agent/claude-code.sh       ← implemented
+          └─ scripts/agent/kiro.sh              ← planned (docs/kiro-agent-plan.md, phase 2)
+```
+
+## Why a seam at all
+
+baton was written for Claude Code, and the assumption is spread across launch commands, the plugin
+update in `align`, hook payloads and skill text (`docs/kiro-agent-plan.md` §2 counts it). A second
+agent added by editing each of those sites would leave the seam shaped like the second agent
+too. So the seam lands first, with only today's behaviour behind it: **with `agent.type:
+claude-code` (or no `agent` block at all) nothing a user sees changes.**
+
+## Calling it
+
+```bash
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
+BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
+_BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
+[ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
+[ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
+[ -d "$BATON/scripts" ] || { echo "baton: cannot locate plugin scripts (set CLAUDE_PLUGIN_ROOT or install the plugin)" >&2; exit 1; }
+AGENT="$BATON/scripts/agent.sh"
+"$AGENT" --context - launch-argv --role worker --dir "$WT" <<<"$CTX"
+```
+
+Options accepted before the verb:
+
+| option | meaning |
+|---|---|
+| `--context <file\|->` | pre-resolved context JSON (`-` reads stdin). Default: run `resolve-context.sh`. An explicit context that is unreadable or not JSON is a usage error. |
+| `--type <name>` | override the backend. For callers with no context yet (`baton:configure`) and for tests. |
+
+Backend selection, in order: `--type`, then `.agent.type` from the context, then **`claude-code`**,
+so a context with no `agent` block keeps working unchanged. A context that fails to resolve also
+gets `claude-code`: nothing an agent verb does can write to the wrong place, so there is no
+misdirection to guard against.
+
+`agent.sh` exports into the backend:
+
+| variable | value |
+|---|---|
+| `BATON_AGENT_TYPE` | the selected backend |
+| `BATON_AGENT_CONFIG` | the context's whole `agent` block as JSON (`{}` with none). A backend reads **its own** keys from it (`agent.kiro.agent`, say), so the dispatcher never learns them. |
+| `BATON_ROOT` | the baton directory `agent.sh` itself runs from, for an installer that needs its own source |
+
+### Exit status
+
+| code | meaning |
+|---|---|
+| 0 | the verb succeeded |
+| 1 | usage error, unknown verb, unreadable context, missing backend, or a backend that broke the output contract |
+| 4 | **unsupported**: this backend does not implement this verb |
+
+A caller may continue past a 4 (and should, for anything optional); a 1 is a bug to report.
+
+## The verb set
+
+JSON on stdout unless noted.
+
+### Launching sessions
+
+| verb | returns |
+|---|---|
+| `launch-argv --role home\|worker [--dir <path>] [--prompt <text>] [--unattended] [--format json\|sh]` | a **launch object** (below) for a new session of the given role |
+| `resume-argv <session-id> [--dir <path>] [--format json\|sh]` | a launch object that reopens an existing session |
+
+`--role` picks the default first prompt, which belongs to the backend because it names a skill:
+`claude-code` sends `run baton:session-start` to a home session and **nothing** to a worker, which
+is oriented by the SessionStart hook instead. `--prompt` replaces the role's default.
+
+`--unattended` means "run without permission prompts". It is what `handoff.dangerous: true` and
+`baton-start --dangerous` ask for, and each backend maps it onto its own flag (`claude-code`:
+`--dangerously-skip-permissions`).
+
+`--dir` is the directory the session is launched in. When it is given, `agent.sh` puts
+`env BATON_SESSION_DIR=<dir>` at the front of `argv`, so the variable is set in that one process and
+nowhere else. See [`BATON_SESSION_DIR`](#baton_session_dir) for why it is scoped that way rather
+than exported. The backend never sees `--dir`.
+
+`--format sh` prints `argv` as one shell command line instead of JSON, quoting only the words that
+need it. Use it where a string is the only thing a consumer takes: `tmux new-session`'s command
+and `tmux send-keys`. Never build that string yourself: one quoting rule, here, is the point.
+
+#### Launch object
+
+```json
+{
+  "argv": ["env", "BATON_SESSION_DIR=/w/jbh-1-x", "claude", "--dangerously-skip-permissions"],
+  "args": ["--dangerously-skip-permissions"]
+}
+```
+
+| field | meaning |
+|---|---|
+| `argv` | the full command: the `env` prefix when `--dir` was given, the agent's program, its flags, then the first prompt if there is one. Run it as-is, never re-split. |
+| `args` | the agent's **flags** only: no program, no prompt, no `env` prefix. This is what a `handoff.launcher` receives as `{agent_args}` / `AGENT_ARGS` (and `{claude_args}` / `CLAUDE_ARGS`), space-joined. A launcher that runs the agent itself adds the program and any prompt of its own. |
+
+`agent.sh` checks the backend's output (`argv` a non-empty array of strings, `args` an array of
+strings) and exits 1 if it is anything else, so a broken backend cannot hand a caller a command to
+run.
+
+**`args` must not contain whitespace inside one flag.** `AGENT_ARGS` is space-joined and launchers
+split it on whitespace; the tmuxinator launcher in the jbh context looks for the exact token
+`--dangerously-skip-permissions`. That is also why the prompt is not in `args`: it has spaces.
+
+### Installing
+
+| verb | does |
+|---|---|
+| `install` | installs baton into the agent. Prints what it did, as text. Idempotent. |
+| `update` | refreshes an existing install to the latest published baton. Prints what changed, as text. |
+
+`claude-code`: `install` adds the `maestro` marketplace if it is missing and installs
+`baton@maestro`; `update` is `claude plugins marketplace update maestro` followed by
+`claude plugins update baton@maestro`, the same two commands `baton:session-start`'s `align` step
+runs today.
+
+**The locate pointer.** An installer whose agent leaves no install record that the locate cascade
+can read **must** write the pointer file `${XDG_CONFIG_HOME:-$HOME/.config}/baton/root`, holding the
+absolute path of the installed baton directory (the one with `scripts/` in it) and nothing else.
+That is how a skill running under that agent finds baton's scripts
+([locating-baton.md](./locating-baton.md)). `claude-code` does **not** write it: Claude Code's own
+install record already answers, and a pointer written by `install` would go stale the first time
+someone ran `claude plugins update` by hand, then outrank the record that is right.
+
+### Describing the agent
+
+| verb | returns |
+|---|---|
+| `capabilities` | a **capabilities object** (below) |
+| `skill-ref <name>` | plain text: how to name baton skill `<name>` to this agent (`claude-code`: `baton:<name>`) |
+
+#### Capabilities object
+
+```json
+{
+  "background_agents": true,
+  "scheduler": true,
+  "hook_context_format": "json",
+  "shell_tool_names": ["Bash"],
+  "modal_ask_tools": ["AskUserQuestion"],
+  "transcripts": "claude-code-jsonl"
+}
+```
+
+| field | meaning |
+|---|---|
+| `background_agents` | the agent can run a subagent in the background and notify the session when it finishes. False means skills take their `--inline` path. |
+| `scheduler` | the agent can schedule a recurring prompt inside a session (the `sweep` startup task's recurring half). |
+| `hook_context_format` | how a SessionStart hook adds context: `json` (`hookSpecificOutput.additionalContext`) or `stdout` (plain text). `hooks/session-start-detect.sh --format` takes the same values. |
+| `shell_tool_names` | the tool names a PreToolUse hook sees for shell commands. |
+| `modal_ask_tools` | modal ask-the-user tools that baton's plain-text question convention bans by name. |
+| `transcripts` | the transcript format a reader would find, or `null`. Informational: transcripts are outside baton's interface. |
+
+A backend may add fields; a caller treats a missing field as false or empty.
+
+### Planned verbs
+
+These are part of the seam's design (`docs/kiro-agent-plan.md` §4) but have no caller through it
+yet. Every backend answers them with exit 4 until they land.
+
+| verb | will return | replaces |
+|---|---|---|
+| `sessions` | the normalised `{id,name,cwd,status,waiting_for}` list | `scripts/sessions.sh` and `BATON_SESSIONS_TYPE` |
+| `freshness` | the RUNNING/INSTALLED/LATEST report | `scripts/plugin-freshness.sh`, which becomes the `claude-code` backend's |
+
+## BATON_SESSION_DIR
+
+The directory a session was launched in, set by every baton launch path through `launch-argv
+--dir`. `hooks/guard-foreign-worktree.sh` reads the session's own task from that directory's
+identity carrier, falling back to `CLAUDE_PROJECT_DIR` when it is unset. That fallback is what keeps
+sessions working when baton did not launch them, or when a launcher drops the environment (a
+tmuxinator project attached to a running tmux server, for instance).
+
+It is set on the one process, never exported into a shell or a tmux session's environment. An
+exported value outlives the session: the next agent started from that shell, or from another pane
+in that tmux session, would inherit a directory that is not its own and be guarded as if it were
+another task's session.
+
+## Configuration
+
+```yaml
+agent:
+  type: claude-code      # the backend; an enum in context.schema.json of the backends that exist
+  claude-code: {}        # backend-owned settings, passed through as BATON_AGENT_CONFIG
+```
+
+The whole block is optional. `handoff.dangerous` keeps its name and means "launch workers
+unattended", mapped per backend.
+
+## Writing a backend
+
+A backend is `scripts/agent/<type>.sh`, run as its own process (never sourced), with
+`BATON_AGENT_TYPE`, `BATON_AGENT_CONFIG` and `BATON_ROOT` in its environment. It gets the verb and
+its arguments, minus anything `agent.sh` handles itself (`--dir`, `--format`).
+
+1. Implement `launch-argv`, `resume-argv`, `install`, `update`, `capabilities` and `skill-ref`.
+   Exit 4 for any verb you cannot support, never a silent success.
+2. For `launch-argv`, print `{"argv": [...], "args": [...]}` with no `env` prefix.
+3. If your agent leaves no install record the cascade reads, write the locate pointer in
+   `install` and `update`.
+4. Add the type to the `agent.type` enum in `context.schema.json`. `test-agent.sh` fails when the
+   enum and the backend files disagree.
+5. Add its cases to `scripts/test-agent.sh`, with the agent's binary stubbed.

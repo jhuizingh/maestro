@@ -206,10 +206,14 @@ learns a backend's keys. `BATON_SESSIONS_TYPE` becomes a deprecated override of 
 2. **`{agent_args}` / `AGENT_ARGS`.** Keep `{claude_args}` / `CLAUDE_ARGS` as aliases, because
    existing launchers (a tmuxinator project, say) read `claude_args=`. `handoff.dangerous` keeps its name
    and means "unattended" (mapped per backend).
-3. **A neutral locate pointer.** Every installer (Claude's included) writes
-   `${XDG_CONFIG_HOME:-~/.config}/baton/root` → the active baton directory. The cascade gains that
-   rung after `CLAUDE_PLUGIN_ROOT`. It is held equal across all 64 copies by `test-entry-hop.sh`,
-   the same as now. A kiro install then finds its scripts without any plugin-root variable.
+3. **A neutral locate pointer.** An installer whose agent leaves no install record of its own
+   writes `${XDG_CONFIG_HOME:-~/.config}/baton/root` → the active baton directory. The cascade
+   gains that rung after the dev clone and above the two Claude rungs, so a machine moved off
+   Claude Code is not held on a stale plugin cache. Claude's installer does **not** write it: a
+   pointer it wrote would go stale on the first hand-run `claude plugins update` and then outrank
+   the install record (built in K1; see `references/locating-baton.md`). It is held equal across
+   every copy by `test-entry-hop.sh`, the same as now. A kiro install then finds its scripts
+   without any plugin-root variable.
 4. **Hook output through one emitter.** `session-start-detect.sh` takes `--format json|stdout`,
    given in each agent's hook registration, so one script serves both agents.
 

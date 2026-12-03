@@ -285,13 +285,30 @@ jobs:
       # copied into each Bash block because shell state doesn't carry between blocks. The old
       # two-rung hop skipped the installed plugin cache, so published installs without a dev
       # clone failed outright. These tests hold every copy to the reference and run the cascade
-      # against a fake cache: install record over newest cached, CLAUDE_CONFIG_DIR honoured, and
-      # a loud failure when nothing matches. zsh too, since the Bash tool runs the user's shell.
+      # against a fake cache: the locate pointer over the install record, install record over
+      # newest cached, CLAUDE_CONFIG_DIR honoured, and a loud failure when nothing matches. zsh too, since the Bash tool runs the user's shell.
       - name: Install zsh
         run: sudo apt-get install -y --no-install-recommends zsh
 
       - name: Entry-hop cascade copies and resolution
         run: bash baton/scripts/test-entry-hop.sh
+
+  agent:
+    name: Agent seam
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # scripts/agent.sh is the one place baton learns which coding agent it drives, and its
+      # launch objects are run as-is. These tests pin that claude-code launches exactly what baton
+      # ran before the seam, that a malformed launch object never reaches a caller, that the
+      # `--format sh` line re-splits to exactly argv, and that the schema's agent.type enum lists
+      # the backends that exist. `claude` is stubbed; zsh covers shell/baton.zsh's home command.
+      - name: Install zsh
+        run: sudo apt-get install -y --no-install-recommends zsh
+
+      - name: agent.sh dispatch, launch objects and the claude-code backend
+        run: bash baton/scripts/test-agent.sh
 
   json-reemit:
     name: JSON re-emit

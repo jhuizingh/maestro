@@ -129,6 +129,12 @@ work_mode:
   #                    to be sitting in.
   home: inline
 
+agent:
+  # The coding agent sessions run in. Optional; omit the block for Claude Code.
+  # Every launch goes through scripts/agent.sh, which picks scripts/agent/<type>.sh from this.
+  # See references/agent.md.
+  type: claude-code
+
 handoff:
   # How a new worker session gets opened. Only used by the worktree-new-session work mode.
   #
@@ -142,16 +148,18 @@ handoff:
 
   # How the launcher is invoked. Default ["{worktree}"] — the plain "command takes a path"
   # shape. Placeholders: {worktree} {branch} {leaf} {slug} {session_name} {session_title}
-  # {claude_args}.
+  # {agent_args}. {agent_args} is the agent's flags (e.g. --dangerously-skip-permissions),
+  # space-joined; {claude_args} is the same value under its older name.
   #
   # You usually don't need this: baton exports the whole identity group (LEAF, SLUG, BR,
-  # SESSION_NAME, SESSION_TITLE) plus CLAUDE_ARGS into the launcher's environment, so a
+  # SESSION_NAME, SESSION_TITLE) plus AGENT_ARGS (and CLAUDE_ARGS, the same value) and
+  # BATON_SESSION_DIR into the launcher's environment, so a
   # launcher can read $SESSION_NAME / $SESSION_TITLE directly. A launcher should never derive
   # either one itself — that's the drift this exists to prevent.
   args: ["{worktree}"]
 
-  # Launch worker sessions with --dangerously-skip-permissions. Reasonable default: a worker
-  # runs unattended in an isolated worktree. Set false to be prompted as usual.
+  # Launch worker sessions unattended (Claude Code: --dangerously-skip-permissions). Reasonable
+  # default: a worker runs in an isolated worktree. Set false to be prompted as usual.
   dangerous: true
 
 # ---------------------------------------------------------------------------------------

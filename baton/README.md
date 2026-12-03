@@ -582,11 +582,31 @@ boundary — every wrong shape above passes a casual eyeball, and the symptom of
 is silence: a fix that merged weeks ago sitting in the cache, unused, while the chpwd hook
 points `BEADS_DIR` using an older release's context resolution.
 
+### The agent is behind a seam too
+baton opens sessions in a coding agent, and which agent is a per-context setting: `agent.type`
+selects a backend under [`scripts/agent/`](./scripts/agent/), reached only through
+[`scripts/agent.sh`](./scripts/agent.sh). Today there is one backend, `claude-code`, and a context
+with no `agent` block gets it, launching exactly what baton always launched. The contract (the
+`launch-argv` launch object, `capabilities`, the installer and its locate pointer, and
+`BATON_SESSION_DIR`) is [`references/agent.md`](./references/agent.md).
+
+```
+  baton:start, shell/baton.zsh  →  agent.sh  →  agent/claude-code.sh   ← implemented
+                                   (reads       agent/kiro.sh          ← planned
+                                    agent.type)
+```
+
+Every launch path sets `BATON_SESSION_DIR` to the directory the session was launched in, on the
+agent's process alone, and the foreign-worktree guard reads the session's task from it, falling
+back to Claude Code's `CLAUDE_PROJECT_DIR`. A launcher reads the agent's flags as `{agent_args}` /
+`$AGENT_ARGS`; `{claude_args}` / `$CLAUDE_ARGS` carry the same value for launchers written before.
+
 ### How a skill finds the scripts
 A skill's Bash block is a fresh shell, and the harness's `CLAUDE_PLUGIN_ROOT` does not reliably
 reach it. Every skill therefore makes the first hop to baton's scripts through one cascade:
-`CLAUDE_PLUGIN_ROOT`, then a dev clone at `~/code/maestro/baton`, then the installed plugin as
-`installed_plugins.json` records it, then the newest cached version. If none of those match, it
+`CLAUDE_PLUGIN_ROOT`, then a dev clone at `~/code/maestro/baton`, then the locate pointer
+`~/.config/baton/root` (written by an agent installer that leaves no Claude Code install record),
+then the installed plugin as `installed_plugins.json` records it, then the newest cached version. If none of those match, it
 fails loudly. Before 0.11.1 the hop had only the first two rungs, so on a published install with
 no dev clone every skill ended up at a path that didn't exist.
 The cascade and its reasoning are in
@@ -858,6 +878,7 @@ baton ships **no** assumptions about your repos, orgs, or paths. To use it, you 
 - which repos belong to the context (`member_repos`) — the cwd-based auto-detection key,
   alongside the workspace repo itself, which always resolves to its own context,
 - your GitHub owner and new-repo naming (`github`),
+- which coding agent sessions run in (`agent`, optional: Claude Code when omitted),
 - how work starts (`work_mode`, `handoff`), what runs on startup (`startup_tasks`),
 - optionally, how tasks are named (`naming`),
 - lifecycle `hooks` and `guidance.md`.

@@ -42,8 +42,9 @@ Ask (offer sensible defaults):
   with the backend's own directory inside it (`.beads` for beads).
   Offer to **create it now**, through the seam rather than by calling a backend tool:
   ```bash
-  # Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+  # Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
   BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+  [ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
   _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
   [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
   [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -110,10 +111,12 @@ subdirectories belong here. Store under `member_repos`.
   that takes a worktree path (e.g. a `tmuxinator` wrapper).
 - **handoff.args** — optional, only worth asking if they named a launcher that needs more than a
   path. Default `["{worktree}"]`. Available placeholders: `{worktree}`, `{branch}`, `{leaf}`,
-  `{slug}`, `{session_name}`, `{session_title}`, `{claude_args}`. Mention that a launcher can
+  `{slug}`, `{session_name}`, `{session_title}`, `{agent_args}` (the agent's flags; `{claude_args}`
+  is the same value under its older name). Mention that a launcher can
   equally read `$SESSION_NAME` / `$SESSION_TITLE` from its environment — baton exports the whole
   identity group — so a launcher never has to derive its own session name or title.
-- **handoff.dangerous** — launch worker sessions with `--dangerously-skip-permissions`. Default
+- **handoff.dangerous** — launch worker sessions unattended (Claude Code:
+  `--dangerously-skip-permissions`). Default
   `true`, since a worker session is expected to run unattended in an isolated worktree; say that
   plainly and let them decline.
 - **required_tools** — extra tools beyond baton's baseline (e.g. `node`, `docker`); may be empty.
@@ -288,8 +291,9 @@ moment to catch a typo, since a misspelled key would otherwise silently fall bac
 with no error:
 
 ```bash
-# Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
 BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
 _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
 [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -303,8 +307,9 @@ workspace repo itself, a member repo, and somewhere outside both — since each 
 different rung (the workspace dir, `member_repos`, and the `default: true` fallback):
 
 ```bash
-# Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
 BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
 _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
 [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -318,8 +323,9 @@ first push from a new tracker is the one most likely to be forgotten, and until 
 other machine bootstraps an empty tracker:
 
 ```bash
-# Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
 BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
 _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
 [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
