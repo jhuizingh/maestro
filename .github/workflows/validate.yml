@@ -449,8 +449,43 @@ jobs:
 
           echo "Version bumped: $BASE_VERSION → $HEAD_VERSION ✓"
 
+  # Decides whether the Rust jobs need to run. A docs-only or shell-only PR has nothing to
+  # compile, and the macOS build alone takes minutes. The gate is a job-level `if:` rather than
+  # `on.pull_request.paths`, so a skipped Rust job still reports (as skipped, which counts as
+  # passing) instead of leaving a required check pending forever. Pushes to main and manual runs
+  # always build.
+  rust-changes:
+    name: Rust files changed?
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.diff.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - id: diff
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "Not a pull request: always build."
+            echo "rust=true" >>"$GITHUB_OUTPUT"; exit 0
+          fi
+          CHANGED=$(git diff --name-only origin/${{ github.base_ref }}...HEAD)
+          # Any crate (fermata today; the root workspace's crates later), the toolchain pin, and
+          # this workflow itself, so a change to how Rust is built is always tested.
+          RUST=$(grep -E '(^|/)(Cargo\.(toml|lock)|build\.rs|rust-toolchain(\.toml)?)$|\.rs$|^fermata/|^crates/|^baton-(hook|state)/|^\.github/workflows/validate\.yml$' <<<"$CHANGED" || true)
+          if [ -n "$RUST" ]; then
+            echo "Rust-relevant files changed:"; echo "$RUST"
+            echo "rust=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "No Rust-relevant files changed: skipping the Rust build."
+            echo "rust=false" >>"$GITHUB_OUTPUT"
+          fi
+
   fermata:
     name: fermata (Rust, ${{ matrix.os }})
+    needs: rust-changes
+    if: needs.rust-changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
