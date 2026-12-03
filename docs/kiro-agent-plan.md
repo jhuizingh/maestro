@@ -477,6 +477,28 @@ Decided 2026-12-03: **only A for the moment.** The reasoning after Phase 0:
 
 Each phase is one or more beads. Phases 1 and 2 are the minimum to run a kiro worker.
 
+### The deadline track (by 2026-12-11)
+
+The phases below are in dependency order, not calendar order. With Claude Code leaving the work
+machine at the end of the week of 2026-12-07, only what a kiro session needs to run baton's
+workflow is on the deadline track. Everything else follows it.
+
+| Track | What | Phases | Target |
+|---|---|---|---|
+| K1 | Agent seam, the minimum: `references/agent.md`, `agent.sh` + `agent/claude-code.sh` (`launch-argv`, `resume-argv`, `install`, `capabilities`), `{agent_args}`, `BATON_SESSION_DIR`, the locate pointer across every copy | 1a, 1c, 1d, 1e | 12-04 |
+| K2 | `baton-hook`: the Cargo workspace (fermata moved in; `baton-state` as a stub), `session-start` and `pre-tool` at parity with the shell hooks, claude-code and kiro decoders, the `hooks/run` shim, the `baton:doctor` check | 4b (stub), 4c | 12-04, in parallel with K1 |
+| K3 | kiro backend: `agent/kiro.sh` (launch, resume, capabilities, sessions from lease files), the installer (a power with the renamed skills, `~/.kiro/hooks/baton.json`, the pointer, the trust-all-tools acceptance check), skill text that works on kiro (no `$ARGUMENTS`, `baton-x` names, inline fallbacks for the `Agent` tool and `CronCreate`), `AGENTS.md` for maestro | 2a–2c | 12-08 |
+| K4 | End to end on a scratch kiro context (home and worker); **release 1.0.0**; install on the work machine and move the work context | 2d, 2e | 12-09 to 12-10 |
+| — | Buffer | | 12-11 |
+
+Check early, on the work machine, by 12-07: `kiro-cli login` with the employer's account, a
+Rust 1.91+ toolchain (or say so, and K2 ships prebuilt binaries instead), and that
+`~/.kiro/hooks` are not disabled by an organisation policy.
+
+**After the deadline:** the state directory and fermata as its reader (4a, 4d–4g), the rest of
+Phase 1 (1b, 1f–1h), the workflow state model (W1–W5), and Phase 3. Until 4e, fermata shows no
+sessions for a kiro context, since it reads Claude's session records today.
+
 **Phase 0: hands-on spike (needs the maintainer: account and login).** kiro-cli is already installed
 (the Homebrew cask, 3.8.1). Run `kiro-cli login`, then settle every *(unverified)* item above. In
 particular:
@@ -579,18 +601,12 @@ and final message; a session may carry an opaque `transcript: {format, path}` po
    beside it, plus the title for display. Descriptions, notes and decisions stay in the tracker.
 5. **Home and worker on different agents?** Recommended: design for it in Phase 1 (`launch-argv
    --role`), but build Phase 3 only if asked, since the work context is all kiro.
-6. **Timing.** Is there a date by which Claude Code goes away at work? It decides whether
-   Phase 2 can wait for Phase 1, or the kiro launch path needs a stopgap (a `handoff.launcher`
-   that runs `kiro-cli chat --v3 --trust-workspace …` works today, without the seam).
-7. **How the hook binary reaches a machine (§4.2).** Options:
-   (a) `cargo install --locked --git … baton-hook`, as fermata is installed today; `baton:doctor`
-   offers it. Needs Rust 1.91+ on every machine, including the work machine.
-   (b) Prebuilt binaries attached to a GitHub release by CI (macOS arm64/x86_64, Linux), which
-   `baton:doctor` downloads and checks against a published checksum. No toolchain needed, but
-   adds a release workflow and a download from the network at install.
-   (c) A Homebrew tap. Familiar upgrades, but a second repo to maintain.
-   Recommended: (a) for 1.0.0, since it matches fermata and needs no new infrastructure, then
-   (b) if the work machine can't have a Rust toolchain.
+Answered 2026-12-03: **timing.** Claude Code goes away at work at the end of the week of
+2026-12-07, so the kiro path is scheduled for 2026-12-11 (§7, "The deadline track").
+
+Answered 2026-12-03: **installing the hook binary:** `cargo install --locked --git …
+baton-hook`, as fermata is installed; `baton:doctor` offers it. Prebuilt release binaries only if
+the work machine can't have a Rust toolchain.
 
 ---
 
