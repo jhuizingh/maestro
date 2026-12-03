@@ -73,8 +73,9 @@ Step 5 prints the summary, exactly as it always has.
 ### Step 0 — Dispatch
 
 ```bash
-# Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
 BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
 _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
 [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -130,8 +131,9 @@ user was doing (a `baton:session-start` routine carrying on to `status`, say) co
 
 ```bash
 REG="${BATON_REGISTRY:-$HOME/.config/baton/registry.yaml}"
-# Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
 BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
 _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
 [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -187,8 +189,9 @@ cross-check signals (the tracker seam is pointed at this context via `--context 
 them to `cleanup-verdict.sh` for the bucket:
 
 ```bash
-# Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
 BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
 _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
 [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -434,8 +437,9 @@ agreed" reads very differently from "removed because its PR merged", and only on
 claim somebody made:
 
 ```bash
-# Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
 BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
 _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
 [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -539,8 +543,9 @@ branch-centric and runs **after** Step 4, once per member repo, so every run lea
 closer to clean without anyone scheduling a purge:
 
 ```bash
-# Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
 BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
 _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
 [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -742,8 +747,9 @@ and offer `--inline` — never proceed on a guessed report.
    For each yes, from the row's `identity`:
 
    ```bash
-   # Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+   # Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
    BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+   [ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
    _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
    [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
    [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"

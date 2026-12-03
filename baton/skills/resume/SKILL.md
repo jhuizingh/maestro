@@ -16,8 +16,9 @@ Recover the identity group from the worktree, using the same helper `baton:start
 
 ```bash
 git rev-parse --git-dir >/dev/null 2>&1 || { echo "Not a git repo — nothing to resume."; exit 0; }
-# Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
 BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
 _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
 [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -42,8 +43,9 @@ resolve an identity, this isn't a baton worktree — say so and stop (no error).
 ### Step 2 — Resolve context + tracker
 
 ```bash
-# Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
 BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
 _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
 [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -86,8 +88,9 @@ judgement. Instead:
    approving and requesting changes each need an explicit go-ahead, every time, and are posted only as point 5 says.
 2. **Catch up with the author:**
    ```bash
-   # Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+   # Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
    BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+   [ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
    _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
    [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
    [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -140,8 +143,9 @@ judgement. Instead:
    only after an explicit yes to **this** payload. A yes to the review but not the notes means
    drop `ticket_notes` from the payload — never post notes the user didn't confirm:
    ```bash
-   # Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+   # Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
    BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+   [ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
    _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
    [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
    [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -166,8 +170,9 @@ judgement. Instead:
    instruction, as in Step 5) with the identity group and these exported:
    ```bash
    # $RESULT holds post's JSON output; $PAYLOAD_FILE the payload that was posted
-   # Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+   # Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
    BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+   [ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
    _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
    [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
    [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -197,8 +202,9 @@ Ask the shared helper — the same one `baton:finish` (Step 7) and `baton:cleanu
 (Step 3) use, so all three agree and the ladder is fixed in one place:
 
 ```bash
-# Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
 BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
 _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
 [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"

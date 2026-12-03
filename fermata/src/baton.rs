@@ -7,7 +7,7 @@ use std::time::Duration;
 
 const TRACKER_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Locate baton: harness env → dev clone → install record → newest cached.
+/// Locate baton: harness env → dev clone → locate pointer → install record → newest cached.
 pub fn locate_baton() -> Option<PathBuf> {
     let ok = |p: &Path| p.join("scripts").is_dir();
     if let Ok(r) = std::env::var("CLAUDE_PLUGIN_ROOT") {
@@ -21,6 +21,15 @@ pub fn locate_baton() -> Option<PathBuf> {
     if ok(&dev) {
         return Some(dev);
     }
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".config"));
+    if let Some(p) = from_pointer(&config.join("baton/root"))
+        && ok(&p)
+    {
+        return Some(p);
+    }
     let bp = std::env::var("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| home.join(".claude"))
@@ -31,6 +40,13 @@ pub fn locate_baton() -> Option<PathBuf> {
         return Some(p);
     }
     newest_cached(&bp.join("cache/maestro/baton")).filter(|p| ok(p))
+}
+
+/// The path an agent installer wrote to baton's locate pointer file, if any.
+fn from_pointer(path: &Path) -> Option<PathBuf> {
+    let s = std::fs::read_to_string(path).ok()?;
+    let s = s.trim_end_matches(['\n', '\r']);
+    (!s.is_empty()).then(|| PathBuf::from(s))
 }
 
 fn from_install_record(path: &Path) -> Option<PathBuf> {
@@ -345,6 +361,19 @@ fn parse_whoami(json: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn locate_pointer_reads_one_path() {
+        let d = std::env::temp_dir().join(format!("fermata-pointer-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("root");
+        std::fs::write(&f, "/opt/baton install\n").unwrap();
+        assert_eq!(from_pointer(&f), Some(PathBuf::from("/opt/baton install")));
+        std::fs::write(&f, "").unwrap();
+        assert_eq!(from_pointer(&f), None);
+        assert_eq!(from_pointer(&d.join("missing")), None);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn session_names_current_then_legacy() {
