@@ -16,9 +16,11 @@ parity. The exceptions are plugin distribution, background subagents and in-sess
 which degrade to the paths baton already has for `--inline`.
 
 fermata is the expensive part. It reads Claude's hook payloads, JSONL transcripts and TUI
-behaviour directly, so it is a Claude Code dashboard, not a baton dashboard. The fix (§4.1) is for
-**baton to own the session records**, written by each agent backend, so that fermata reads only
-baton's records and the tracker.
+behaviour directly, so it is a Claude Code dashboard, not a baton dashboard. The fix (§4.1) is a
+**baton state directory**. Each agent's hooks, translated by that agent's backend, plus baton's
+own lifecycle skills write the state of active tasks there in a baton-defined format. That format
+is the seam: fermata, and any other reader, just watches the directory, and reads the tracker for
+durable facts.
 
 **Kiro Crew is a competing orchestrator** (gateway, task runner, conductor) that drives kiro-cli
 itself, so it sits at baton's layer, not under it. Because the employer provides it, it gets its
@@ -189,7 +191,7 @@ learns a backend's keys. `BATON_SESSIONS_TYPE` becomes a deprecated override of 
 |---|---|---|
 | `launch-argv --role home\|worker [--prompt P] [--unattended]` | JSON argv, so callers never splice strings | `claude $CLAUDE_ARGS` in `start` Step 8, `_baton_home_cmd` in `baton.zsh` |
 | `resume-argv <session-id>` | JSON argv | `claude --resume` in fermata |
-| `sessions` | the existing normalised `{id,name,cwd,status,waiting_for}` list | `sessions.sh` (kept as a thin alias) |
+| `sessions` | the existing normalised `{id,name,cwd,status,waiting_for}` list; from Phase 4 it reads the state directory (§4.1) | `sessions.sh` (kept as a thin alias) |
 | `install` / `update` | installs or refreshes baton into the agent; prints what changed | `claude plugins update` in `align` |
 | `freshness` | the RUNNING/INSTALLED/LATEST report | `plugin-freshness.sh` (becomes the claude-code backend's) |
 | `capabilities` | JSON: `background_agents`, `scheduler`, `hook_context_format` (`json`\|`stdout`), `shell_tool_names`, `modal_ask_tools`, `transcripts` | skills testing for tool names |
@@ -238,7 +240,7 @@ agents' models resolve it, and the kiro install rewrites the names anyway.
 `agent.type == claude-code`. The repo's own `CLAUDE.md` gets an `AGENTS.md` twin only if someone
 develops maestro with kiro.
 
-### 4.1 Session records belong to baton, not to fermata or the agent
+### 4.1 The baton state directory: what readers like fermata watch
 
 **Today.** baton writes no session files at all: its only state is the tracker and the identity
 carrier. fermata fills the gap itself, in two ways:
@@ -270,52 +272,89 @@ from a hook.
 So fermata's hook layer is already a session-record system; it is just written against Claude's
 payloads. Every one of those is a Claude Code format, so fermata has to be rewritten for each new
 agent.
-The intent is that fermata reads only baton's files.
+**The intent, as stated by the maintainer:** baton is the orchestrator. Its hooks write files
+into a **baton data directory** that hold the state of active tasks in a baton-defined format,
+and that format *is* the seam. Tools like fermata watch the directory and populate from its
+contents. They never open an agent's files, and they never call into baton to do it.
 
-**Proposed.** The session record moves behind the agent seam, and becomes baton's:
+**Proposed: the baton state directory.**
 
 ```
- Claude hooks.json ─┐                              ┌─ agent/claude-code.sh normalise
- ~/.kiro/hooks ─────┼─► baton/hooks/session-event.sh ─┤
-                    │       <event>                └─ agent/kiro.sh normalise
+ Claude hooks.json ─┐                                ┌─ agent/claude-code.sh normalise
+ ~/.kiro/hooks ─────┼─► baton/hooks/state-event.sh ───┤   (the only code that knows an
+                    │        <event>                 └─ agent/kiro.sh normalise   agent's payloads)
+ baton skills ──────┤   start · resume · pr · finish · cleanup (lifecycle facts)
                     ▼
-   ${XDG_STATE_HOME:-~/.local/state}/baton/sessions/<agent>-<session_id>.json   ← baton-owned
-   …/baton/turns/<session>.<n>.json
+   baton/scripts/state.sh write …        ← the one writer: validates, writes atomically
+                    ▼
+   ${XDG_STATE_HOME:-~/.local/state}/baton/<context>/      ← THE INTERFACE (references/state.md)
+     tasks/<leaf>.json          current state of each active task
+     sessions/<session>.json    each live session: home (no leaf) or worker (leaf)
+     events/<leaf|home>.jsonl   append-only history: turns, questions, worker reports
+                    ▼
+   readers: fermata, a statusline, a menu-bar app, anything — watch and render
 ```
 
-- **The session record** has an agent-neutral schema, documented in `references/agent.md`:
-  `agent`, `session_id`, `pid`, `launch_dir` (= `BATON_SESSION_DIR`), `cwd`, `leaf` (from the
-  carrier), `role` (home/worker), `tmux` target and pane, `status`
-  (`working|idle|waiting|ended`), `waiting_for`, `last_prompt`, `last_tool`, `started_at`,
-  `updated_at`.
-- **Turn records** hold the prompt, the start and end times, the final assistant message, and the
-  task ids named and written.
-- **Each backend's normaliser** is the only code that knows its agent's hook payloads. Both
-  agents have SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, SubagentStop,
-  SessionEnd and PermissionRequest. Kiro has no `Notification` event, so a kiro "waiting" status
-  comes from `PermissionRequest` and `Stop`.
-- **Content that only the agent has goes through verbs, not file paths.** `agent.sh transcript
-  <session> [--since <turn>]` returns normalised turns, and `agent.sh workers <session>` returns
-  background workers and their reports. The claude-code backend reads the JSONL, and the kiro
-  backend reads whatever Phase 0 finds. When a backend can't, the verb exits 4 (unsupported),
-  as tracker verbs do, and fermata shows "not available".
-- **`agent.sh sessions` reads baton's records** instead of `claude agents --json`. That gives the
-  sweep live status for both agents from one source, which closes the kiro "no live-status list"
-  gap as a side effect.
+**The format is the contract.** It is documented in `references/state.md` the way `tracker.md`
+documents the verb set. Every file carries a `schema` version, and fields are only ever added
+within a version, the rule fermata's `/v1` API already follows. Writers write to a temporary
+file and `rename` it, so a watcher never sees a half-written file. The `events/*.jsonl` files are
+append-only, with one complete line per write.
 
-fermata then reads three things: the tracker (as now), baton's session and turn records, and the
-two agent verbs. It keeps its own derived state (snapshots, delivery queues), but no longer
-registers harness hooks or opens `~/.claude`. What stays agent-specific in fermata is typing into
-a pane (queueing while busy, clearing the line, dialogs that swallow keys). That becomes a set of
-`capabilities` fields, filled in by experiment for kiro.
+- **`tasks/<leaf>.json`** is the file a reader mostly wants:
+  - `leaf`, `branch`, `worktree`, `agent` (no tracker fields such as the title: see §8);
+  - `phase` (`dispatched|working|in-pr|finishing|done`, set by baton's own skills);
+  - `status` (`working|idle|waiting|ended`, set by hooks), with `waiting_for` (a question, a
+    permission, or input) and `since`;
+  - the `sessions` attached to the task;
+  - `last_prompt`, `last_message`, `last_tool`, `updated_at`;
+  - the PR number once `baton:pr` has opened one.
+- **`sessions/<session>.json`**: `agent`, `session_id`, `role`, `leaf` (null for home), `pid`,
+  `launch_dir`, the tmux target and pane, `status`, and timestamps. This file is what joins a pane
+  to a task and lets a reader type into the right place.
+- **`events/*.jsonl`** holds what a reader shows as history: each turn's prompt and final message,
+  questions asked and answered, background-worker starts and reports, and lifecycle facts from
+  the skills. With these, fermata's conversation and recap views need no transcript.
+- **Removed when done.** `baton:cleanup-worktrees` deletes a removed task's files. A reader treats
+  a vanished task file as "finished", not as an error.
 
-The live-state half is mostly a relocation: `hook.rs`'s handlers move into baton's
-`session-event.sh`, with the Claude-shaped reads (`transcript_path`, notification types,
-`AskUserQuestion`, `claude_pid`) moving into the claude-code normaliser. The content half is the
-new work, behind the `transcript` and `workers` verbs.
+**Two writers, one format.** Agent hooks report what the *session* is doing, and baton's
+lifecycle skills report what the *task* is doing. Both go through one `state.sh write`, so a
+reader can't tell, and doesn't need to know, which wrote a field. Each agent backend gains one
+verb, `normalise <event>`. It reads that agent's hook payload on stdin and prints neutral events.
+It is the only code that knows the agent. Both agents have SessionStart, UserPromptSubmit,
+PreToolUse, PostToolUse, Stop, SubagentStop, SessionEnd and PermissionRequest. Kiro has no
+`Notification` event, so a kiro `waiting` status comes from `PermissionRequest` and `Stop`.
 
-This is worth doing for Claude Code alone, but it is a large change to fermata, so it is
-Phase 4, behind the baton seam.
+**Where the tracker fits.** The tracker stays the durable, shared record: the task's
+description, declared state, decisions and notes. The state directory is **machine-local and
+live**: who is working on what right now, in which pane, waiting on what. Nothing in the tracker
+is mirrored into the directory, because two copies of one fact drift. A reader joins the two by
+leaf id: fermata keeps reading the tracker through `tracker.sh`, and watches the directory for
+everything live.
+
+**Transcripts are not part of the interface.** The event log carries each turn's prompt and final
+message, which covers recaps and the conversation view. The full transcript (every tool call and
+intermediate message) stays in the agent's own store. A session file may carry an opaque
+`transcript: {format, path}` pointer, which a reader that understands that format may follow
+(fermata's existing Claude JSONL viewer would). That is optional enrichment, never needed to
+render the dashboard. Background workers become events from SubagentStop and the
+`Agent`/`subagent` PreToolUse call, so the `subagents/*.meta.json` scan goes away.
+
+**What fermata becomes.** fermata reads the tracker (as now) and watches the state directory. It
+no longer registers harness hooks, owns session records, or opens `~/.claude`. Its live-state
+code is mostly *moved*, not rewritten: `hook.rs`'s handlers become `state-event.sh` plus the
+claude-code `normalise`. What stays agent-specific in fermata is typing into a pane (queueing
+while busy, clearing the line, dialogs that swallow keys). The session file records the agent,
+and per-agent delivery rules live in fermata, set up by experiment for kiro.
+
+**The sweep and `agent.sh sessions`** read the same directory instead of `claude agents --json`.
+That gives live status for both agents from one source, which closes kiro's "no live-status list"
+gap as a side effect.
+
+This is worth doing for Claude Code alone, since it makes fermata a baton dashboard instead of a
+Claude Code one. It is large, so it is Phase 4: the format first, then writers, then fermata as a
+reader.
 
 ---
 
@@ -409,19 +448,23 @@ Output: a findings appendix in this doc, and a choice between A, B and C for Cre
 and readers (resume, cleanup, sweep) honouring it. The work context is all kiro, so this is only
 needed if someone wants a mix. Per-task override only if asked for.
 
-**Phase 4: baton-owned session records, then fermata on them (§4.1).**
-- 4a baton: `session-event.sh`, the record and turn schemas in `references/agent.md`, and the
-  claude-code normaliser. `agent.sh sessions` reads the records.
-- 4b baton: `transcript` and `workers` verbs for claude-code, moving fermata's JSONL and
-  subagent parsing into the backend.
-- 4c fermata: read baton's records and verbs; retire `fermata/hooks` and every `~/.claude` path;
-  relaunch through `resume-argv`.
-- 4d kiro normaliser and kiro `transcript`/`workers` (or exit 4) from the Phase 0 findings.
-- 4e fermata typing into panes: per-agent `capabilities` (queueing, line clearing, dialogs,
+**Phase 4: the baton state directory, then fermata as a reader of it (§4.1).**
+- 4a **The format first:** `references/state.md` (layout, the task, session and event schemas,
+  versioning, atomic writes, removal) and `scripts/state.sh write` with tests. No writer or reader
+  yet: the interface lands on its own, per *interface first*.
+- 4b Writers: `hooks/state-event.sh` and the claude-code `normalise` (fermata's `hook.rs`
+  handlers moved here), registered in baton's `hooks.json`; lifecycle writes from `start`,
+  `resume`, `pr`, `finish` and `cleanup-worktrees`. `agent.sh sessions` and the sweep read the
+  directory.
+- 4c fermata as a reader: watch the directory; retire `fermata/hooks`, its session records, the
+  subagent scan and every `~/.claude` path except the optional transcript pointer; relaunch
+  through `resume-argv`. `DESIGN.md` first, per fermata's rule.
+- 4d kiro `normalise` from the Phase 0 findings, registered in `~/.kiro/hooks`.
+- 4e fermata typing into panes: per-agent delivery rules (queueing, line clearing, dialogs,
   process match) established for kiro by experiment.
 
-4a–4c are worth doing on Claude Code alone and can start once Phase 1 has landed, in parallel
-with Phase 2.
+4a–4c are worth doing on Claude Code alone. 4a can start right away, since it needs nothing from
+Phase 1, and 4b–4c can run in parallel with Phase 2.
 
 **Not planned:** kiro cloud sessions or the relay; Crew shapes B and C until Phase 0 chooses one;
 and porting the user's global `~/.claude` setup (personal skills, memory,
@@ -442,11 +485,21 @@ both kiro-cli and Crew. That makes Phases 0–2 needed work for the work context
    models and Sonnet 4.5.
 2. **Crew shape (§5).** Recommended: A now; choose between B and C after the Phase 0 Crew spike,
    informed by how the employer expects Crew to be used.
-3. **fermata reads only baton (§4.1).** Recommended: yes, as Phase 4. Records are baton-owned,
-   and agent content goes through `transcript`/`workers` verbs. Starting 4a–4c on Claude Code
-   in parallel with Phase 2 means fermata is ready when the work context switches.
-4. **Home and worker on different agents?** Recommended: design for it in Phase 1 (`launch-argv
+Answered 2026-12-02: **fermata reads only baton.** baton hooks write the state of active tasks
+into a baton data directory in a baton-defined format (the seam), and tools like fermata watch it
+(§4.1).
+
+3. **Transcripts (§4.1).** Recommended: keep full transcripts out of the interface. The event log
+   carries each turn's prompt and final message, and a session may carry an opaque
+   `transcript: {format, path}` pointer that a reader may follow. The alternative is to have
+   writers copy whole turns into the directory, which duplicates the agent's store and grows
+   without bound.
+4. **Tracker facts in the directory?** Recommended: no. The directory is live and machine-local;
+   the tracker stays the durable source, and readers join on the leaf id. The alternative,
+   mirroring title and declared state into `tasks/*.json`, would spare a reader the tracker but
+   gives every fact two copies.
+5. **Home and worker on different agents?** Recommended: design for it in Phase 1 (`launch-argv
    --role`), but build Phase 3 only if asked, since the work context is all kiro.
-5. **Timing.** Is there a date by which Claude Code goes away at work? It decides whether
+6. **Timing.** Is there a date by which Claude Code goes away at work? It decides whether
    Phase 2 can wait for Phase 1, or the kiro launch path needs a stopgap (a `handoff.launcher`
    that runs `kiro-cli chat --v3 --trust-workspace …` works today, without the seam).
