@@ -302,10 +302,10 @@ file and `rename` it, so a watcher never sees a half-written file. The `events/*
 append-only, with one complete line per write.
 
 - **`tasks/<leaf>.json`** is the file a reader mostly wants:
-  - `leaf`, `branch`, `worktree`, `agent` (no tracker fields such as the title: see §8);
-  - `phase` (`dispatched|working|in-pr|finishing|done`, set by baton's own skills);
-  - `status` (`working|idle|waiting|ended`, set by hooks), with `waiting_for` (a question, a
-    permission, or input) and `since`;
+  - `leaf`, `title`, `driver`, `branch`, `worktree`, `agent`;
+  - `workflow`: the **phase, ball and flags** defined in
+    [the workflow state model](./workflow-state-model.md), together with the dated tracker,
+    pull/merge request, git and session facts they were derived from;
   - the `sessions` attached to the task;
   - `last_prompt`, `last_message`, `last_tool`, `updated_at`;
   - the PR number once `baton:pr` has opened one.
@@ -485,6 +485,11 @@ both kiro-cli and Crew. That makes Phases 0–2 needed work for the work context
    models and Sonnet 4.5.
 2. **Crew shape (§5).** Recommended: A now; choose between B and C after the Phase 0 Crew spike,
    informed by how the employer expects Crew to be used.
+Answered 2026-12-02: **a well-defined workflow state set**, taking tracker and pull/merge request
+status into account, with PRs optional. That is designed in
+[`workflow-state-model.md`](./workflow-state-model.md), which defines the `workflow` field of
+`tasks/<leaf>.json`.
+
 Answered 2026-12-02: **fermata reads only baton.** baton hooks write the state of active tasks
 into a baton data directory in a baton-defined format (the seam), and tools like fermata watch it
 (§4.1).
@@ -494,10 +499,9 @@ into a baton data directory in a baton-defined format (the seam), and tools like
    `transcript: {format, path}` pointer that a reader may follow. The alternative is to have
    writers copy whole turns into the directory, which duplicates the agent's store and grows
    without bound.
-4. **Tracker facts in the directory?** Recommended: no. The directory is live and machine-local;
-   the tracker stays the durable source, and readers join on the leaf id. The alternative,
-   mirroring title and declared state into `tasks/*.json`, would spare a reader the tracker but
-   gives every fact two copies.
+4. **Tracker facts in the directory?** Superseded by the workflow state model: the facts the
+   phase is derived from (tracker status, declared state, PR state) are stored as dated inputs
+   beside it, plus the title for display. Descriptions, notes and decisions stay in the tracker.
 5. **Home and worker on different agents?** Recommended: design for it in Phase 1 (`launch-argv
    --role`), but build Phase 3 only if asked, since the work context is all kiro.
 6. **Timing.** Is there a date by which Claude Code goes away at work? It decides whether
