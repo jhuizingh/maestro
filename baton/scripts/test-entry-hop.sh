@@ -12,9 +12,9 @@
 #   2. every copy of the cascade is byte-identical to the one in references/locating-baton.md;
 #   3. every skill code block that uses $BATON computes it in that same block (shell state does
 #      not survive from one block to the next, so an inherited $BATON is an empty one);
-#   4. the cascade picks the right root in each situation (harness env, dev clone, install record
-#      over a newer cached version, newest cached with no record, CLAUDE_CONFIG_DIR honoured) and
-#      fails loudly when nothing matches. It runs under bash and, where it is installed, zsh,
+#   4. the cascade picks the right root in each situation (harness env, dev clone, the locate
+#      pointer, install record over a newer cached version, newest cached with no record,
+#      CLAUDE_CONFIG_DIR and XDG_CONFIG_HOME honoured) and fails loudly when nothing matches. It runs under bash and, where it is installed, zsh,
 #      because the Bash tool runs the user's shell.
 #
 # Hermetic: the behaviour block builds a fake HOME and config dir under a temp dir and never
@@ -32,10 +32,10 @@ _ok()  { PASS=$((PASS+1)); printf '  ✅ %s\n' "$1"; }
 _bad() { FAIL=$((FAIL+1)); printf '  ❌ %s\n     %s\n' "$1" "$2"; }
 _eq()  { if [ "$2" = "$3" ]; then _ok "$1"; else _bad "$1" "got '$2', want '$3'"; fi }
 
-# The canonical cascade: the first six lines of the first fenced block in the reference.
-CASCADE="$(awk '/^```/{n++; next} n==1' "$REF" | head -6)"
+# The canonical cascade: the first seven lines of the first fenced block in the reference.
+CASCADE="$(awk '/^```/{n++; next} n==1' "$REF" | head -7)"
 FIRST="$(head -1 <<<"$CASCADE")"
-[ "$(wc -l <<<"$CASCADE")" -eq 6 ] && [[ "$FIRST" == "# Locate baton:"* ]] \
+[ "$(wc -l <<<"$CASCADE")" -eq 7 ] && [[ "$FIRST" == "# Locate baton:"* ]] \
   || { echo "could not extract the cascade from $REF" >&2; exit 2; }
 
 # ============================================================================================
@@ -51,10 +51,10 @@ echo "every copy of the cascade is identical to the reference"
 
 COPIES=0
 while IFS= read -r f; do
-  # For each line that opens a cascade, compare it and the five after it (indent stripped).
+  # For each line that opens a cascade, compare it and the six after it (indent stripped).
   while IFS=: read -r ln _; do
     COPIES=$((COPIES+1))
-    GOT="$(sed -n "${ln},$((ln+5))p" "$f" | sed -E 's/^[[:space:]]+//')"
+    GOT="$(sed -n "${ln},$((ln+6))p" "$f" | sed -E 's/^[[:space:]]+//')"
     [ "$GOT" = "$CASCADE" ] || _bad "${f#$ROOT/}:$ln" "cascade copy differs from references/locating-baton.md"
   done < <(grep -nF -- "$FIRST" "$f")
 done < <(grep -rlF -- "$FIRST" "$ROOT")
@@ -122,6 +122,34 @@ for SH in $SHELLS; do
   _eq "dev clone beats the installed plugin" \
       "$(_run "$SH" HOME="$H/home")" "$H/home/code/maestro/baton"
   rm -rf "$H/home/code"
+
+  # The locate pointer: written by an agent installer that leaves no Claude install record.
+  # It must beat the record and the cache (a machine moved off Claude Code keeps a stale cache),
+  # and lose to CLAUDE_PLUGIN_ROOT and the dev clone.
+  _record "$C" "$C/plugins/cache/maestro/baton/0.10.0"
+  P="$H/kiro-install/baton"; _plugin "$P"
+  mkdir -p "$H/home/.config/baton"; printf '%s\n' "$P" > "$H/home/.config/baton/root"
+  _eq "the locate pointer beats the install record and the cache" \
+      "$(_run "$SH" HOME="$H/home")" "$P"
+  _eq "CLAUDE_PLUGIN_ROOT beats the locate pointer" \
+      "$(_run "$SH" HOME="$H/home" CLAUDE_PLUGIN_ROOT="$C/plugins/cache/maestro/baton/0.9.0")" \
+      "$C/plugins/cache/maestro/baton/0.9.0"
+  _plugin "$H/home/code/maestro/baton"
+  _eq "the dev clone beats the locate pointer" \
+      "$(_run "$SH" HOME="$H/home")" "$H/home/code/maestro/baton"
+  rm -rf "$H/home/code"
+  printf '%s\n' "$H/kiro-install/gone" > "$H/home/.config/baton/root"
+  _eq "a pointer to a directory that is not baton falls through to the install record" \
+      "$(_run "$SH" HOME="$H/home")" "$C/plugins/cache/maestro/baton/0.10.0"
+  : > "$H/home/.config/baton/root"
+  _eq "an empty pointer falls through" \
+      "$(_run "$SH" HOME="$H/home")" "$C/plugins/cache/maestro/baton/0.10.0"
+  rm -rf "$H/home/.config"
+  mkdir -p "$H/xdg/baton"; printf '%s' "$P" > "$H/xdg/baton/root"
+  _eq "XDG_CONFIG_HOME is honoured for the pointer" \
+      "$(_run "$SH" HOME="$H/home" XDG_CONFIG_HOME="$H/xdg")" "$P"
+  rm -rf "$H/xdg"
+  rm "$C/plugins/installed_plugins.json"
 
   # CLAUDE_CONFIG_DIR moves the whole plugin dir; ~/.claude must then be ignored.
   CC="$H/alt-config"

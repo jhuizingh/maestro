@@ -27,8 +27,9 @@ up next" across the whole context. This one is about the single task this worktr
 
 ```bash
 git rev-parse --git-dir >/dev/null 2>&1 || { echo "Not a git repo — nothing to report."; exit 0; }
-# Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
 BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
 _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
 [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -54,8 +55,9 @@ means the worktree predates 0.5.0 and has not had a worker session since.
 ### Step 2 — Resolve context + tracker
 
 ```bash
-# Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
 BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
 _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
 [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -72,8 +74,9 @@ stale, say so rather than syncing. Every verb used below is a read.
 ### Step 3 — Read the task
 
 ```bash
-# Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
 BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
 _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
 [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -111,8 +114,9 @@ hasn't been pulled). `$BEAD_STATUS` stays `unknown` and the state machine degrad
 #### The branch registry, when this branch has an entry
 
 ```bash
-# Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
 BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
 _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
 [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -157,8 +161,9 @@ The same shared helper `baton:resume` (Step 4), `baton:finish` (Step 7) and
 `baton:cleanup-worktrees` (Step 3) use, so all four agree about one branch:
 
 ```bash
-# Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
 BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
 _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
 [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -204,8 +209,9 @@ Two scripts, in order. `cleanup-verdict.sh` owns "is this finished" (the same ru
 cleanup wouldn't); `task-state.sh` layers the not-yet-done states underneath it:
 
 ```bash
-# Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
 BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
 _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
 [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"

@@ -46,7 +46,7 @@ _run() { # $1 = command; sets RC and OUT
 }
 _check() { # $1 = what, $2 = wanted rc, $3 = command
   _run "$3"
-  local diff; diff="$(_parity primary "$3" "$CWD" "" "$RC" "$OUT")"
+  local diff; diff="$(_parity primary "$3" "$CWD" "" "" "$RC" "$OUT")"
   [ -z "$diff" ] || OUT="$OUT
      $diff"
   if [ -z "$diff" ] && [ "$RC" = "$2" ] && { [ "$2" = 2 ] || [ -z "$OUT" ]; }; then PASS=$((PASS+1)); printf '  ✅ %s\n' "$1"

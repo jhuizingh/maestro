@@ -9,8 +9,9 @@ allowed-tools: Bash(*), Read
 ### Step 1 — Resolve context + guidance
 
 ```bash
-# Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
 BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
 _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
 [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -108,8 +109,9 @@ place these names are derived** — `baton:resume`, `baton:pr`, `baton:finish`,
 script's `--worktree` mode, so nothing can drift:
 
 ```bash
-# Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
 BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
 _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
 [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -218,8 +220,9 @@ the task's labels exactly as it does for pre-0.8.0 worktrees.
 any leaf created in Step 2 with them):
 
 ```bash
-# Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
 BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
 _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
 [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -247,8 +250,9 @@ fetched and tracked; never hand-roll `gh pr checkout` or `git fetch` here.
 **R1 — Resolve the PR.** `<PR>` is a URL or a number:
 
 ```bash
-# Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
 BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
 _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
 [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -267,8 +271,9 @@ already `MERGED` or `CLOSED`, say so and confirm before going on.
 **R2 — Find or create the leaf.** One open review leaf per PR; a closed one is never reused:
 
 ```bash
-# Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
 BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
 _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
 [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -301,8 +306,9 @@ OPEN="$(jq -r '.open[0] // empty' <<<"$M")"; PREV="$(jq -r .closed_latest <<<"$M
 then:
 
 ```bash
-# Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
 BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
 _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
 [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -319,8 +325,9 @@ branch of ours, or with `main` on a fork PR. `$DIR` follows `naming.dir` as usua
 **R4 — Claim, worktree, carrier, registry.**
 
 ```bash
-# Locate baton: harness env → dev clone → install record → newest cached (references/locating-baton.md)
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
 BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
 _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
 [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
@@ -370,19 +377,36 @@ them exported when running the actions. A hook that builds a path must use `$WT`
   is now only a back-compat fallback, and it is the reason the branch could not be configured.)
 
   The handoff is data-driven from `$CTX`'s `handoff` block — `launcher`, `dangerous`, and the
-  optional `args`. Never hardcode a specific launcher here.
+  optional `args` — and the agent's command comes from the agent seam
+  (`scripts/agent.sh launch-argv`, [references/agent.md](../../references/agent.md)). Never
+  hardcode a specific launcher or agent command here.
 
   ```bash
+  # Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
+  BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+  [ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
+  _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
+  [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
+  [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
+  [ -d "$BATON/scripts" ] || { echo "baton: cannot locate plugin scripts (set CLAUDE_PLUGIN_ROOT or install the plugin)" >&2; exit 1; }
+  AGENT="$BATON/scripts/agent.sh"
   WT="$WT_BASE/$DIR"
   LAUNCHER="$(jq -r '.handoff.launcher // ""' <<<"$CTX")"
   DANGEROUS="$(jq -r '.handoff.dangerous // true' <<<"$CTX")"
-  if [ "$DANGEROUS" = "true" ]; then CLAUDE_ARGS="--dangerously-skip-permissions"; else CLAUDE_ARGS=""; fi
-  export LEAF SLUG BR DIR SESSION_NAME SESSION_TITLE CLAUDE_ARGS   # the launcher's real interface
+  UNATTENDED=""; [ "$DANGEROUS" = "true" ] && UNATTENDED="--unattended"
+  LAUNCH="$("$AGENT" --context - launch-argv --role worker --dir "$WT" ${UNATTENDED:+"$UNATTENDED"} <<<"$CTX")" || exit 1
+  AGENT_ARGS="$(jq -r '.args | join(" ")' <<<"$LAUNCH")"; CLAUDE_ARGS="$AGENT_ARGS"
+  export LEAF SLUG BR DIR SESSION_NAME SESSION_TITLE AGENT_ARGS CLAUDE_ARGS   # the launcher's real interface
   ```
+
+  `AGENT_ARGS` is the agent's flags only, space-joined (Claude Code: `--dangerously-skip-permissions`
+  when `dangerous` is true, else empty). `CLAUDE_ARGS` is the same value under its older name, for
+  launchers written before the agent seam.
 
   **If `launcher` is set**, invoke it with `handoff.args` (default `["{worktree}"]`, which is
   the plain "command takes a worktree path" shape). Substitute `{worktree}`, `{branch}`,
-  `{leaf}`, `{slug}`, `{session_name}`, `{session_title}`, `{claude_args}` in each arg:
+  `{leaf}`, `{slug}`, `{session_name}`, `{session_title}`, and `{agent_args}` (or its alias
+  `{claude_args}`, both `$AGENT_ARGS`) in each arg:
   ```bash
   # args default to just the worktree path when handoff.args is absent
   "$LAUNCHER" "$WT"                                   # e.g. args: ["{worktree}"]
@@ -393,9 +417,17 @@ them exported when running the actions. A hook that builds a path must use `$WT`
   environment above, so it can read `$SESSION_NAME` / `$SESSION_TITLE` directly. That's the
   point of computing them here: a launcher should never derive either one itself.
 
-  **If `launcher` is unset (the default)**, use plain tmux — no tmuxinator or wrapper required:
+  `BATON_SESSION_DIR` is deliberately **not** exported to a launcher: a launcher that starts the
+  tmux server would bake it into every later session on that server. A launcher that runs the
+  agent itself should set `BATON_SESSION_DIR=<worktree>` on the agent's own process; without it the
+  foreign-worktree guard falls back to the agent's project directory, which is the worktree too.
+
+  **If `launcher` is unset (the default)**, use plain tmux — no tmuxinator or wrapper required.
+  The command is the launch object's `argv` as one shell line (`--format sh`), which sets
+  `BATON_SESSION_DIR` on the agent's process alone:
   ```bash
-  tmux new-session -d -s "$SESSION_NAME" -c "$WT" "claude $CLAUDE_ARGS"
+  CMD="$("$AGENT" --context - launch-argv --role worker --dir "$WT" ${UNATTENDED:+"$UNATTENDED"} --format sh <<<"$CTX")" || exit 1
+  tmux new-session -d -s "$SESSION_NAME" -c "$WT" "$CMD"
   if [ -n "$TMUX" ]; then tmux switch-client -t "$SESSION_NAME"; else tmux attach -t "$SESSION_NAME"; fi
   ```
   `hooks.home.on_cleanup` tears the session down by the same `$SESSION_NAME`, recovered from

@@ -39,11 +39,15 @@ _baton_newest_cached() {
   [[ -n "$best" ]] && print -r -- "$best"
 }
 
-# Locate the plugin's context resolver (installed copy, marketplace copy, or dev checkout).
+# Locate the plugin's context resolver (locate pointer, installed copy, marketplace copy, or dev
+# checkout). The pointer is written by an agent installer that leaves no Claude Code install
+# record (references/locating-baton.md), so it sits above every rung read from ~/.claude.
 _baton_resolver() {
-  local c
+  local c root=""
   if [[ -n "${BATON_RESOLVER:-}" && -x "$BATON_RESOLVER" ]]; then print -r -- "$BATON_RESOLVER"; return; fi
+  [[ -r "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" ]] && root="$(<"${XDG_CONFIG_HOME:-$HOME/.config}/baton/root")"
   for c in \
+    "${root:+$root/scripts/resolve-context.sh}" \
     "$(_baton_newest_cached scripts/resolve-context.sh)" \
     "$HOME/.claude/plugins/marketplaces/"*/baton/scripts/resolve-context.sh(N) \
     "$HOME/code/maestro/baton/scripts/resolve-context.sh"(N); do
@@ -54,9 +58,25 @@ _baton_resolver() {
 # The orchestrator command, defined in exactly one place. Both the inline path and the
 # tmux-session path below use it, so there is no second copy to keep in sync — the same
 # reason task-identity.sh owns the session name rather than each caller deriving it.
+#
+# The command itself comes from the agent seam (scripts/agent.sh launch-argv, see
+# references/agent.md), which also sets BATON_SESSION_DIR on the agent's process. The literal
+# below is only for a baton too old to have agent.sh; it is what claude-code returns anyway.
+#   _baton_home_cmd <dangerous 0|1> <context> <home dir>
 _baton_home_cmd() {
   emulate -L zsh
-  if (( ${1:-0} )); then
+  local dangerous="${1:-0}" ctx="${2:-}" home="${3:-}" res agent cmd=""
+  local -a flags=(launch-argv --role home --format sh)
+  [[ -n "$home" ]] && flags+=(--dir "$home")
+  (( dangerous )) && flags+=(--unattended)
+  res="$(_baton_resolver)"
+  agent="${res:h}/agent.sh"
+  if [[ -n "$res" && -x "$agent" ]]; then
+    cmd="$(cd "${home:-.}" 2>/dev/null && BATON_CONTEXT="$ctx" "$agent" "${flags[@]}" 2>/dev/null)" || cmd=""
+  fi
+  if [[ -n "$cmd" ]]; then
+    print -r -- "$cmd"
+  elif (( dangerous )); then
     print -r -- 'claude --dangerously-skip-permissions "run baton:session-start"'
   else
     print -r -- 'claude "run baton:session-start"'
@@ -105,7 +125,7 @@ baton-start() {
   if [[ "$mode" != "tmux-session" ]]; then
     export BATON_CONTEXT="$ctx"
     cd "$home" || return 1
-    eval "$(_baton_home_cmd $dangerous)"
+    eval "$(_baton_home_cmd $dangerous "$ctx" "$home")"
     return
   fi
 
@@ -132,9 +152,9 @@ baton-start() {
     # never runs and you get an empty session. A pane id has no such ambiguity.
     local pane
     pane="$(tmux new-session -d -s "$sess" -c "$home" -e "BATON_CONTEXT=$ctx" -P -F '#{pane_id}')" || return 1
-    # send-keys rather than passing the command to new-session: when claude exits we want the
+    # send-keys rather than passing the command to new-session: when the agent exits we want the
     # shell to survive so the session can be reused, not the whole session to disappear.
-    tmux send-keys -t "$pane" "$(_baton_home_cmd $dangerous)" C-m
+    tmux send-keys -t "$pane" "$(_baton_home_cmd $dangerous "$ctx" "$home")" C-m
   fi
 
   if [[ -n "${TMUX:-}" ]]; then

@@ -206,10 +206,14 @@ learns a backend's keys. `BATON_SESSIONS_TYPE` becomes a deprecated override of 
 2. **`{agent_args}` / `AGENT_ARGS`.** Keep `{claude_args}` / `CLAUDE_ARGS` as aliases, because
    existing launchers (a tmuxinator project, say) read `claude_args=`. `handoff.dangerous` keeps its name
    and means "unattended" (mapped per backend).
-3. **A neutral locate pointer.** Every installer (Claude's included) writes
-   `${XDG_CONFIG_HOME:-~/.config}/baton/root` → the active baton directory. The cascade gains that
-   rung after `CLAUDE_PLUGIN_ROOT`. It is held equal across all 64 copies by `test-entry-hop.sh`,
-   the same as now. A kiro install then finds its scripts without any plugin-root variable.
+3. **A neutral locate pointer.** An installer whose agent leaves no install record of its own
+   writes `${XDG_CONFIG_HOME:-~/.config}/baton/root` → the active baton directory. The cascade
+   gains that rung after the dev clone and above the two Claude rungs, so a machine moved off
+   Claude Code is not held on a stale plugin cache. Claude's installer does **not** write it: a
+   pointer it wrote would go stale on the first hand-run `claude plugins update` and then outrank
+   the install record (built in K1; see `references/locating-baton.md`). It is held equal across
+   every copy by `test-entry-hop.sh`, the same as now. A kiro install then finds its scripts
+   without any plugin-root variable.
 4. **Hook output through one emitter.** `session-start-detect.sh` takes `--format json|stdout`,
    given in each agent's hook registration, so one script serves both agents.
 
@@ -418,7 +422,7 @@ How the binary reaches a machine is open decision 7 (§8).
 
 **Status (K2, `jbh-loe6.2`).** The workspace (`baton-state` a stub), `baton-hook session-start |
 pre-tool` with both decoders, the `hooks/run` shim, `scripts/hook-binary.sh` and the
-`baton:doctor` check have landed in 0.32.0. The binary calls the existing scripts for its slow
+`baton:doctor` check have landed in 0.33.0. The binary calls the existing scripts for its slow
 paths, so parity holds by construction; `scripts/test-hook-parity.sh` runs every hook test against
 the shell hooks and the binary as both agents. `hooks.json` still runs the shell hooks: switching it
 to `hooks/run` and deleting them is the 1.0.0 release (K4). Still to verify on kiro in K4: that

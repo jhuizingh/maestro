@@ -97,6 +97,22 @@
       }
     },
 
+    "agent": {
+      "description": "The coding agent baton launches sessions in and installs itself into. Selects baton/scripts/agent/<type>.sh, which every launch goes through. Omit the block for claude-code. See references/agent.md.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "description": "Agent backend. This enum lists the backends that actually exist (scripts/test-agent.sh checks), so a typo fails validation instead of silently falling back to claude-code.",
+          "enum": ["claude-code"]
+        },
+        "claude-code": {
+          "description": "Settings owned by the claude-code backend, passed through opaquely. It reads none today.",
+          "type": "object"
+        }
+      }
+    },
+
     "handoff": {
       "description": "How a worker session is opened. Only used by the worktree-new-session work mode.",
       "type": "object",
@@ -107,12 +123,12 @@
           "type": "string"
         },
         "args": {
-          "description": "Launcher argv. Placeholders: {worktree} {branch} {leaf} {slug} {session_name} {session_title} {claude_args}.",
+          "description": "Launcher argv. Placeholders: {worktree} {branch} {leaf} {slug} {session_name} {session_title} {agent_args}, and {claude_args}, an alias of {agent_args}.",
           "type": "array",
           "items": { "type": "string" }
         },
         "dangerous": {
-          "description": "Launch worker sessions with --dangerously-skip-permissions.",
+          "description": "Launch worker sessions unattended, without permission prompts. Each agent backend maps it onto its own flag (claude-code: --dangerously-skip-permissions).",
           "type": "boolean"
         }
       }

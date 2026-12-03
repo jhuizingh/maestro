@@ -6,19 +6,15 @@
 #   HOOK_IMPL=kiro         baton-hook through hooks/run, decoding kiro payloads
 #
 # The binary is $BATON_HOOK_BIN; test-hook-parity.sh builds it and runs every test under all three.
-# Defines: _hook <session-start|primary|foreign>, _payload <command> <cwd>, _context, SESSION_VAR
-# (the variable naming the session's launch directory), and _parity, which checks the binary's
-# output against the shell hook's for the same call.
+# Defines: _hook <session-start|primary|foreign>, _payload <command> <cwd>, _context, _session_env
+# (exports the session's launch directory as this agent sees it), and _parity, which checks the
+# binary's output against the shell hook's for the same call.
 
 HOOK_IMPL="${HOOK_IMPL:-shell}"
 _HOOKS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../hooks" && pwd)"
 unset BATON_SESSION_DIR
-# SESSION_VAR is read by the tests that source this.
-# shellcheck disable=SC2034
 case "$HOOK_IMPL" in
-  shell) SESSION_VAR=CLAUDE_PROJECT_DIR ;;
-  claude-code) SESSION_VAR=CLAUDE_PROJECT_DIR ;;
-  kiro) SESSION_VAR=BATON_SESSION_DIR ;;
+  shell|claude-code|kiro) ;;
   *) echo "HOOK_IMPL must be shell, claude-code or kiro" >&2; exit 2 ;;
 esac
 if [ "$HOOK_IMPL" != shell ]; then
@@ -39,6 +35,14 @@ _hook() {
   esac
 }
 
+# _session_env <baton session dir> <claude project dir>: export the launch directory. kiro has no
+# project dir of its own, so there baton's launch sets BATON_SESSION_DIR to it. `_IMPL` overrides.
+_session_env() {
+  if [ "${_IMPL:-$HOOK_IMPL}" = kiro ]; then
+    export BATON_SESSION_DIR="${1:-$2}"; unset CLAUDE_PROJECT_DIR
+  else export BATON_SESSION_DIR="$1" CLAUDE_PROJECT_DIR="$2"; fi
+}
+
 # A PreToolUse payload for a shell command, in this agent's shape.
 _payload() {
   local tool=Bash; [ "${_IMPL:-$HOOK_IMPL}" = kiro ] && tool=execute_bash
@@ -54,12 +58,14 @@ _context() {
           | .hookSpecificOutput.additionalContext' <<<"$out" 2>/dev/null
 }
 
-# _parity <guard> <command> <cwd> <session dir> <rc> <output>: empty when the shell guard, given the
-# same call, exits with the same status and says exactly the same; otherwise what it said instead.
+# _parity <guard> <command> <cwd> <baton session dir> <project dir> <rc> <output>: empty when the
+# shell guard, given the same call, exits with the same status and says exactly the same; otherwise
+# what it said instead.
 # Always empty under HOOK_IMPL=shell.
 _parity() {
   [ "$HOOK_IMPL" = shell ] && return 0
   local out rc
-  out="$(_IMPL=shell; export CLAUDE_PROJECT_DIR="$4"; _payload "$2" "$3" | _hook "$1" 2>&1)"; rc=$?
-  [ "$rc" = "$5" ] && [ "$out" = "$6" ] || printf 'the shell hook gave rc %s: %s' "$rc" "$out"
+  local sdir="$4"; [ "$HOOK_IMPL" = kiro ] && sdir="${4:-$5}"
+  out="$(_IMPL=shell; _session_env "$sdir" "$5"; _payload "$2" "$3" | _hook "$1" 2>&1)"; rc=$?
+  [ "$rc" = "$6" ] && [ "$out" = "$7" ] || printf 'the shell hook gave rc %s: %s' "$rc" "$out"
 }
