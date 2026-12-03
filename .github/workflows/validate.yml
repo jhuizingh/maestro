@@ -112,6 +112,8 @@ jobs:
 
   tracker:
     name: Tracker seam
+    needs: changes
+    if: needs.changes.outputs.baton == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -285,6 +287,8 @@ jobs:
 
   entry-hop:
     name: Entry hop
+    needs: changes
+    if: needs.changes.outputs.baton == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -461,8 +465,57 @@ jobs:
 
           echo "Version bumped: $BASE_VERSION → $HEAD_VERSION ✓"
 
+  # Decides which of the slow jobs a PR needs. A docs-only PR has nothing to compile or test, and
+  # the Rust builds take minutes (macOS alone ~3). The gate is a job-level `if:` rather than
+  # `on.pull_request.paths`, so a skipped job still reports (as skipped, which counts as passing)
+  # instead of leaving a check pending forever. Pushes to main and manual runs always run
+  # everything. Only jobs that are slow AND read a well-bounded set of files are gated; the
+  # rest take seconds, most of it runner start-up, and run on every PR.
+  changes:
+    name: What changed?
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.diff.outputs.rust }}
+      baton: ${{ steps.diff.outputs.baton }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - id: diff
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "Not a pull request: run everything."
+            { echo "rust=true"; echo "baton=true"; } >>"$GITHUB_OUTPUT"; exit 0
+          fi
+          CHANGED=$(git diff --name-only origin/${{ github.base_ref }}...HEAD)
+          # This workflow itself counts for every area, so a change to how a job runs is tested.
+          WF='^\.github/workflows/validate\.yml$'
+          _gate() {  # <output> <description> <regex> [<exclude regex>]
+            HIT=$(grep -E "$3|$WF" <<<"$CHANGED" | grep -Ev "${4:-^\$}" || true)
+            if [ -n "$HIT" ]; then
+              echo "$2 changed:"; echo "$HIT" | sed 's/^/  /'
+              echo "$1=true" >>"$GITHUB_OUTPUT"
+            else
+              echo "No $2 changed: skipping its jobs."
+              echo "$1=false" >>"$GITHUB_OUTPUT"
+            fi
+          }
+          # Any crate in the root workspace and the toolchain pin, minus the crates' markdown: no
+          # crate embeds any (no include_str! of a .md), so a README or DESIGN.md edit has nothing
+          # to compile. baton's version files count: baton-hook's build refuses a version that
+          # differs from the plugin's, so a baton-only bump must rebuild it.
+          _gate rust "Rust-relevant files" \
+            '(^|/)(Cargo\.(toml|lock)|build\.rs|rust-toolchain(\.toml)?)$|\.rs$|^fermata/|^crates/|^baton-(hook|state)/|^baton/\.claude-plugin/plugin\.json$|^\.claude-plugin/marketplace\.json$' \
+            '^(fermata|crates|baton-(hook|state))/.*\.md$'
+          # The gated baton tests (Tracker seam, Entry hop) read only baton/: its scripts, and the
+          # skills and references the entry-hop copies are held to.
+          _gate baton "baton files" '^baton/'
+
   rust:
     name: Rust workspace (fermata, baton-hook; ${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
