@@ -666,8 +666,9 @@ usable for tests that need tools).
 **Kiro Crew 0.14.1** (installed with `brew install --cask kirocrew`; read from the bundled
 source, not run, so no gateway was started and no credits were spent)
 - CLI: `kirocrew` lives inside `KiroCrew.app` (`Contents/Resources/backend-dist/…/bin/kirocrew`,
-  a Python 3.12 package) and is not on `PATH` until `kirocrew setup`. Its first run is slow;
-  `--help` did not return within a minute.
+  a Python 3.12 package) and is not on `PATH` until `kirocrew setup`. The first run waits on a
+  macOS security dialog; after that, `--help` takes about 4 seconds. The headless flags below
+  were confirmed against `kirocrew chat --help`.
 - Agents run as `kiro-cli acp --agent <name>`, using the installed kiro-cli. User hook files in
   `~/.kiro/hooks` are recognised (gated by `capabilities.script_hooks`), and skills come from
   the skills directory and a trusted project's `.kiro/skills`. So a kiro install of baton would
