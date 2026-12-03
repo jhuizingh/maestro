@@ -439,14 +439,22 @@ could relate to baton:
 | Shape | What it means | Cost and risk |
 |---|---|---|
 | **A. baton on kiro-cli, Crew unused** | Home and workers are kiro-cli sessions in tmux, as with Claude today | Phases 1–2 only. Keeps the tracker, worktrees, gates and fermata |
-| **B. Crew as baton's worker launcher** | `baton:start` hands a leaf to a Crew bot or task through the Gateway API, in the leaf's worktree; baton keeps the tracker, gates and finish | Needs a scripted Gateway API (mentioned, unverified). Crew's own checkpointing and retries run inside one baton leaf. Medium |
+| **B. Crew as baton's worker launcher** | `baton:start` hands a leaf to a Crew bot or task through the Gateway API, in the leaf's worktree; baton keeps the tracker, gates and finish | Feasible (Appendix A): `kirocrew chat --headless --cwd <worktree> --approval-mode trust --until-done --json` with documented exit codes. But the worker is headless and owned by Crew's gateway, a daemon that must be running; there is no interactive session in tmux. Medium |
 | **C. Crew as the orchestrator, baton as skills** | Crew's conductor replaces the home session; baton's skills (installed into `.kiro`, which Crew reads) give its workers the tracker, worktree and PR discipline | baton's home flow (session-start, sweep, cleanup) and fermata lose their role. Largest change to how work is run |
 
-Recommendation: **build A first.** It is the minimum that keeps the current workflow working when
-Claude Code goes away, and B and C both need A's kiro install anyway. B and C are mutually
-exclusive in practice. Add a Crew spike to Phase 0: install it through `kiro-cli crew`, confirm it
-sees a kiro-installed baton's skills, and read the Gateway API. Choose between A, B and C on that
-evidence, and on how the employer expects Crew to be used.
+Recommendation after Phase 0: **build A; keep B as a later, optional worker mode; don't plan C.**
+- A is the minimum that keeps the current workflow working when Claude Code goes away, and B
+  needs A's kiro install anyway.
+- B works without any change to Crew. It could become a second `handoff` mode ("headless worker
+  through Crew") for tasks that need no conversation. That is a feature to add when someone
+  asks, not part of the move.
+- C duplicates baton rather than using it. Crew has its own task states (Task Runner:
+  `pending → in_progress → reviewing → passed/failed`; the Conductor board: `working`,
+  `testing`, `waiting`, `needs you`, `stuck`, `done`), its own work ledger, and its own
+  worktrees on `crew/<slug>/<repo>` branches. Running baton's tracker and PR discipline inside
+  that gives two sources of truth.
+- If the employer's use of Crew turns out to be Conductor-centred, revisit C then, with the
+  state model's vocabulary mapped onto Crew's board states.
 
 ---
 
@@ -536,7 +544,7 @@ needed if someone wants a mix. Per-task override only if asked for.
 **Release 1.0.0** is the one that switches `hooks.json` to the binary (4c) and retires fermata's
 hooks (4e). 4a and 4b can start right away and need nothing from Phase 1.
 
-**Not planned:** kiro cloud sessions or the relay; Crew shapes B and C until Phase 0 chooses one;
+**Not planned:** kiro cloud sessions or the relay; Crew shapes B and C (§5);
 and porting the user's global `~/.claude` setup (personal skills, memory,
 settings) to `~/.kiro`. That last one belongs to the user's own config repo, not maestro, but the
 work machine will need it.
@@ -552,8 +560,8 @@ Answered 2026-12-02: **Phase 0 account.** A personal Free account (Builder ID) o
 The spike ran on it; findings are in Appendix A. Confirming on the employer's account remains a
 check for the work machine, not a blocker.
 
-2. **Crew shape (§5).** Recommended: A now; choose between B and C after the Phase 0 Crew spike,
-   informed by how the employer expects Crew to be used.
+2. **Crew shape (§5).** After Phase 0: A now, B later as an optional headless worker mode, no
+   C. Confirm, or say how Crew is expected to be used at work if that points elsewhere.
 Answered 2026-12-02: **a well-defined workflow state set**, taking tracker and pull/merge request
 status into account, with PRs optional. That is designed in
 [`workflow-state-model.md`](./workflow-state-model.md), which defines the `workflow` field of
@@ -654,6 +662,26 @@ usable for tests that need tools).
   and delivered as a **steering** message. In the test the session answered the queued message
   and dropped the rest of the original request. For fermata this means a reply typed into a busy
   pane is not lost, but it redirects the current turn instead of waiting for it to end.
+
+**Kiro Crew 0.14.1** (installed with `brew install --cask kirocrew`; read from the bundled
+source, not run, so no gateway was started and no credits were spent)
+- CLI: `kirocrew` lives inside `KiroCrew.app` (`Contents/Resources/backend-dist/…/bin/kirocrew`,
+  a Python 3.12 package) and is not on `PATH` until `kirocrew setup`. Its first run is slow;
+  `--help` did not return within a minute.
+- Agents run as `kiro-cli acp --agent <name>`, using the installed kiro-cli. User hook files in
+  `~/.kiro/hooks` are recognised (gated by `capabilities.script_hooks`), and skills come from
+  the skills directory and a trusted project's `.kiro/skills`. So a kiro install of baton would
+  reach Crew's workers.
+- Scripted use: `kirocrew chat --headless --cwd DIR --approval-mode trust --until-done --json`
+  (`--message-file`, `--timeout`, `--budget`). Exit codes: 0 done, 1 error, 3 asked a person,
+  4 timeout, 5 budget, 6 not signed in, 7 sandbox refused, 8 no gateway, 9 incomplete. Under it
+  is a local HTTP gateway on port 5476, authenticated by a secret file in `~/.kiro/crew/`, plus a
+  `POST /api/spawn {task, cwd, isolate}` route with long-polling. There is no outbound event
+  stream; polling is the supported route.
+- Needs the gateway running (`kirocrew service install` makes it a LaunchAgent). Spawned agents'
+  `cwd` must be under configured allowed roots. Without trust mode, any tool approval ends a
+  headless run with exit 3.
+- Crew's data lives in `~/.kiro/crew`; its chat transcripts are under `~/.kiro/sessions/cli`.
 
 **Effect on the plan**
 - Phase 2's installer: power for skills plus a global hooks file; the locate pointer is required.
