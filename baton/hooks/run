@@ -1,0 +1,41 @@
+#!/bin/sh
+# baton hook shim: run `baton-hook <agent> <subcommand>` with the hook payload on stdin.
+#
+#   hooks/run <claude-code|kiro> <session-start|pre-tool>
+#
+# Passes the binary this plugin's root; it reads the plugin's version there and refuses a major it
+# wasn't built for. The binary is $BATON_HOOK_BIN, else ~/.cargo/bin/baton-hook (where `cargo
+# install` puts it), else `baton-hook` on PATH. No subprocess before the exec in the usual case:
+# this runs on every shell call.
+#
+# Without one, everything fails OPEN: the guards allow the call and nothing is said, apart from one
+# line per session pointing at baton:doctor. Failing closed would block every shell command the
+# moment a plugin update lands ahead of the binary, and the guards are rails, not a boundary.
+# `exec` keeps the agent as the binary's parent process.
+
+AGENT="${1:-}"; SUB="${2:-}"
+case "$0" in */*) ROOT="${0%/*}/.." ;; *) ROOT=.. ;; esac
+
+for bin in "${BATON_HOOK_BIN:-}" "$HOME/.cargo/bin/baton-hook"; do
+  [ -n "$bin" ] && [ -x "$bin" ] && exec "$bin" --baton-root "$ROOT" "$AGENT" "$SUB"
+done
+bin="$(command -v baton-hook 2>/dev/null)" && [ -x "$bin" ] && exec "$bin" --baton-root "$ROOT" "$AGENT" "$SUB"
+
+# No binary. Say so once per session, keyed by the payload's session id.
+PAYLOAD="$(cat 2>/dev/null)"
+SID="$(printf '%s' "$PAYLOAD" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9_-]*\)".*/\1/p' | head -1)"
+[ -n "$SID" ] || SID="${KIRO_SESSION_ID:-}"
+case "$SID" in ''|*[!A-Za-z0-9_-]*) exit 0 ;; esac
+DIR="${XDG_STATE_HOME:-$HOME/.local/state}/baton/hook/missing"
+mkdir -p "$DIR" 2>/dev/null || exit 0
+[ -e "$DIR/$SID" ] && exit 0
+: >"$DIR/$SID" 2>/dev/null || exit 0
+find "$DIR" -type f -mtime +14 -exec rm -f {} + 2>/dev/null
+
+MSG="baton: the baton-hook binary is not installed, so baton's hooks are off (the guards allow everything). Run baton:doctor to install it."
+case "$AGENT:$SUB" in
+  kiro:session-start) printf '%s\n' "$MSG" ;;
+  kiro:*) printf '%s\n' "$MSG" >&2 ;;
+  *) printf '{"systemMessage":"%s"}\n' "$MSG" ;;
+esac
+exit 0

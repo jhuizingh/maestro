@@ -24,13 +24,16 @@ work.
 
 ## Build and test
 
+fermata is a member of the root Cargo workspace (with baton-hook and baton-state): run these from
+the repo root. The lockfile and `target/` are the root's.
+
 ```bash
-cargo build --release          # binary: target/release/fermata
-cargo test                     # unit tests (no live side effects)
-FERMATA_BLESS=1 cargo test the_shape   # rewrite api-v1.json after adding to the API
-cargo test -- --ignored        # scratch-tmux integration test (creates and kills its own session)
-cargo clippy --all-targets -- -D warnings
-cargo fmt --check
+cargo build --release -p fermata   # binary: target/release/fermata
+cargo test -p fermata          # unit tests (no live side effects)
+FERMATA_BLESS=1 cargo test -p fermata the_shape   # rewrite api-v1.json after adding to the API
+cargo test -p fermata -- --ignored        # scratch-tmux integration test (creates and kills its own session)
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all --check
 target/release/fermata --dump  # headless JSON of the joined task list
 ```
 

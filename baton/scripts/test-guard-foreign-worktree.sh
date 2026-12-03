@@ -7,9 +7,9 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-HOOK="$HERE/../hooks/guard-foreign-worktree.sh"
 IDENT="$HERE/task-identity.sh"
-[ -x "$HOOK" ] || { echo "not found: $HOOK" >&2; exit 2; }
+# shellcheck source=SCRIPTDIR/hook-under-test.sh
+. "$HERE/hook-under-test.sh"
 
 TMP="$(mktemp -d)" || { echo "mktemp -d failed" >&2; exit 2; }
 [ -n "$TMP" ] && [ -d "$TMP" ] || { echo "mktemp -d gave no directory" >&2; exit 2; }
@@ -34,12 +34,14 @@ mkdir "$TMP/app-a/sub" "$TMP/app-b/sub"
 
 PROJECT="$TMP/app-a"; CWD="$TMP/app-a"; SDIR=""; ERR=""
 _run() { # $1 = command; sets RC and ERR
-  ERR="$(jq -n --arg c "$1" --arg d "$CWD" '{tool_name:"Bash",cwd:$d,tool_input:{command:$c}}' \
-    | BATON_SESSION_DIR="$SDIR" CLAUDE_PROJECT_DIR="$PROJECT" "$HOOK" 2>&1)"; RC=$?
+  ERR="$(_session_env "$SDIR" "$PROJECT"; _payload "$1" "$CWD" | _hook foreign 2>&1)"; RC=$?
 }
 _check() { # $1 = what, $2 = wanted rc, $3 = command
   _run "$3"
-  if [ "$RC" = "$2" ] && { [ "$2" = 2 ] || [ -z "$ERR" ]; }; then PASS=$((PASS+1)); printf '  ✅ %s\n' "$1"
+  local diff; diff="$(_parity foreign "$3" "$CWD" "$SDIR" "$PROJECT" "$RC" "$ERR")"
+  [ -z "$diff" ] || ERR="$ERR
+     $diff"
+  if [ -z "$diff" ] && [ "$RC" = "$2" ] && { [ "$2" = 2 ] || [ -z "$ERR" ]; }; then PASS=$((PASS+1)); printf '  ✅ %s\n' "$1"
   else FAIL=$((FAIL+1)); printf '  ❌ %s\n     rc %s, want %s: %s\n' "$1" "$RC" "$2" "$ERR"; fi
 }
 _blocks() { _check "$1" 2 "$2"; }
@@ -115,7 +117,7 @@ SDIR=""; CWD="$TMP/app-b"
 echo "inputs that must not break a call"
 PROJECT="$TMP/app-a"
 for p in "" "not json git commit" '{"tool_name":"Write","tool_input":{"command":"git commit"}}' '{"tool_name":"Bash","x":"git commit"}'; do
-  CLAUDE_PROJECT_DIR="$PROJECT" "$HOOK" <<<"$p" >/dev/null 2>&1; RC=$?
+  (_session_env "$SDIR" "$PROJECT"; _hook foreign <<<"$p" >/dev/null 2>&1); RC=$?
   if [ "$RC" = 0 ]; then PASS=$((PASS+1)); echo "  ✅ payload '$p'"; else FAIL=$((FAIL+1)); echo "  ❌ payload '$p': rc $RC"; fi
 done
 export GIT_DIR="$TMP/app/.git"

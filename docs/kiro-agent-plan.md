@@ -420,6 +420,14 @@ binary, `~/.cargo/bin/baton-hook` or the one on `PATH`, and passes the plugin's 
 
 How the binary reaches a machine is open decision 7 (§8).
 
+**Status (K2, `jbh-loe6.2`).** The workspace (`baton-state` a stub), `baton-hook session-start |
+pre-tool` with both decoders, the `hooks/run` shim, `scripts/hook-binary.sh` and the
+`baton:doctor` check have landed in 0.33.0. The binary calls the existing scripts for its slow
+paths, so parity holds by construction; `scripts/test-hook-parity.sh` runs every hook test against
+the shell hooks and the binary as both agents. `hooks.json` still runs the shell hooks: switching it
+to `hooks/run` and deleting them is the 1.0.0 release (K4). Still to verify on kiro in K4: that
+`UserPromptSubmit` stdout reaches the model as `SessionStart`'s does.
+
 **Versioning: 1.0.0.** The release that *requires* the binary is the breaking one: new install
 step, hooks re-registered, fermata's own hooks retired, and the state directory replacing
 fermata's session records. That release is 1.0.0. Work before it lands on `main` as ordinary

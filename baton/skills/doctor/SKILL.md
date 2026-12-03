@@ -1,5 +1,5 @@
 ---
-description: Verify this machine has every tool baton needs — its baseline (git, gh, yq, jq), the tools the context's task tracker backend declares and that backend's health (for beads: the context's bd_bin at exactly its pinned bd_version, able to read the tracker, with no Homebrew beads or second bd on PATH), plus tmux and any custom handoff.launcher when the context uses the worktree-new-session work mode, plus the active context's required_tools — and validate the active context.yaml against baton's config schema, catching typo'd keys that would otherwise silently fall back to defaults. Also flags an unguarded tmux teardown in hooks.home.on_cleanup (one that can kill the home session itself) and offers the guarded rewrite. Offers to install or fix anything missing. Runs at setup and, by default, on every session start so environment drift is caught over time.
+description: Verify this machine has every tool baton needs — its baseline (git, gh, yq, jq), the tools the context's task tracker backend declares and that backend's health (for beads: the context's bd_bin at exactly its pinned bd_version, able to read the tracker, with no Homebrew beads or second bd on PATH), plus tmux and any custom handoff.launcher when the context uses the worktree-new-session work mode, plus the active context's required_tools, plus the baton-hook binary that runs baton's agent hooks (installed, at the plugin's version; offers cargo install) — and validate the active context.yaml against baton's config schema, catching typo'd keys that would otherwise silently fall back to defaults. Also flags an unguarded tmux teardown in hooks.home.on_cleanup (one that can kill the home session itself) and offers the guarded rewrite. Offers to install or fix anything missing. Runs at setup and, by default, on every session start so environment drift is caught over time.
 allowed-tools: Bash(*)
 ---
 
@@ -143,6 +143,28 @@ Nothing to report (exit 4, or no context) — say nothing beyond the one line ab
 beads check means, and why, see `../../references/tracker.md` (beads: which `bd`, and which
 version).
 
+### Step 3c — Check the hook binary
+
+baton's agent hooks are one Rust binary, `baton-hook`, run through the plugin's `hooks/run` shim
+(`../../README.md`, *The hook binary*). Without it the shim fails **open**: the guards allow
+everything. Ask whether it is installed and at the plugin's version:
+
+```bash
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
+BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
+_BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
+[ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
+[ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
+[ -d "$BATON/scripts" ] || { echo "baton: cannot locate plugin scripts (set CLAUDE_PLUGIN_ROOT or install the plugin)" >&2; exit 1; }
+HOOKBIN="$("$BATON/scripts/hook-binary.sh" check 2>/dev/null)"
+[ -n "$HOOKBIN" ] && jq -r '"\(.status)\tbaton-hook\t\(.detail)"' <<<"$HOOKBIN"
+```
+
+Print it with the other checks (`✅` ok, `⚠️` warn, `❌` fail). `required` says whether any agent's
+hooks run the shim yet (this plugin's `hooks.json`, or a kiro install's hooks file): until one
+does, a missing binary is only a warning.
+
 ### Step 4 — Offer to fix
 
 If everything is present and healthy, print "All required tools present." and stop.
@@ -168,7 +190,23 @@ _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 "$BATON/scripts/tracker.sh" install-tool        # beads: the pinned release, as task_tracking.bd_bin
 ```
 
-When to offer it depends on what `health` said:
+**The hook binary** (Step 3c `warn` or `fail`): offer to build and install it with cargo, which
+puts it in `~/.cargo/bin` where the shim looks first. The check's `install` field is the exact
+command. It needs a Rust toolchain (1.91 or newer); if `cargo` is missing, say so and point at
+https://rustup.rs rather than installing Rust unasked.
+
+```bash
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
+BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
+_BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
+[ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
+[ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
+[ -d "$BATON/scripts" ] || { echo "baton: cannot locate plugin scripts (set CLAUDE_PLUGIN_ROOT or install the plugin)" >&2; exit 1; }
+"$BATON/scripts/hook-binary.sh" install     # cargo install --locked --git <this plugin's repo> baton-hook
+```
+
+When to offer the tracker's tool depends on what `health` said:
 
 - **`tool` failed (not installed)** — offer `install-tool`. Nothing else on this machine is
   running a bd for this tracker yet, so installing the pinned version moves nobody.
@@ -187,8 +225,8 @@ When to offer it depends on what `health` said:
 
 ### Step 5 — Re-check
 
-After any install, re-run the presence check for the affected tools, and `health`, and report the
-final state.
+After any install, re-run the presence check for the affected tools, `health` and the hook
+binary check, and report the final state.
 
 ### Step 6 — Validate the context's config
 

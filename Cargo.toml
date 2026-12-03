@@ -1,0 +1,5 @@
+# One workspace for maestro's Rust: fermata, the baton hook binary and the state library they
+# share (docs/kiro-agent-plan.md §4.2). Each member keeps its own version.
+[workspace]
+resolver = "3"
+members = ["fermata", "baton-hook", "baton-state"]

@@ -255,6 +255,18 @@ jobs:
           git config --global init.defaultBranch main
           bash baton/scripts/test-guard-foreign-worktree.sh
 
+      # baton-hook replaces the three shell hooks. Until they are retired, every hook test runs
+      # against the shell hook and the binary (as Claude Code and as kiro), and each case checks the
+      # binary says byte-for-byte what the shell hook says. Then kiro's once-per-session start and
+      # the hooks/run shim's fail-open path.
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: baton-hook parity with the shell hooks
+        run: |
+          git config --global init.defaultBranch main
+          bash baton/scripts/test-hook-parity.sh
+
   shell-resolver:
     name: Shell resolver version select
     runs-on: ubuntu-latest
@@ -506,18 +518,19 @@ jobs:
               echo "$1=false" >>"$GITHUB_OUTPUT"
             fi
           }
-          # Any crate (fermata today; the root workspace's crates later) and the toolchain pin,
-          # minus the crates' markdown: no crate embeds any (no include_str! of a .md), so a
-          # README or DESIGN.md edit has nothing to compile.
+          # Any crate in the root workspace and the toolchain pin, minus the crates' markdown: no
+          # crate embeds any (no include_str! of a .md), so a README or DESIGN.md edit has nothing
+          # to compile. baton's version files count: baton-hook's build refuses a version that
+          # differs from the plugin's, so a baton-only bump must rebuild it.
           _gate rust "Rust-relevant files" \
-            '(^|/)(Cargo\.(toml|lock)|build\.rs|rust-toolchain(\.toml)?)$|\.rs$|^fermata/|^crates/|^baton-(hook|state)/' \
+            '(^|/)(Cargo\.(toml|lock)|build\.rs|rust-toolchain(\.toml)?)$|\.rs$|^fermata/|^crates/|^baton-(hook|state)/|^baton/\.claude-plugin/plugin\.json$|^\.claude-plugin/marketplace\.json$' \
             '^(fermata|crates|baton-(hook|state))/.*\.md$'
           # The gated baton tests (Tracker seam, Entry hop) read only baton/: its scripts, and the
           # skills and references the entry-hop copies are held to.
           _gate baton "baton files" '^baton/'
 
-  fermata:
-    name: fermata (Rust, ${{ matrix.os }})
+  rust:
+    name: Rust workspace (fermata, baton-hook; ${{ matrix.os }})
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     strategy:
@@ -526,30 +539,28 @@ jobs:
         # macOS too: fermata's day-to-day users run it there, and tmux/ps behaviour differs.
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        working-directory: fermata
     steps:
       - uses: actions/checkout@v7
 
-      # fermata is a standalone binary beside the plugins, not a plugin. Its unit tests use fakes
-      # for tmux and the tracker, so they need neither; the real-tmux round trip stays #[ignore]d.
+      # One Cargo workspace at the root: fermata, baton-hook and baton-state. fermata's unit tests
+      # use fakes for tmux and the tracker, so they need neither; the real-tmux round trip stays
+      # #[ignore]d.
       - name: Install Rust toolchain
         run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
 
       - name: fmt
-        run: cargo fmt --check
+        run: cargo fmt --all --check
 
       - name: clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: test
-        run: cargo test
+        run: cargo test --workspace
 
       # Tests build only the debug profile; this proves the shipped binary builds from the
       # committed lockfile, and that it runs.
       - name: release build
-        run: cargo build --release --locked
+        run: cargo build --workspace --release --locked
 
       # The version, this checkout's commit (clean, so no -dirty) and a UTC build time.
       - name: release binary reports its version and build
@@ -562,3 +573,10 @@ jobs:
           grep -Eq ', built [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} UTC\)$' <<<"$OUT" \
             || { echo "::error::--version build time malformed: '$OUT'"; exit 1; }
           [ "$(target/release/fermata -V)" = "$OUT" ]
+
+      # One number with the plugin (build.rs refuses a mismatch; this proves the binary says so).
+      - name: baton-hook reports the plugin's version
+        run: |
+          OUT=$(target/release/baton-hook --version)
+          WANT="baton-hook $(jq -r .version baton/.claude-plugin/plugin.json)"
+          [ "$OUT" = "$WANT" ] || { echo "::error::--version printed '$OUT', expected '$WANT'"; exit 1; }

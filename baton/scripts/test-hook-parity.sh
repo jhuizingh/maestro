@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# baton — run every hook test against the shell hooks and against baton-hook (as Claude Code and as
+# kiro), so the two agree until the shell hooks are retired; then the kiro-only behaviour and the
+# hooks/run shim.
+#
+# The binary is $BATON_HOOK_BIN, else built with cargo from this checkout. Hermetic otherwise:
+# each test makes its own repos. Needs git, yq, jq (and cargo, without BATON_HOOK_BIN). Exit 0 = all
+# passed.
+
+set -uo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$HERE/../.." && pwd)"
+SHIM="$HERE/../hooks/run"
+
+if [ -z "${BATON_HOOK_BIN:-}" ]; then
+  cargo build -q --manifest-path "$ROOT/Cargo.toml" -p baton-hook || { echo "cargo build failed" >&2; exit 2; }
+  BATON_HOOK_BIN="$ROOT/target/debug/baton-hook"
+fi
+[ -x "$BATON_HOOK_BIN" ] || { echo "not executable: $BATON_HOOK_BIN" >&2; exit 2; }
+export BATON_HOOK_BIN
+
+PASS=0; FAIL=0
+_ok()  { PASS=$((PASS+1)); printf '  ✅ %s\n' "$1"; }
+_bad() { FAIL=$((FAIL+1)); printf '  ❌ %s\n     %s\n' "$1" "$2"; }
+
+for t in session-start-hook guard-primary-clone guard-foreign-worktree; do
+  for impl in shell claude-code kiro; do
+    if out="$(HOOK_IMPL="$impl" bash "$HERE/test-$t.sh" 2>&1)"; then
+      _ok "test-$t.sh as $impl: $(tail -1 <<<"$out")"
+    else
+      _bad "test-$t.sh as $impl" "$(grep -A1 '❌' <<<"$out" | head -20)"
+    fi
+  done
+done
+
+TMP="$(mktemp -d)" || { echo "mktemp -d failed" >&2; exit 2; }
+TMP="$(cd "$TMP" && pwd -P)"
+trap 'rm -rf "$TMP"' EXIT
+export HOME="$TMP" XDG_STATE_HOME="$TMP/state"
+unset BATON_SESSION_DIR CLAUDE_PROJECT_DIR KIRO_SESSION_ID
+
+echo "kiro: session start is said once, on SessionStart or the first prompt"
+export BATON_WORKSPACES="$TMP/ws"
+git init -q "$TMP/ws" && git -C "$TMP/ws" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m x
+printf 'name: one\ndefault: true\ntask_tracking:\n  type: beads\n  dir: %s/tracker\n' "$TMP" >"$TMP/ws/context.yaml"
+_kiro() { # $1 = event, $2 = session id
+  (cd "$TMP/ws" && jq -cn --arg e "$1" --arg s "$2" --arg d "$TMP/ws" \
+    '{hook_event_name:$e,session_id:$s,cwd:$d} | if $s == "" then del(.session_id) else . end' \
+    | "$SHIM" kiro session-start)
+}
+_said()   { case "$2" in *"context one"*) _ok "$1" ;; *) _bad "$1" "got '$2'" ;; esac; }
+_silent() { if [ -z "$2" ]; then _ok "$1"; else _bad "$1" "got '$2'"; fi; }
+_said   "the first prompt of a session"           "$(_kiro UserPromptSubmit sess_a)"
+_silent "then its SessionStart"                   "$(_kiro SessionStart sess_a)"
+_silent "and its next prompt"                     "$(_kiro UserPromptSubmit sess_a)"
+_said   "SessionStart first, in another session"  "$(_kiro SessionStart sess_b)"
+_silent "then its first prompt"                   "$(_kiro UserPromptSubmit sess_b)"
+_said   "a resume: a prompt is all that fires"    "$(_kiro UserPromptSubmit sess_c)"
+_said   "SessionStart with no session id"         "$(_kiro SessionStart "")"
+_silent "a prompt with no session id"             "$(_kiro UserPromptSubmit "")"
+_said   "the id from KIRO_SESSION_ID"             "$(KIRO_SESSION_ID=sess_d _kiro UserPromptSubmit "")"
+_silent "…once"                                   "$(KIRO_SESSION_ID=sess_d _kiro UserPromptSubmit "")"
+OUT="$(_kiro SessionStart sess_e)"
+if jq -e . <<<"$OUT" >/dev/null 2>&1; then _bad "kiro gets plain text, not JSON" "$OUT"
+else _ok "kiro gets plain text, not JSON"; fi
+OUT="$(cd "$TMP/ws" && "$SHIM" claude-code session-start <<<'{"hook_event_name":"SessionStart","session_id":"s1"}')"
+OUT2="$(cd "$TMP/ws" && "$SHIM" claude-code session-start <<<'{"hook_event_name":"SessionStart","session_id":"s1"}')"
+if [ -n "$OUT" ] && [ "$OUT" = "$OUT2" ]; then _ok "Claude Code is answered every time (resume, compaction)"
+else _bad "Claude Code is answered every time (resume, compaction)" "'$OUT' then '$OUT2'"; fi
+
+echo "the shim, with no binary"
+_nobin() { # $1 = agent, $2 = sub, $3 = payload
+  BATON_HOOK_BIN="$TMP/none" PATH=/usr/bin:/bin "$SHIM" "$1" "$2" <<<"$3"
+}
+P='{"session_id":"sess_x","tool_name":"Bash","cwd":"/","tool_input":{"command":"git checkout -b x"}}'
+OUT="$(_nobin claude-code pre-tool "$P" 2>&1)"; RC=$?
+if [ "$RC" = 0 ] && jq -e '.systemMessage | contains("baton:doctor")' <<<"$OUT" >/dev/null 2>&1
+then _ok "allows, and says so once (Claude Code: systemMessage)"; else _bad "allows, and says so once" "rc $RC: $OUT"; fi
+OUT="$(_nobin claude-code pre-tool "$P" 2>&1)"; RC=$?
+if [ "$RC" = 0 ] && [ -z "$OUT" ]; then _ok "…and only once per session"; else _bad "…and only once per session" "rc $RC: $OUT"; fi
+OUT="$(_nobin kiro session-start '{"session_id":"sess_y"}' 2>/dev/null)"
+case "$OUT" in "baton: "*doctor*) _ok "kiro session start: plain stdout" ;; *) _bad "kiro session start: plain stdout" "$OUT" ;; esac
+OUT="$(_nobin kiro pre-tool '{"session_id":"sess_z"}' 2>&1 >/dev/null)"; RC=$?
+case "$RC:$OUT" in "0:baton: "*doctor*) _ok "kiro pre-tool: stderr, allowed" ;; *) _bad "kiro pre-tool: stderr, allowed" "rc $RC: $OUT" ;; esac
+OUT="$(_nobin claude-code pre-tool '{"tool_name":"Bash"}' 2>&1)"; RC=$?
+if [ "$RC" = 0 ] && [ -z "$OUT" ]; then _ok "silent with no session id"; else _bad "silent with no session id" "rc $RC: $OUT"; fi
+
+echo "the binary"
+OUT="$("$BATON_HOOK_BIN" --version)"
+WANT="baton-hook $(jq -r .version "$HERE/../.claude-plugin/plugin.json")"
+if [ "$OUT" = "$WANT" ]; then _ok "--version matches the plugin ($OUT)"; else _bad "--version matches the plugin" "'$OUT' vs '$WANT'"; fi
+_skew() { "$BATON_HOOK_BIN" --baton-root "$HERE/.." --plugin-version 99.0.0 claude-code pre-tool <<<"$1" 2>&1; }
+OUT="$(_skew '{"session_id":"sk1","tool_name":"Bash","cwd":"/","tool_input":{"command":"git checkout -b x"}}')"; RC=$?
+if [ "$RC" = 0 ] && jq -e '.systemMessage | contains("99.0.0")' <<<"$OUT" >/dev/null 2>&1
+then _ok "refuses another plugin major, allowing the call"; else _bad "refuses another plugin major" "rc $RC: $OUT"; fi
+OUT="$(_skew '{"session_id":"sk1"}')"
+if [ -z "$OUT" ]; then _ok "…and says so once per session"; else _bad "…and says so once per session" "$OUT"; fi
+mkdir -p "$TMP/p7/.claude-plugin" "$TMP/p7/hooks" && cp "$SHIM" "$TMP/p7/hooks/run"
+echo '{"version":"7.0.0"}' >"$TMP/p7/.claude-plugin/plugin.json"
+OUT="$("$TMP/p7/hooks/run" kiro pre-tool <<<'{"session_id":"sk2"}' 2>&1 >/dev/null)"; RC=$?
+case "$RC:$OUT" in "0:"*"plugin 7.0.0"*) _ok "reads the plugin's version itself, through the shim" ;;
+  *) _bad "reads the plugin's version itself, through the shim" "rc $RC: $OUT" ;; esac
+"$BATON_HOOK_BIN" codex pre-tool </dev/null >/dev/null 2>&1; RC=$?
+if [ "$RC" = 1 ]; then _ok "an unknown agent is a usage error, not a block"; else _bad "an unknown agent is a usage error" "rc $RC"; fi
+OUT="$("$BATON_HOOK_BIN" claude-code pre-tool <<<'{"tool_name":"Bash","tool_input":{"command":"git checkout -b x"}}' 2>&1)"; RC=$?
+if [ "$RC" = 0 ] && [ -z "$OUT" ]; then _ok "no baton root: allows"; else _bad "no baton root: allows" "rc $RC: $OUT"; fi
+
+echo "hook-binary.sh (baton:doctor's check)"
+HB="$HERE/hook-binary.sh"
+WANT="$(jq -r .version "$HERE/../.claude-plugin/plugin.json")"
+_fake() { printf '#!/bin/sh\necho "baton-hook %s"\n' "$2" >"$1" && chmod +x "$1"; }
+_status() { # $1 = what, $2 = wanted status, $3 = wanted required; env set by the caller
+  local out; out="$(PATH=/usr/bin:/bin "$HB" check)"
+  if [ "$(jq -r '"\(.status) \(.required)"' <<<"$out")" = "$2 $3" ]; then _ok "$1"; else _bad "$1" "$out"; fi
+}
+mkdir -p "$TMP/bin"
+_fake "$TMP/bin/same" "$WANT"; _fake "$TMP/bin/minor" "${WANT%%.*}.999.0"; _fake "$TMP/bin/major" "99.0.0"
+BATON_HOOK_BIN="$TMP/none" _status "missing, not registered yet: warn"     warn false
+BATON_HOOK_BIN="$TMP/bin/same"  _status "the plugin's version: ok"         ok false
+BATON_HOOK_BIN="$TMP/bin/minor" _status "another minor: warn"              warn false
+BATON_HOOK_BIN="$TMP/bin/major" _status "another major: fail"              fail false
+mkdir -p "$HOME/.kiro/hooks"; echo '{"hooks":[{"action":{"command":"/x/hooks/run kiro pre-tool"}}]}' >"$HOME/.kiro/hooks/baton.json"
+BATON_HOOK_BIN="$TMP/none" _status "missing, a kiro install runs hooks/run: fail" fail true
+mkdir -p "$HOME/.cargo/bin"; _fake "$HOME/.cargo/bin/baton-hook" "$WANT"
+BATON_HOOK_BIN="" _status "found in ~/.cargo/bin, as the shim finds it"  ok true
+OUT="$(BATON_HOOK_REPO=https://example.com/r "$HB" check | jq -r .install)"
+if [ "$OUT" = "cargo install --locked --git https://example.com/r baton-hook" ]; then _ok "install names cargo install --git"
+else _bad "install names cargo install --git" "$OUT"; fi
+
+echo
+echo "$PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]
