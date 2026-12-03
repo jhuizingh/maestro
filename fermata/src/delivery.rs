@@ -67,7 +67,8 @@ pub struct Delivery {
     pub task: String,
     /// The answer as typed, on one line.
     pub text: String,
-    /// What is typed into the pane: `text`, prefixed `[fermata <task>]` for the orchestrator.
+    /// What is typed into the pane: `text`, prefixed `[fermata <task>]` for the orchestrator, or
+    /// `[fermata <task> <decision> <kind>]` on any route for a decision reply.
     pub payload: String,
     /// `session`, `orchestrator` or `note`.
     pub route: String,
