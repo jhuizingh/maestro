@@ -63,11 +63,17 @@ Accept any of these as the answer:
 |---|---|
 | `2` | option 2 |
 | `Option 2: Keep it open` | option 2. fermata sends this form when the user picks an option there |
-| `[fermata <task> <decision> answer] Option 2: …` | option 2, from fermata, to the home session |
+| `[fermata <task> <decision> answer] Option 2: …` | option 2 on decision `<decision>`, from fermata. It reaches a task's own session as well as the home session, so the id says which question it answers when several are open |
 | anything else | the user's own answer. Act on what it says; it need not match an option |
 
 A reply ending in `?`, or `[fermata <task> <decision> question] …`, is a question about the
-decision, not an answer. Answer it and leave the decision open.
+decision, not an answer. Answer it and leave the decision open. When it came from fermata, also
+record your answer on the decision:
+`"$TRK" reply <task-id> <decision-id> --kind response --text "<your reply>"`.
+
+fermata records the user's input on the decision itself before typing it, so a framed message needs
+no `reply` from you. Input that replies to no decision arrives in a task's own session as typed,
+without a prefix.
 
 Once you have acted on the answer, close the decision:
 
