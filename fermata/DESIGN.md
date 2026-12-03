@@ -338,8 +338,11 @@ When you type an answer or an instruction for a task:
      one): `tracker.sh reply <id> <decision> --kind answer|question --by user --via fermata`.
      It is a **question** when the text ends in `?` or was typed after `Q`; a question keeps
      the decision open (and needing you) until the orchestrator responds. An answer marks it
-     answered; the orchestrator resolves it once it has acted. The orchestrator payload is
-     `[fermata <task> <decision> <kind>] text`, so it knows which decision and what kind.
+     answered; the orchestrator resolves it once it has acted. The payload is
+     `[fermata <task> <decision> <kind>] text` on **every** route, the task's own session as
+     well as the orchestrator, so the receiver always knows which decision and what kind: a
+     session with several questions queued could not otherwise tell which one an answer is for.
+     Free input that replies to no decision goes to a session as typed.
    - **Otherwise** (plain instructions, a session waiting at its input line, or a legacy note
      decision):
      `tracker.sh note <id> "ANSWER (fermata, <ts>, <outcome>, re <key>): …"`; `<outcome>` is what
@@ -1234,8 +1237,8 @@ question is a decision like any other.
   safety net: baton tells every session never to open a picker, and to ask in numbered plain text
   posed with `decide` instead (baton's `references/asking-questions.md`), so a home session's
   questions, which have no single task to mirror onto, reach Decisions too. An answer picked here
-  is typed as `Option N: <label>` (prefixed `[fermata <task> <decision> answer]` for the
-  orchestrator); free text is sent as typed.
+  is typed as `Option N: <label>`, prefixed `[fermata <task> <decision> answer]` like any
+  decision reply.
 - **Closing.** Whether a mirrored question is still open is read from the session record, never
   from a separate event that could be missed. When the record's `prompt` no longer names the
   id, the session moved past it; when the record is gone or `dead`, the session ended. `sync` then

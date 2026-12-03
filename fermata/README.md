@@ -92,8 +92,9 @@ an older baton, fermata cannot tell who you are and shows everyone, saying so in
 | Viewer | `j`/`k` · `Space`/`b` page · `g`/`G` · `Enter` expand tool call · `/` search · `n`/`N` · `t` the transcript behind the entry |
 
 Input goes to the task's live session pane, else to the orchestrator pane prefixed
-`[fermata <id>]`. Input on a decision is recorded against that decision with the tracker's
-`reply` verb: as a question when it ends in `?` or was typed after `Q`, which keeps the decision
+`[fermata <id>]`. Input on a decision is prefixed `[fermata <id> <decision> <kind>]` on either
+route, so the receiving session knows which question it answers, and is recorded against that
+decision with the tracker's `reply` verb: as a question when it ends in `?` or was typed after `Q`, which keeps the decision
 open, and otherwise as an answer, which shows the decision as answered and waiting on the
 orchestrator. Other input is recorded as an `ANSWER (fermata, <ts>, <outcome>, re <key>)` tracker note, where
 `re` names the legacy `DECISION` note it answers, or `none`. A

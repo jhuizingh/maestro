@@ -328,12 +328,10 @@ impl Router {
             .reply
             .as_ref()
             .map(|r| (r.decision.as_str(), r.kind(&text)));
+        // A decision reply names its decision on every route: a session may have several queued.
         let payload = match (route, reply) {
-            (Route::Orchestrator(_), Some((did, kind))) => {
-                format!("[fermata {task_id} {did} {kind}] {text}")
-            }
+            (_, Some((did, kind))) => format!("[fermata {task_id} {did} {kind}] {text}"),
             (Route::Orchestrator(_), None) => format!("[fermata {task_id}] {text}"),
-            (_, Some((_, "question"))) => format!("(question) {text}"),
             _ => text.clone(),
         };
         let mut d = Delivery::new(&req.context, task_id, &text, &payload, route.name());
@@ -663,6 +661,41 @@ pub mod tests {
         r.deliver(&tr, &rq("ctx-3", "yes", false), &plan(&[], "/x", &[]))
             .unwrap();
         assert_eq!(tr.replies.lock().unwrap().len(), 4);
+    }
+
+    /// A task's own session may hold several questions, so a reply names its decision there too;
+    /// free input that replies to nothing goes as typed.
+    #[test]
+    fn a_session_reply_names_its_decision() {
+        let (r, sent) = router();
+        let tr = FakeTracker::default();
+        let route = plan(
+            &["/wt/a"],
+            "/ws",
+            &[sess("/wt/a", "a:1.1", Some(11), "idle")],
+        );
+        assert!(matches!(route, Route::Session(_)));
+        let rq = |text: &str| Request {
+            reply: Some(Reply {
+                decision: "d9e8f7a".into(),
+                ask: false,
+            }),
+            ..req("ctx-1", text, None)
+        };
+        r.deliver(&tr, &rq("Option 2: wait"), &route).unwrap();
+        r.deliver(&tr, &rq("why not 1?"), &route).unwrap();
+        r.deliver(&tr, &req("ctx-1", "carry on", None), &route)
+            .unwrap();
+        let typed: Vec<String> = sent.lock().unwrap().iter().map(|x| x.1.clone()).collect();
+        assert_eq!(
+            typed,
+            [
+                "[fermata ctx-1 d9e8f7a answer] Option 2: wait",
+                "[fermata ctx-1 d9e8f7a question] why not 1?",
+                "carry on",
+            ]
+        );
+        assert_eq!(tr.replies.lock().unwrap().len(), 2);
     }
 
     /// Keystrokes typed into an open dialog answer the dialog, not the session.

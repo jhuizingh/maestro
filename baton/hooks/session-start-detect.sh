@@ -100,7 +100,7 @@ eval "$ID" || exit 0
 "$TRK" --context - get "$LEAF" >/dev/null 2>&1 <<<"$CTX" || exit 0
 
 CTXNAME="$(printf '%s' "$CTX" | jq -r '.name // "?"' 2>/dev/null)"
-MSG="This session is in a baton worktree (context: ${CTXNAME}) for bead ${LEAF} on branch ${BR}. Run the baton:resume skill to load the task and continue where it left off. When you need the user to decide something, never open a modal picker such as AskUserQuestion: ask in plain text (the question, numbered options with the recommendation marked, then \`Reply with a number, or your own answer.\`) and, in the same turn, pose it with \`tracker.sh decide ${LEAF} --question … --option … --by session\`. Details: ${BATON}/references/asking-questions.md"
+MSG="This session is in a baton worktree (context: ${CTXNAME}) for bead ${LEAF} on branch ${BR}. Run the baton:resume skill to load the task and continue where it left off. When you need the user to decide something, never open a modal picker such as AskUserQuestion: ask in plain text (the question, numbered options with the recommendation marked, then \`Reply with a number, or your own answer.\`) and, in the same turn, pose it with \`tracker.sh decide ${LEAF} --question … --option … --by session\`. A message \`[fermata <task-id> <decision-id> answer] …\` is the user's answer to that decision (fermata has already recorded it): act on it, then \`tracker.sh resolve\` it. One ending \`question]\` is a question about the decision: answer it, record your answer with \`tracker.sh reply <task-id> <decision-id> --kind response\`, and leave the decision open. Details: ${BATON}/references/asking-questions.md"
 
 jq -cn --arg m "$MSG" '{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:$m}}'
 exit 0
