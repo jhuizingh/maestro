@@ -17,7 +17,7 @@ TMP="$(cd "$TMP" && pwd -P)"
 trap 'rm -rf "$TMP"' EXIT
 PASS=0; FAIL=0
 
-unset BATON_CONTEXT BATON_FOREIGN_WORKTREE_OK CLAUDE_PROJECT_DIR
+unset BATON_CONTEXT BATON_FOREIGN_WORKTREE_OK CLAUDE_PROJECT_DIR BATON_SESSION_DIR
 export HOME="$TMP"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com
 export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
@@ -32,10 +32,10 @@ mkdir "$TMP/app-a/sub" "$TMP/app-b/sub"
 "$IDENT" --write-carrier "$TMP/lib-a" --leaf t-1 --slug one >/dev/null
 "$IDENT" --write-carrier "$TMP/app-b" --leaf t-2.3 --slug two >/dev/null
 
-PROJECT="$TMP/app-a"; CWD="$TMP/app-a"; ERR=""
+PROJECT="$TMP/app-a"; CWD="$TMP/app-a"; SDIR=""; ERR=""
 _run() { # $1 = command; sets RC and ERR
   ERR="$(jq -n --arg c "$1" --arg d "$CWD" '{tool_name:"Bash",cwd:$d,tool_input:{command:$c}}' \
-    | CLAUDE_PROJECT_DIR="$PROJECT" "$HOOK" 2>&1)"; RC=$?
+    | BATON_SESSION_DIR="$SDIR" CLAUDE_PROJECT_DIR="$PROJECT" "$HOOK" 2>&1)"; RC=$?
 }
 _check() { # $1 = what, $2 = wanted rc, $3 = command
   _run "$3"
@@ -100,6 +100,17 @@ PROJECT="$TMP/app";   _allows "a primary clone"             "git commit -m x"
 PROJECT="$TMP/loose"; _allows "a worktree with no task"     "git commit -m x"
 PROJECT="";           _allows "no project dir"              "git commit -m x"
 PROJECT="$TMP/none";  _allows "a project dir that is gone"  "git commit -m x"
+
+echo "BATON_SESSION_DIR, the launch directory baton sets, wins over CLAUDE_PROJECT_DIR"
+CWD="$TMP/app-a"
+SDIR="$TMP/app-a"; PROJECT="$TMP/ws";   _blocks "a worker with no project dir of its own" "git -C $TMP/app-b commit -m x"
+SDIR="$TMP/app-a"; PROJECT="";          _blocks "no CLAUDE_PROJECT_DIR at all"            "git -C $TMP/app-b commit -m x"
+_run "git -C $TMP/app-b commit -m x"
+case "$ERR" in *"  $TMP/app-a"*) PASS=$((PASS+1)); echo "  ✅ the message names the launch directory" ;;
+  *) FAIL=$((FAIL+1)); echo "  ❌ the message names the launch directory"; echo "     $ERR" ;; esac
+SDIR="$TMP/ws";    PROJECT="$TMP/app-a"; _allows "home launch, whatever the project dir"  "git -C $TMP/app-b commit -m x"
+SDIR="$TMP/none";  PROJECT="$TMP/app-a"; _allows "a launch directory that is gone"        "git -C $TMP/app-b commit -m x"
+SDIR=""; CWD="$TMP/app-b"
 
 echo "inputs that must not break a call"
 PROJECT="$TMP/app-a"

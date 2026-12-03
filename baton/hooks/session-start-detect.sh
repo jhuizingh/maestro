@@ -8,11 +8,27 @@
 #
 # Silent and harmless in every other case.
 #
+#   session-start-detect.sh [--format json|stdout]
+#
+# --format says how this agent adds context at SessionStart (the agent's `hook_context_format`
+# capability, references/agent.md): `json` (default) prints Claude Code's
+# hookSpecificOutput.additionalContext object; `stdout` prints the plain text. Each agent's hook
+# registration passes its own.
+#
 # Fast path first, cheap checks before touching the identity seam or beads, so non-baton
 # sessions pay almost nothing.
 
 # Never let a hook failure disrupt the session.
 set -u
+
+FORMAT=json
+[ "${1:-}" = --format ] && FORMAT="${2:-json}"
+case "$FORMAT" in json|stdout) ;; *) FORMAT=json ;; esac
+
+_emit() {
+  if [ "$FORMAT" = stdout ]; then printf '%s\n' "$1"
+  else jq -cn --arg m "$1" '{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:$m}}'; fi
+}
 
 GD="$(git rev-parse --git-dir 2>/dev/null || true)"
 [ -n "$GD" ] || exit 0
@@ -78,7 +94,7 @@ if [ "$ROLE" = home ]; then
     + "When you write to a task (note, state, decision, message to its worker), say so in its "
     + "section. Details: \($ref)"' <<<"$CTX" 2>/dev/null)"
   [ -n "$MSG" ] || exit 0
-  jq -cn --arg m "$MSG" '{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:$m}}'
+  _emit "$MSG"
   exit 0
 fi
 
@@ -102,5 +118,5 @@ eval "$ID" || exit 0
 CTXNAME="$(printf '%s' "$CTX" | jq -r '.name // "?"' 2>/dev/null)"
 MSG="This session is in a baton worktree (context: ${CTXNAME}) for bead ${LEAF} on branch ${BR}. Run the baton:resume skill to load the task and continue where it left off. When you need the user to decide something, never open a modal picker such as AskUserQuestion: ask in plain text (the question, numbered options with the recommendation marked, then \`Reply with a number, or your own answer.\`) and, in the same turn, pose it with \`tracker.sh decide ${LEAF} --question … --option … --by session\`. A message \`[fermata <task-id> <decision-id> answer] …\` is the user's answer to that decision (fermata has already recorded it): act on it, then \`tracker.sh resolve\` it. One ending \`question]\` is a question about the decision: answer it, record your answer with \`tracker.sh reply <task-id> <decision-id> --kind response\`, and leave the decision open. Details: ${BATON}/references/asking-questions.md"
 
-jq -cn --arg m "$MSG" '{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:$m}}'
+_emit "$MSG"
 exit 0
