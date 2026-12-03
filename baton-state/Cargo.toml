@@ -1,0 +1,9 @@
+[package]
+name = "baton-state"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+description = "baton's state directory: types, reader, atomic writer (a stub until phase 4b)"
+
+[dependencies]

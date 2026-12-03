@@ -5,8 +5,11 @@ what is waiting on you, and a place to answer it. See `DESIGN.md`.
 
 ## Build and run
 
+fermata is a member of the Cargo workspace at the repo root, so build from there; the binary is in
+the root's `target/`.
+
 ```bash
-cargo build --release
+cargo build --release -p fermata
 target/release/fermata              # TUI
 target/release/fermata --dry-run    # TUI; input is logged, never sent or noted
 target/release/fermata --context work   # TUI, showing only the context named "work"
@@ -42,7 +45,7 @@ neither. On a new machine:
 
    That repo is the one canonical source. From a clone of it, `cargo install --locked --path
    fermata` does the same. `--locked` builds
-   against the committed `Cargo.lock`. Either way the binary lands in `~/.cargo/bin/fermata`.
+   against the committed `Cargo.lock` (the workspace's, at the repo root). Either way the binary lands in `~/.cargo/bin/fermata`.
 3. **Put `~/.cargo/bin` on your `PATH`** if it is not already, e.g. in `~/.zshrc`:
    `export PATH="$HOME/.cargo/bin:$PATH"`.
 4. **Runtime dependencies**, which fermata calls but does not bundle:

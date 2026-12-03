@@ -7,8 +7,8 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-HOOK="$HERE/../hooks/session-start-detect.sh"
-[ -x "$HOOK" ] || { echo "not found: $HOOK" >&2; exit 2; }
+# shellcheck source=SCRIPTDIR/hook-under-test.sh
+. "$HERE/hook-under-test.sh"
 
 TMP="$(mktemp -d)" || { echo "mktemp -d failed" >&2; exit 2; }
 [ -n "$TMP" ] && [ -d "$TMP" ] || { echo "mktemp -d gave no directory" >&2; exit 2; }
@@ -43,12 +43,16 @@ guidance: |
   another
 YAML
 
-_run() { ( cd "$1" && "$HOOK" </dev/null ); }
+_run() { ( cd "$1" && _hook session-start </dev/null ); }
 _says() { # $1 = what, $2 = dir
-  local out; out="$(_run "$2")"
-  if jq -e '.hookSpecificOutput | .hookEventName == "SessionStart"
-            and (.additionalContext | contains("context one") and contains("### <task-id>"))' \
-       <<<"$out" >/dev/null 2>&1; then _ok "$1"; else _bad "$1" "got '$out'"; fi
+  local out want; out="$(_run "$2" | _context)"
+  # The binary must hand the model exactly what the shell hook does.
+  want="$(_IMPL=shell; _run "$2" | _IMPL=shell HOOK_IMPL=shell _context)"
+  case "$out" in
+    "$want") ;;
+    *) _bad "$1" "differs from the shell hook: '$out' vs '$want'"; return ;;
+  esac
+  case "$out" in *"context one"*"### <task-id>"*) _ok "$1" ;; *) _bad "$1" "got '$out'" ;; esac
 }
 _silent() { # $1 = what, $2 = dir
   local out rc; out="$(_run "$2" 2>&1)"; rc=$?
@@ -64,14 +68,13 @@ _silent "a member repo's primary clone"        "$TMP/app"
 _silent "another repo, under a default context" "$TMP/else"
 _silent "a directory that is not a repo"       "$TMP/plain"
 _silent "a linked worktree with no task"       "$TMP/ws-worktrees/loose"
-if _run "$TMP/ws" | jq -e '.hookSpecificOutput.additionalContext | contains("tracker.sh decide")' >/dev/null
+if _run "$TMP/ws" | _context | grep -qF 'tracker.sh decide'
 then _ok "it says to ask with decide"; else _bad "it says to ask with decide" "no decide in the message"; fi
-if _run "$TMP/ws" | jq -e '.hookSpecificOutput.additionalContext
-     | contains("never a modal picker") and contains("Reply with a number, or your own answer.")' >/dev/null
+if _run "$TMP/ws" | _context | grep -F 'never a modal picker' | grep -qF 'Reply with a number, or your own answer.'
 then _ok "it says to ask in numbered plain text"; else _bad "it says to ask in numbered plain text" "no plain-text rule in the message"; fi
-ASK="$(_run "$TMP/ws" | jq -r '.hookSpecificOutput.additionalContext' | sed -n 's/.*format: \([^)]*\)).*/\1/p')"
+ASK="$(_run "$TMP/ws" | _context | sed -n 's/.*format: \([^)]*\)).*/\1/p')"
 if [ -f "$ASK" ]; then _ok "the question format it names exists"; else _bad "the question format it names exists" "'$ASK'"; fi
-REF="$(_run "$TMP/ws" | jq -r '.hookSpecificOutput.additionalContext' | sed -n 's/.*Details: //p')"
+REF="$(_run "$TMP/ws" | _context | sed -n 's/.*Details: //p')"
 if [ -f "$REF" ]; then _ok "the reference it names exists"; else _bad "the reference it names exists" "'$REF'"; fi
 if grep -q '"matcher"' <<<"$(jq -c '.hooks.SessionStart' "$HERE/../hooks/hooks.json")"; then
   _bad "the hook also runs on resume and compaction" "SessionStart has a matcher"

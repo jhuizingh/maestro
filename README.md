@@ -127,6 +127,17 @@ cargo install --locked --git https://github.com/<you>/maestro fermata
 claude plugins install fermata@maestro   # its session hooks, once the binary is installed
 ```
 
+baton's hooks are moving into a binary too, `baton-hook` (see
+[The hook binary](./baton/README.md#the-hook-binary)); `baton:doctor` offers to install it:
+
+```sh
+cargo install --locked --git https://github.com/<you>/maestro baton-hook
+```
+
+The Rust crates are one Cargo workspace at the repo root: `fermata`, `baton-hook` and
+`baton-state` (the state library they will share). Build and test them all from the root with
+`cargo build` / `cargo test --workspace`; binaries land in `target/`.
+
 ## Design principles
 
 - **Config-driven, not hardcoded.** The plugins are generic. Everything you'd tailor —

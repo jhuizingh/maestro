@@ -738,6 +738,34 @@ It fails open like the other guard. It reads the command without running it, so 
 script, `bash -c`, `eval`, or a directory held in an unknown variable is not seen. The parser is
 `scripts/git-invocations.sh`, which lists its limits.
 
+### The hook binary
+The hooks above, and the session-start orientation, are being moved into one Rust binary,
+`baton-hook` (`baton-hook <agent> session-start | pre-tool`), so they cost about a process spawn
+instead of bash, jq and git on every call, and so another agent's hooks (kiro's) are read by the
+same code. `<agent>` (`claude-code` or `kiro`) picks the decoder for that agent's payloads; the
+rest is shared.
+
+- **Parity first.** The binary says exactly what the shell hooks say: every hook test runs against
+  both, and against the binary as kiro (`scripts/test-hook-parity.sh`). For its slow paths it calls
+  the same scripts (`resolve-context.sh`, `task-identity.sh`, `git-invocations.sh`, `tracker.sh`).
+- **`hooks/run` is the entry point** an agent's hook registration calls: `hooks/run <agent>
+  <subcommand>`. It finds the binary (`$BATON_HOOK_BIN`, `~/.cargo/bin/baton-hook`, then `PATH`)
+  and passes it the plugin's root. **Without the binary it fails open**: the guards allow the call,
+  and it says so once per session, pointing at `baton:doctor`. Failing closed would block every
+  shell command the moment a plugin update lands ahead of the binary.
+- **One version.** The binary and the plugin share a version number (the build refuses a
+  mismatch). The binary refuses a plugin of another major, again failing open with one notice per
+  session.
+- **kiro** fires `SessionStart` only for a new session, and on a resume only `UserPromptSubmit`, so
+  for kiro the session-start note is given once per session on whichever comes first. The session's
+  launch directory comes from `BATON_SESSION_DIR`.
+- **Installing:** `cargo install --locked --git https://github.com/<you>/maestro baton-hook` (Rust
+  1.91+). `baton:doctor` checks for it and offers that (`scripts/hook-binary.sh`).
+
+Until baton 1.0.0, `hooks.json` still runs the shell hooks and the binary is optional; 1.0.0
+switches `hooks.json` to `hooks/run` and deletes the shell hooks. See
+[docs/kiro-agent-plan.md](../docs/kiro-agent-plan.md) §4.2.
+
 ### Config-driven customization (no plugin edits)
 Everything tailorable lives in your workspace repo:
 
@@ -796,6 +824,9 @@ Everything tailorable lives in your workspace repo:
   isn't there).
 
 Optional, never required:
+
+- `cargo` (Rust 1.91+) — builds [`baton-hook`](#the-hook-binary), the binary that will run baton's
+  hooks. Optional until baton 1.0.0, which needs it; `baton:doctor` offers the install.
 
 - [`dolt`](https://github.com/dolthub/dolt) — lets the drift check read an *embedded-mode* beads
   tracker's history (`bd sql` does not work in embedded mode). Without it, pushes still happen;
