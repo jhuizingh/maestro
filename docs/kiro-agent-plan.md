@@ -44,8 +44,8 @@ change the design:
 
 - **There is a CLI installer:** `kiro-cli powers install <catalog name | local path>`, plus
   `uninstall`. A baton power built from the marketplace clone can therefore be installed by
-  script. Whether a power can carry hooks is still *(unverified)*; the docs list only skills and
-  MCP.
+  script. A power cannot carry hooks (verified in Phase 0, Appendix A); it carries skills and MCP
+  only.
 - **Workspace trust (V3).** The first launch in a folder asks "Trust this workspace?". Hooks,
   agents, MCP servers and workflows *from that folder* do not load until it is trusted.
   `--trust-workspace` skips the prompt for one launch without saving the decision. Every baton
@@ -75,10 +75,10 @@ change the design:
 | Interactive with a first prompt | `kiro-cli chat "run baton-resume"` stays interactive after the prompt | Direct equivalent of `claude "…"` |
 | Headless | `kiro-cli chat --no-interactive "…"`, `--output-format stream-json`; exit codes 0/1/3 (MCP startup)/4 (agent unavailable) | Equivalent of `claude -p`, which baton doesn't use today |
 | Permissions | `--trust-all-tools` (also approves hook confirmations), `--trust-tools=<patterns>`, `permissions.yaml`, `--sandbox` | `--trust-all-tools` is the analogue of `--dangerously-skip-permissions` |
-| Sessions | Auto-saved to a local database under `~/.kiro/`, keyed by directory; `--resume` (newest in this directory), `--resume-id <uuid>`, `--list-sessions`; one process per session | No `--session-id` to pre-assign an id and no session-title flag *(unverified)* |
+| Sessions | Auto-saved as files under `~/.kiro/sessions/<cwd-hash>/` (Appendix A); `--resume` (newest in this directory), `--resume-id <uuid>`, `--list-sessions`; one process per session | No `--session-id` to pre-assign an id and no session-title flag (verified) |
 | Custom agents | JSON in `.kiro/agents/` or `~/.kiro/agents/`: `prompt`, `tools`, `permissions`, `mcpServers`, `resources` (`file://`, `skill://`), `hooks`, `model`; chosen with `--agent <name>` | Markdown agent files are Claude-only |
 | Hooks | `.kiro/hooks/*.json`, `~/.kiro/hooks/*.json` (V3), or inside an agent file. Events: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `SubagentStop`, `SessionEnd`, `PreCompact`/`PostCompact`, `PermissionRequest`. JSON on stdin (`hook_event_name`, `cwd`, `session_id`, `tool_name`, `tool_input`, …). SessionStart **stdout** is added to context. PreToolUse **exit 2 blocks** and returns stderr to the model | Close to Claude's. Context injection is plain stdout, not `hookSpecificOutput.additionalContext`. No `Notification` event |
-| Skills | **Supports the open Agent Skills `SKILL.md` format.** `.kiro/skills/`, `~/.kiro/skills/`, and since 3.7.1 `~/.agents/skills/`. `name` must equal the folder name. Invoked by description match or `/<name>`. `$ARGUMENTS` works in the CLI. Custom agents need `skill://` resources to see skills | No `plugin:skill` namespacing. Claude-only frontmatter (`allowed-tools`, `argument-hint`) is probably ignored *(unverified)* |
+| Skills | **Supports the open Agent Skills `SKILL.md` format.** `.kiro/skills/`, `~/.kiro/skills/`, and since 3.7.1 `~/.agents/skills/`. `name` must equal the folder name. Invoked by description match or `/<name>`. `$ARGUMENTS` is documented but was **not** substituted in v3 (Appendix A). Custom agents need `skill://` resources to see skills | No `plugin:skill` namespacing. Claude-only frontmatter (`allowed-tools`, `argument-hint`) is ignored (verified) |
 | Instructions | `AGENTS.md` (global, root, subdirectories) and `.kiro/steering/*.md` with inclusion modes | `CLAUDE.md` is **not** read |
 | Subagents | `subagent` tool (parallel, isolated context), any custom agent can be one; experimental `delegate` for background agents | No per-call model parameter. No background-completion notification like Claude's Agent tool |
 | Distribution | "Powers" (Agent Plugins 1.0 `plugin.json`: skills + MCP). Install is via the IDE or a URL; a CLI install command is not clearly documented | **No equivalent of `claude plugins install/update` that carries hooks and agents** |
@@ -131,27 +131,28 @@ worse. **Gap** means no equivalent; it is off for kiro.
 
 | Capability baton/fermata needs | Claude Code | kiro-cli | Verdict |
 |---|---|---|---|
-| Worker opens oriented to its task | SessionStart `additionalContext` | SessionStart stdout is added to context; also a first prompt via `kiro-cli chat "…"` | **Parity** (use both) |
+| Worker opens oriented to its task | SessionStart `additionalContext` | SessionStart stdout is added to context (verified); also a first prompt via `kiro-cli chat "…"`. **SessionStart does not fire on `--resume-id`** (verified) | **Parity** for a new session; a resumed one needs the first prompt or a UserPromptSubmit hook |
 | Skills | `SKILL.md`, `/baton:x` | `SKILL.md`, `/baton-x`, name = folder | **Parity after a rename at install** |
-| Skill frontmatter `allowed-tools` | enforced | probably ignored *(unverified)* | Degraded, harmless |
-| Block git branch creation in the primary clone, and foreign-worktree writes | PreToolUse, matcher `Bash`, exit 2 | PreToolUse, exit 2 blocks; the shell tool's name differs (`shell`/`execute_bash`) *(unverified)* | **Parity** once the matcher and tool name are per agent |
+| Skill frontmatter `allowed-tools` | enforced | ignored: a skill carrying it loads normally (verified) | Degraded, harmless |
+| `$ARGUMENTS` in a skill | substituted | **not substituted** in v3, even for `/skill arg`; the argument arrives as separate text (verified) | **Degraded:** skills must read their argument from the prompt, not `$ARGUMENTS` |
+| Block git branch creation in the primary clone, and foreign-worktree writes | PreToolUse, matcher `Bash`, exit 2 | PreToolUse; `tool_name` is `execute_bash`, the command is `tool_input.command`; exit 2 blocks and stderr reaches the model (verified) | **Parity** once the matcher and tool name are per agent |
 | The session's launch directory, for the foreign-worktree guard | `CLAUDE_PROJECT_DIR` | `cwd` on stdin is the *current* directory, not the launch directory | **Parity** if baton exports its own `BATON_SESSION_DIR` at launch (neutral fix) |
 | Unattended worker | `--dangerously-skip-permissions` | `--trust-all-tools` | **Parity** |
-| Install and self-update | `claude plugins install/update` | `kiro-cli powers install <path>` for skills (hooks probably not) | **Degraded:** a baton-owned installer from the marketplace clone (a power for skills, a global hooks file for hooks); `align` runs `git pull` + reinstall |
+| Install and self-update | `claude plugins install/update` | `kiro-cli powers install <path>` installs a power's skills (copied); **a power cannot carry hooks**: the loader reads only skills and MCP config (verified in the source) | **Degraded:** a baton-owned installer from the marketplace clone (a power for skills, a global hooks file for hooks); `align` runs `git pull` + reinstall |
 | Launch in a fresh worktree | no trust prompt with `--dangerously-skip-permissions` | "Trust this workspace?" on every new folder | **Parity** with `--trust-workspace` on every worker launch |
 | Locate baton's scripts from a skill | `CLAUDE_PLUGIN_ROOT` / install record | none | **Degraded but solvable:** a neutral pointer file written by every installer |
-| RUNNING vs INSTALLED freshness report | three versions, from the cache | skills are copied files; whether a live session rereads them is unknown | Degraded *(unverified)* |
+| RUNNING vs INSTALLED freshness report | three versions, from the cache | skills are read from disk when invoked, so a running session sees an updated skill (verified); there is no version to report | Degraded: INSTALLED only, RUNNING equals INSTALLED |
 | Background scan (cleanup, requests) | `Agent` tool + task notification | `subagent` runs in parallel but returns inline; `delegate` is experimental | **Degraded:** `--inline` |
 | Recurring in-session sweep | `CronCreate` | none | **Gap:** sweep at session start only |
-| Session listing for the sweep | `claude agents --json` | `--list-sessions` (saved, per directory); no live-status list *(unverified)* | Degraded: status `unknown` unless a hook keeps a status file |
+| Session listing for the sweep | `claude agents --json` | `--list-sessions -f json` (saved, per directory) has a `status` that read `idle` while the session was working (verified); a lease file per session names its process ID | Degraded: liveness from the lease's process ID; busy/idle from baton's own hooks (UserPromptSubmit, PreToolUse, Stop all fire with `session_id`) |
 | Resume a session | `claude --resume <id>` | `kiro-cli chat --resume-id <id>` | **Parity** |
-| Session title | Claude session title | no flag *(unverified)* | Degraded: the tmux name still carries the task |
+| Session title | Claude session title | no flag; kiro generates a title from the first prompt (verified) | Degraded: the tmux name still carries the task |
 | Ask-user modal to ban | `AskUserQuestion` | none found | Parity (nothing to ban) |
 | Project instructions | `CLAUDE.md` | `AGENTS.md`, steering | **Repo-level:** maestro's `CLAUDE.md` would need an `AGENTS.md` twin or symlink |
 | Cloud sessions and relay | Claude cloud | `--cloud` exists, different model | **Gap:** relay stays Claude-only, gated by agent |
-| fermata status from hooks | 9 events | 8 of 9 events exist (no `Notification`); stdin schemas partly documented | Degraded, needs Phase 0 |
-| fermata transcripts | JSONL files | local database; `/chat save` zip | **Gap** until a reader exists for kiro's store |
-| fermata typing into the pane | Claude TUI semantics | different TUI (`--tui`/`--classic`) | Unknown: experiment needed |
+| fermata status from hooks | 9 events | No `Notification`; `PermissionRequest` is the nearest "waiting on you" signal. Payloads verified (Appendix A) | Degraded: "needs input" only from `PermissionRequest` |
+| fermata transcripts | JSONL files | plain files: `~/.kiro/sessions/<hash>/<id>/messages.jsonl` + `session.json` (verified) | Out of the interface anyway (§8); readable if ever needed |
+| fermata typing into the pane | Claude TUI semantics | tmux `send-keys` text + Enter while busy is queued as a **steering** message (verified) | **Parity**, with one difference: a steer can replace the rest of the current request |
 
 ---
 
@@ -241,6 +242,9 @@ agents' models resolve it, and the kiro install rewrites the names anyway.
 develops maestro with kiro.
 
 ### 4.1 The baton state directory: what readers like fermata watch
+
+*Script names in this section (`state-event.sh`, `state.sh write`) are the roles; §4.2 puts both
+in the `baton-hook` binary.*
 
 **Today.** baton writes no session files at all: its only state is the tracker and the identity
 carrier. fermata fills the gap itself, in two ways:
@@ -358,6 +362,66 @@ reader.
 
 ---
 
+### 4.2 One Rust binary for baton's hooks and state writes
+
+Decided 2026-12-02: **baton's hooks move into a Rust binary**, and the work ships as **baton
+1.0.0**.
+
+**What the binary does.** One executable, `baton-hook` (the name is a placeholder), with a
+subcommand per entry point:
+
+| Subcommand | Replaces | Called by |
+|---|---|---|
+| `baton-hook <agent> session-start` | `hooks/session-start-detect.sh` (+ `--format json\|stdout`) | Claude `SessionStart`; kiro `SessionStart` and the first `UserPromptSubmit` (a resume fires only that) |
+| `baton-hook <agent> pre-tool` | `guard-primary-clone.sh`, `guard-foreign-worktree.sh` | Claude `PreToolUse` (`Bash`); kiro `PreToolUse` (`execute_bash`) |
+| `baton-hook <agent> event` | the planned `state-event.sh` + each backend's `normalise` | every other hook event |
+| `baton-hook state write …` | the planned `scripts/state.sh write` | lifecycle skills (`start`, `resume`, `pr`, `finish`, `cleanup-worktrees`) |
+| `baton-hook state derive …` | the planned `workflow-state.sh` | `baton:status`, the sweep, `state refresh` |
+
+`<agent>` (`claude-code` or `kiro`) selects the input decoder, so per-agent hook payloads are
+mapped in exactly one place, and the agent seam's `normalise` verb becomes "which decoder" rather
+than a script per agent. The tracker seam stays in shell: skills keep calling `tracker.sh`, and
+the binary never calls `bd`. Anything the binary needs from the tracker comes as arguments from
+the skill that calls it.
+
+**Why it is worth it here, beyond taste.**
+- *Latency.* Hooks run on every prompt and tool call, under a timeout (Claude's 3s
+  UserPromptSubmit timeout fired twice in this session for a slow hook). bash + jq + git
+  subprocesses cost tens of milliseconds and more under load; a Rust binary starts in about a
+  millisecond.
+- *Correctness of the seam.* Atomic write-and-rename, schema versioning, rewrite-only-on-change,
+  coalesced `last_activity` and the append-only transition log are fiddly in shell and
+  straightforward with serde.
+- *One definition of the format.* A shared `baton-state` library crate holds the state
+  directory's types and the derivation ladder. `baton-hook` writes with it and fermata reads with
+  it, so the writer and reader cannot drift. `references/state.md` stays the contract for any
+  non-Rust reader.
+
+**Layout.** A Cargo workspace at the repo root with three members:
+- `baton-state`: a library with the types, the reader, the atomic writer and the derivation;
+- `baton-hook`: the binary;
+- `fermata`: unchanged, apart from depending on `baton-state`.
+
+`fermata/hooks` (its own Claude session hooks) is retired in 4c, since `baton-hook` writes what
+they wrote.
+
+**Installing it.** The plugin's `hooks.json` calls a shell shim, `hooks/run`. The shim runs the
+binary, `~/.cargo/bin/baton-hook` or the one on `PATH`, and passes the plugin's version.
+- **Binary missing:** everything fails *open*: the guards allow the call and state events are
+  skipped. The shim prints one line per session pointing at `baton:doctor`. Failing closed would
+  block every shell command in every session the moment a plugin update lands ahead of the
+  binary, and the guards are rails against mistakes, not a security boundary.
+- **Version skew:** the binary refuses a plugin major version it doesn't support and says so once
+  per session. `baton:doctor` checks for the binary and its version, and offers the install.
+
+How the binary reaches a machine is open decision 7 (§8).
+
+**Versioning: 1.0.0.** The release that *requires* the binary is the breaking one: new install
+step, hooks re-registered, fermata's own hooks retired, and the state directory replacing
+fermata's session records. That release is 1.0.0. Work before it lands on `main` as ordinary
+0.3x minors with no behaviour change, so `main` never waits on a long-lived branch. The binary
+and the plugin are versioned together from 1.0.0 on (one number, checked by the shim).
+
 ## 5. Does Kiro Crew map onto baton's home/worker model?
 
 **Conceptually yes, practically it is a rival rather than a backend.** Crew's Conductor mode
@@ -448,23 +512,29 @@ Output: a findings appendix in this doc, and a choice between A, B and C for Cre
 and readers (resume, cleanup, sweep) honouring it. The work context is all kiro, so this is only
 needed if someone wants a mix. Per-task override only if asked for.
 
-**Phase 4: the baton state directory, then fermata as a reader of it (§4.1).**
+**Phase 4: the state directory and the hook binary, then fermata as a reader (§4.1, §4.2).**
 - 4a **The format first:** `references/state.md` (layout, the task, session and event schemas,
-  versioning, atomic writes, removal) and `scripts/state.sh write` with tests. No writer or reader
-  yet: the interface lands on its own, per *interface first*.
-- 4b Writers: `hooks/state-event.sh` and the claude-code `normalise` (fermata's `hook.rs`
-  handlers moved here), registered in baton's `hooks.json`; lifecycle writes from `start`,
-  `resume`, `pr`, `finish` and `cleanup-worktrees`. `agent.sh sessions` and the sweep read the
+  versioning, atomic writes, removal). No writer or reader yet: the interface lands on its own,
+  per *interface first*.
+- 4b **The workspace and the library:** the root Cargo workspace; `baton-state` with the types,
+  atomic writer, reader and tests against `references/state.md`; fermata moved into the
+  workspace with no behaviour change.
+- 4c **`baton-hook`, parity first:** `session-start` and `pre-tool` ported from the three shell
+  hooks, with the existing hook tests run against both until they agree. The `hooks/run` shim,
+  `baton:doctor` check and install path (decision 7). The shell hooks are deleted in the same
+  release that switches `hooks.json`.
+- 4d Writers: `baton-hook claude-code event` (fermata's `hook.rs` handlers moved here) and
+  `baton-hook state write` from the lifecycle skills. `agent.sh sessions` and the sweep read the
   directory.
-- 4c fermata as a reader: watch the directory; retire `fermata/hooks`, its session records, the
+- 4e fermata as a reader through `baton-state`: retire `fermata/hooks`, its session records, the
   subagent scan and every `~/.claude` path except the optional transcript pointer; relaunch
   through `resume-argv`. `DESIGN.md` first, per fermata's rule.
-- 4d kiro `normalise` from the Phase 0 findings, registered in `~/.kiro/hooks`.
-- 4e fermata typing into panes: per-agent delivery rules (queueing, line clearing, dialogs,
-  process match) established for kiro by experiment.
+- 4f The kiro decoder (`baton-hook kiro …`) from Appendix A, registered in `~/.kiro/hooks`.
+- 4g fermata typing into panes: per-agent delivery rules. For kiro, a reply typed into a busy
+  pane steers the current turn (Appendix A), so fermata waits for `idle` before sending.
 
-4a–4c are worth doing on Claude Code alone. 4a can start right away, since it needs nothing from
-Phase 1, and 4b–4c can run in parallel with Phase 2.
+**Release 1.0.0** is the one that switches `hooks.json` to the binary (4c) and retires fermata's
+hooks (4e). 4a and 4b can start right away and need nothing from Phase 1.
 
 **Not planned:** kiro cloud sessions or the relay; Crew shapes B and C until Phase 0 chooses one;
 and porting the user's global `~/.claude` setup (personal skills, memory,
@@ -478,11 +548,10 @@ work machine will need it.
 Answered 2026-12-02: **why kiro.** The employer is moving off Claude Code to Kiro and provides
 both kiro-cli and Crew. That makes Phases 0–2 needed work for the work context, not optionality.
 
-1. **Phase 0 spike: which account and machine?** kiro-cli is installed here (the Homebrew cask),
-   but the spike needs `kiro-cli login`. The employer's account (IAM Identity Center or an
-   external IdP) is closest to real use, but may not be allowed on a personal machine. A personal
-   Free account covers 50 credits, which is enough for a spike, but it is limited to open-weight
-   models and Sonnet 4.5.
+Answered 2026-12-02: **Phase 0 account.** A personal Free account (Builder ID) on this machine.
+The spike ran on it; findings are in Appendix A. Confirming on the employer's account remains a
+check for the work machine, not a blocker.
+
 2. **Crew shape (§5).** Recommended: A now; choose between B and C after the Phase 0 Crew spike,
    informed by how the employer expects Crew to be used.
 Answered 2026-12-02: **a well-defined workflow state set**, taking tracker and pull/merge request
@@ -505,3 +574,93 @@ and final message; a session may carry an opaque `transcript: {format, path}` po
 6. **Timing.** Is there a date by which Claude Code goes away at work? It decides whether
    Phase 2 can wait for Phase 1, or the kiro launch path needs a stopgap (a `handoff.launcher`
    that runs `kiro-cli chat --v3 --trust-workspace …` works today, without the seam).
+7. **How the hook binary reaches a machine (§4.2).** Options:
+   (a) `cargo install --locked --git … baton-hook`, as fermata is installed today; `baton:doctor`
+   offers it. Needs Rust 1.91+ on every machine, including the work machine.
+   (b) Prebuilt binaries attached to a GitHub release by CI (macOS arm64/x86_64, Linux), which
+   `baton:doctor` downloads and checks against a published checksum. No toolchain needed, but
+   adds a release workflow and a download from the network at install.
+   (c) A Homebrew tap. Familiar upgrades, but a second repo to maintain.
+   Recommended: (a) for 1.0.0, since it matches fermata and needs no new infrastructure, then
+   (b) if the work machine can't have a Rust toolchain.
+
+---
+
+## Appendix A: Phase 0 findings (2026-12-02, kiro-cli 3.8.1, Free tier)
+
+Run in a scratch git repo with temporary global hooks (`~/.kiro/hooks/*.json`, every event,
+logging stdin), a global skill carrying Claude-only frontmatter, and a local power. Headless runs
+used `--output-format stream-json`; interactive runs used a detached tmux session. Everything was
+removed afterwards. The whole spike cost under 0.2 credits (claude-haiku-4.5 at 0.40×; the
+cheapest model, qwen3-coder-next, invented tool output instead of calling tools, so it is not
+usable for tests that need tools).
+
+**Hooks**
+- Standalone V3 hook files in `~/.kiro/hooks/` load **in an untrusted folder, without
+  `--trust-workspace`**, both headless and interactive. Global hooks are the right home for
+  baton's hooks.
+- Shape: `{"version":"v1","hooks":[{"name","trigger","matcher"?,"action":{"type":"command","command"},"timeout"?}]}`.
+- Every hook's stdin carries `session_id` (`sess_<uuid>`), `hook_event_name` and `cwd`; the env
+  carries `KIRO_SESSION_ID`. Per event:
+  - `UserPromptSubmit`: `prompt`. It fires **before** `SessionStart` on the first turn.
+  - `SessionStart`: nothing else. Its stdout reaches the model (the marker was quoted back). It
+    **does not fire** on `--resume-id`.
+  - `PreToolUse`: `tool_name`, `tool_input`. The shell tool is `execute_bash` with
+    `tool_input.command` (plus `description`, `cwd`, `run_in_background`, `timeout`). Exit 2
+    blocked the call and the stderr text reached the model.
+  - `PostToolUse`: adds `tool_response` (a string such as `"Output:\n…\nExit Code: 0"`).
+  - `PermissionRequest`: fires even under `--trust-all-tools`, with
+    `permission: {capability, resource, command}`. For a skill the capability is `skill`.
+  - `Stop`: nothing else. `SessionEnd` fires on `/quit`.
+- Loading a skill is a tool call, `disclose_context` with `{"name": …}`, so hooks see it.
+
+**Skills and powers**
+- A skill in `~/.kiro/skills/<name>/SKILL.md` with `allowed-tools` and `argument-hint` in its
+  frontmatter loads and runs; the extra keys are ignored.
+- `$ARGUMENTS` is **not substituted**, even for `/spike-skill xyz-arg`. The argument reaches the
+  model as separate text. baton's skills that read `$ARGUMENTS` need wording that also works
+  when it is left literal.
+- A running session sees an edited skill on its next invocation; nothing is cached.
+- A power needs `"$schema": "https://agent-plugins.org/schemas/1.<minor>.<patch>/plugin.schema.json"`
+  in `plugin.json` (without it the power installs but is skipped with a warning in
+  `~/.kiro/logs/*/powers.log`). Allowed manifest keys: `$schema, name, displayName, version,
+  description, author, homepage, repository, license, keywords, extensions`. `powers install
+  <path>` copies the folder to `~/.kiro/powers/installed/<name>/`.
+- **A power cannot carry hooks.** The loader returns only skills and MCP config (seen in the
+  bundled agent source), and a `hooks/` folder in a power was copied but never ran. baton's kiro
+  installer is therefore two parts: a power (skills) and `~/.kiro/hooks/baton.json` (hooks).
+- `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` are substituted in a power's MCP config only, so they are
+  no help for locating baton's scripts from a skill: the locate pointer (§4) stays necessary.
+
+**Sessions**
+- Stored as plain files: `~/.kiro/sessions/<cwd-hash>/<session-id>/session.json` (title, model,
+  workspace paths, created/modified times) and `messages.jsonl` (`{id, payload, timestamp}` per
+  line), with an index in `~/.kiro/session-index/<cwd-hash>.jsonl`.
+- `~/.kiro/session-leases/<session-id>.lease` holds `{pid, parentPid, hostId, acquiredAt,
+  clientName}`. It stays after the process exits, so liveness is "is that pid alive".
+- `kiro-cli chat --list-sessions -f json` lists id, title, `updatedAt` and a `status` that read
+  `idle` **while the session was busy**. It is not a live status. baton's own hooks are: they
+  fire on prompt, tool use and stop with the session id.
+- `--resume-id <id> "prompt"` continues the session (same id, earlier context kept) and runs the
+  prompt.
+- There is no title flag; kiro titles a session from its first prompt.
+
+**Interactive TUI under tmux**
+- `--trust-all-tools` interactive shows a risk warning with "No, exit" preselected on **every**
+  launch, unless "Yes, and don't ask again" was chosen once. A worker launch is unattended, so the
+  maintainer chooses "don't ask again" once per machine, or `baton:doctor` checks for it.
+- `--trust-workspace` suppressed the trust prompt as documented.
+- Text typed with `send-keys` plus Enter while the agent is busy is queued ("1 message queued")
+  and delivered as a **steering** message. In the test the session answered the queued message
+  and dropped the rest of the original request. For fermata this means a reply typed into a busy
+  pane is not lost, but it redirects the current turn instead of waiting for it to end.
+
+**Effect on the plan**
+- Phase 2's installer: power for skills plus a global hooks file; the locate pointer is required.
+- `normalise` maps kiro events: `UserPromptSubmit`→prompt, `PreToolUse`/`PostToolUse`→tool,
+  `Stop`→idle, `PermissionRequest`→needs-input, `SessionEnd`→ended. Session start is detected
+  from the first `UserPromptSubmit` as well as `SessionStart`, since a resume fires only the
+  former.
+- `sessions` for kiro: the lease files for liveness and baton's state directory for busy/idle.
+- Skills: no `$ARGUMENTS` reliance; the `baton:x` → `baton-x` rename at install stands.
+
