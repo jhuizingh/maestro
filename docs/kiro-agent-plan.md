@@ -584,6 +584,7 @@ check for the work machine, not a blocker.
 
 Answered 2026-12-03: **Crew shape: only A for the moment.** baton runs kiro-cli directly; Crew
 is unused. B and C are not planned; either can be reopened later with the Appendix A findings.
+
 Answered 2026-12-02: **a well-defined workflow state set**, taking tracker and pull/merge request
 status into account, with PRs optional. That is designed in
 [`workflow-state-model.md`](./workflow-state-model.md), which defines the `workflow` field of
@@ -601,6 +602,7 @@ and final message; a session may carry an opaque `transcript: {format, path}` po
    beside it, plus the title for display. Descriptions, notes and decisions stay in the tracker.
 5. **Home and worker on different agents?** Recommended: design for it in Phase 1 (`launch-argv
    --role`), but build Phase 3 only if asked, since the work context is all kiro.
+
 Answered 2026-12-03: **timing.** Claude Code goes away at work at the end of the week of
 2026-12-07, so the kiro path is scheduled for 2026-12-11 (§7, "The deadline track").
 
