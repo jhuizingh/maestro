@@ -281,13 +281,13 @@ state directory (kiro plan Phase 4a).
 Answered 2026-12-02: **GitLab** is not expected soon. W2 builds the forge seam with GitHub only,
 and W5 (GitLab) stays last. The change object is still defined for both.
 
-1. **The phase set.** Is `queued, active, in-review, landed, done, dropped` right? Specifically:
-   should `landed` (merged but the task is still open) stay a phase of its own, as
-   `merged-needs-finish` is today? Recommended: yes, it is the window where sessions get
-   abandoned.
-2. **Integration-mode granularity.** Per context with a per-repo override (recommended), or also
+Answered 2026-12-02: **the phase set** is confirmed as written: `queued, active, in-review,
+landed, done, dropped`, with `landed` kept as its own phase and who-acts-next as the separate
+ball axis.
+
+1. **Integration-mode granularity.** Per context with a per-repo override (recommended), or also
    per task from the start?
-3. **Refreshing external facts.** Skills and the sweep only, or also a background poller
+2. **Refreshing external facts.** Skills and the sweep only, or also a background poller
    (launchd/cron) for `in-review` tasks? Recommended: the poller, opt-in, because in a team
    context reviews and CI change while no baton session is running.
 
