@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# baton — answer "is this plugin actually current?" for one installed plugin.
+# baton — freshness backend for Claude Code: "is this plugin actually current?" for one installed
+# plugin. Reached through `agent.sh freshness` (references/agent.md); run directly only to debug or
+# to ask about a plugin other than baton.
 #
 # THREE versions, not two. A plugin has three that can disagree, and only naming all three
 # gives an honest answer:
@@ -40,7 +42,7 @@
 # is worth surfacing loudly rather than a comparison worth gating on.
 #
 # Usage:
-#   plugin-freshness.sh [--plugin <name>@<marketplace>] [--running <version|path>]
+#   freshness/claude-code.sh [--plugin <name>@<marketplace>] [--running <version|path>]
 #                       [--no-fetch] [--format json|env]
 #
 # Options:
@@ -87,7 +89,7 @@ PLUGIN_ID="baton@maestro"
 RUNNING_ARG=""
 FETCH=yes
 
-_die() { echo "plugin-freshness: $*" >&2; exit 1; }
+_die() { echo "freshness(claude-code): $*" >&2; exit 1; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -95,7 +97,7 @@ while [ $# -gt 0 ]; do
     --running)  RUNNING_ARG="${2:-}"; shift 2 || _die "option '$1' needs a value" ;;
     --no-fetch) FETCH=no;            shift ;;
     --format)   FORMAT="${2:-json}"; shift 2 || _die "option '$1' needs a value" ;;
-    -h|--help)  sed -n '2,81p' "$0"; exit 0 ;;
+    -h|--help)  sed -n '2,/^$/p' "$0"; exit 0 ;;
     *) _die "unknown argument '$1'" ;;
   esac
 done
@@ -148,7 +150,7 @@ else
     # One `cd -P` rather than `readlink -f`, which BSD/macOS lacks in the GNU spelling.
     SELF_DIR="$(cd -P "$(dirname "$SELF")" 2>/dev/null && pwd)" || SELF_DIR=""
     if [ -n "$SELF_DIR" ]; then
-      CAND_ROOT="$(dirname "$SELF_DIR")"; CAND_SRC=script
+      CAND_ROOT="$(dirname "$(dirname "$SELF_DIR")")"; CAND_SRC=script   # <root>/scripts/freshness/
       RUNNING_VERSION="$(_version_from_root "$CAND_ROOT")"
     fi
   fi

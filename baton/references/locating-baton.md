@@ -36,10 +36,10 @@ The rungs, in order:
    still wins.
 4. **The install record.** `installed_plugins.json` names the `installPath` of the copy that
    `claude plugins update` last installed. Its `user` scope is preferred, the same choice
-   `plugin-freshness.sh` makes.
+   `scripts/freshness/claude-code.sh` makes.
 5. **The newest cached version.** This is a fallback for when there is no install record (or no
    `jq`). It is a last resort for a reason: the cache keeps every version ever downloaded side by
-   side, so "newest directory" is not necessarily "installed". `plugin-freshness.sh` documents a
+   side, so "newest directory" is not necessarily "installed". `scripts/freshness/claude-code.sh` documents a
    false pass that this exact shortcut produced. `sort -V` at least orders `0.10.x` above `0.9.x`,
    which a plain glob does not.
 6. **Fail loudly.** A non-zero exit with a message that names the fix. Never carry on with a path

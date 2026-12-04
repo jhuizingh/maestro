@@ -13,6 +13,7 @@
 #                  linked worktree or a non-git copy, since the pointer and hooks would outlive it.
 #   UPDATE.        git pull only on a clean default branch; a reinstall either way.
 #   HEALTH.        Each thing the install writes is checked against what install would write.
+#   FRESHNESS.     INSTALLED is the power; LATEST is origin's default branch, never the checkout.
 #   SESSIONS.      Live = the lease's pid is running. Status is never guessed.
 #   SKILL TEXT.    No skill relies on $ARGUMENTS, which kiro leaves literal.
 #
@@ -94,7 +95,6 @@ echo "capabilities and skill-ref"
 _eq "capabilities" "$("$A" --context - capabilities <<<"$CTX" | jq -c '[.background_agents, .scheduler, .hook_context_format, .shell_tool_names, .modal_ask_tools]')" \
     '[false,false,"stdout",["execute_bash"],[]]'
 _eq "skill-ref" "$("$A" --context - skill-ref finish <<<"$CTX")" "baton-finish"
-"$A" --context - freshness <<<"$CTX" >/dev/null 2>&1; _eq "freshness → exit 4" "$?" 4
 
 # =============================================================================================
 echo "install"
@@ -204,6 +204,30 @@ git -C "$TMP/maestro" checkout -q README.md 2>/dev/null; git -C "$TMP/maestro" c
 git -C "$TMP/maestro" checkout -q -b feature
 OUT="$("$BA" --type kiro update 2>&1)"
 _has "a clone on another branch is not pulled" "$OUT" "it is on feature, not main"
+
+# =============================================================================================
+echo "freshness"
+
+# Here: the clone is on `feature`, the power is 9.9.9, and origin's main is at 9.9.10.
+F="$("$BA" --type kiro freshness)"
+_eq "behind origin's default branch → update-available, running = installed" \
+    "$(jq -c '[.state, .running, .installed, .latest, .action]' <<<"$F")" '["update-available","9.9.9","9.9.9","9.9.10","update"]'
+_eq "…with the clone's own update command" "$(jq -r .command <<<"$F")" "$B/scripts/agent.sh --type kiro update"
+_has "…and warns that the clone is parked on a branch" "$(jq -r '.warnings[0]' <<<"$F")" "is on 'feature', not main"
+git -C "$TMP/maestro" checkout -q main
+"$BA" --type kiro update >/dev/null 2>&1
+F="$("$BA" --type kiro freshness --no-fetch)"
+_eq "after the update → current, no warnings" "$(jq -c '[.state, .installed, .latest, .warnings]' <<<"$F")" '["current","9.9.10","9.9.10",[]]'
+_eq "--format env" "$("$BA" --type kiro freshness --no-fetch --format env | grep PLUGIN_STATE)" "export PLUGIN_STATE='current'"
+mv "$POWER" "$TMP/power.bak"
+_eq "no power → not-installed, with the install command" \
+    "$("$BA" --type kiro freshness --no-fetch | jq -c '[.state, .command]')" "[\"not-installed\",\"$B/scripts/agent.sh --type kiro install\"]"
+mv "$TMP/power.bak" "$POWER"
+git -C "$TMP/maestro" remote set-head origin -d
+_eq "no origin default branch → unknown, never current" \
+    "$("$BA" --type kiro freshness --no-fetch | jq -c '[.state, .action, (.warnings[0] | test("remote set-head"))]')" '["unknown","investigate",true]'
+git -C "$TMP/maestro" remote set-head origin main
+"$BA" --type kiro freshness --bogus >/dev/null 2>&1; _eq "an unknown argument → exit 1" "$?" 1
 
 # =============================================================================================
 echo "sessions"

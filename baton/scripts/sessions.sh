@@ -7,6 +7,9 @@
 # unknown. Dispatches to scripts/sessions/$BATON_SESSIONS_TYPE.sh (default claude-code).
 # The contract is in references/sweep.md.
 #
+# Not for callers: list sessions with `agent.sh sessions`, which picks the context's agent. This is
+# the layer each agent backend's `sessions` verb runs.
+#
 # Exit status: 0 the array (`[]` = none live), 1 cannot tell, 4 no such backend.
 #
 # Requires: jq.
