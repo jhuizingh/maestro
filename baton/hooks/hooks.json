@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/session-start-detect.sh"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/run claude-code session-start"
           }
         ]
       }
@@ -16,11 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/guard-primary-clone.sh"
-          },
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/guard-foreign-worktree.sh"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/hooks/run claude-code pre-tool"
           }
         ]
       }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# baton — tests for hooks/session-start-detect.sh: who gets the orchestrator's reply convention.
+# baton — tests for baton-hook session-start: who gets the orchestrator's reply convention.
 #
 # Hermetic: throwaway repos and workspaces under a temp dir. Needs git, yq and jq. Exit 0 = all
 # passed.
@@ -16,7 +16,6 @@ TMP="$(cd "$TMP" && pwd -P)"
 trap 'rm -rf "$TMP"' EXIT
 PASS=0; FAIL=0
 _ok()  { PASS=$((PASS+1)); printf '  ✅ %s\n' "$1"; }
-_eq()  { if [ "$2" = "$3" ]; then _ok "$1"; else _bad "$1" "got '$2', want '$3'"; fi; }
 _bad() { FAIL=$((FAIL+1)); printf '  ❌ %s\n     %s\n' "$1" "$2"; }
 
 unset BATON_CONTEXT
@@ -46,13 +45,7 @@ YAML
 
 _run() { ( cd "$1" && _hook session-start </dev/null ); }
 _says() { # $1 = what, $2 = dir
-  local out want; out="$(_run "$2" | _context)"
-  # The binary must hand the model exactly what the shell hook does.
-  want="$(_IMPL=shell; _run "$2" | _IMPL=shell HOOK_IMPL=shell _context)"
-  case "$out" in
-    "$want") ;;
-    *) _bad "$1" "differs from the shell hook: '$out' vs '$want'"; return ;;
-  esac
+  local out; out="$(_run "$2" | _context)"
   case "$out" in *"context one"*"### <task-id>"*) _ok "$1" ;; *) _bad "$1" "got '$out'" ;; esac
 }
 _silent() { # $1 = what, $2 = dir
@@ -83,16 +76,6 @@ else _ok "the hook also runs on resume and compaction"; fi
 sed -i.bak 's|^home: .*|home: "~"|' "$TMP/ws/context.yaml"
 _silent "a repo under a home of ~"             "$TMP/else"
 _says   "the workspace, with a home of ~"      "$TMP/ws"
-if [ "$HOOK_IMPL" = shell ]; then  # the shell hook's --format flag; baton-hook picks by agent
-  HOOK="$_HOOKS/session-start-detect.sh"
-  JSONMSG="$(_run "$TMP/ws" | jq -r '.hookSpecificOutput.additionalContext')"
-  if [ -n "$JSONMSG" ]; then _ok "the home message is not empty"
-  else _bad "the home message is not empty" "nothing to compare"; fi
-  _eq "--format json is the default" "$( cd "$TMP/ws" && "$HOOK" --format json </dev/null | jq -r '.hookSpecificOutput.additionalContext')" "$JSONMSG"
-  _eq "--format stdout prints the same message as plain text" "$( cd "$TMP/ws" && "$HOOK" --format stdout </dev/null)" "$JSONMSG"
-  OUT="$( cd "$TMP/plain" && "$HOOK" --format stdout </dev/null 2>&1)"
-  _eq "--format stdout stays silent where json would" "$OUT" ""
-fi
 unset BATON_WORKSPACES
 _silent "no registry at all"                   "$TMP/ws"
 

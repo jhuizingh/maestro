@@ -369,7 +369,7 @@ reader.
 ### 4.2 One Rust binary for baton's hooks and state writes
 
 Decided 2026-12-02: **baton's hooks move into a Rust binary**, and the work ships as **baton
-1.0.0**.
+1.0.0**. (Changed 2026-12-04: the `hooks.json` switch ships as 0.37.0; see *Versioning* below.)
 
 **What the binary does.** One executable, `baton-hook` (the name is a placeholder), with a
 subcommand per entry point:
@@ -425,7 +425,7 @@ pre-tool` with both decoders, the `hooks/run` shim, `scripts/hook-binary.sh` and
 `baton:doctor` check have landed in 0.33.0. The binary calls the existing scripts for its slow
 paths, so parity holds by construction; `scripts/test-hook-parity.sh` runs every hook test against
 the shell hooks and the binary as both agents. `hooks.json` still runs the shell hooks: switching it
-to `hooks/run` and deleting them is the 1.0.0 release (K4). Still to verify on kiro in K4: that
+to `hooks/run` and deleting them is the K4 release (0.37.0). Still to verify on kiro in K4: that
 `UserPromptSubmit` stdout reaches the model as `SessionStart`'s does.
 
 **Versioning: 1.0.0.** The release that *requires* the binary is the breaking one: new install
@@ -433,6 +433,11 @@ step, hooks re-registered, fermata's own hooks retired, and the state directory 
 fermata's session records. That release is 1.0.0. Work before it lands on `main` as ordinary
 0.3x minors with no behaviour change, so `main` never waits on a long-lived branch. The binary
 and the plugin are versioned together from 1.0.0 on (one number, checked by the shim).
+
+Changed 2026-12-04, by the maintainer: **the switch ships as 0.37.0, a 0.x minor, not 1.0.0**, and
+no 1.0.0 is scheduled. The binary and the plugin still share one number (the build checks it), but
+the shim's refusal is per *major*, and every 0.x is major 0: a binary from another 0.x minor runs,
+and `baton:doctor` reports it as a warning to reinstall rather than a failure.
 
 ## 5. Does Kiro Crew map onto baton's home/worker model?
 
@@ -500,7 +505,7 @@ workflow is on the deadline track. Everything else follows it.
 | K1 | Agent seam, the minimum: `references/agent.md`, `agent.sh` + `agent/claude-code.sh` (`launch-argv`, `resume-argv`, `install`, `capabilities`), `{agent_args}`, `BATON_SESSION_DIR`, the locate pointer across every copy | 1a, 1c, 1d, 1e | 12-04 |
 | K2 | `baton-hook`: the Cargo workspace (fermata moved in; `baton-state` as a stub), `session-start` and `pre-tool` at parity with the shell hooks, claude-code and kiro decoders, the `hooks/run` shim, the `baton:doctor` check | 4b (stub), 4c | 12-04, in parallel with K1 |
 | K3 | kiro backend: `agent/kiro.sh` (launch, resume, capabilities, sessions from lease files), the installer (a power with the renamed skills, `~/.kiro/hooks/baton.json`, the pointer, the trust-all-tools acceptance check), skill text that works on kiro (no `$ARGUMENTS`, `baton-x` names, inline fallbacks for the `Agent` tool and `CronCreate`), `AGENTS.md` for maestro | 2a–2c | 12-08 |
-| K4 | End to end on a scratch kiro context (home and worker); **release 1.0.0**; install on the work machine and move the work context | 2d, 2e | 12-09 to 12-10 |
+| K4 | End to end on a scratch kiro context (home and worker); **release (0.37.0: `hooks.json` runs the binary)**; install on the work machine and move the work context | 2d, 2e | 12-09 to 12-10 |
 | — | Buffer | | 12-11 |
 
 **Status (K3, `jbh-loe6.3`, baton 0.34.0).** `agent/kiro.sh` is in: `launch-argv` (`chat --v3
@@ -525,6 +530,36 @@ compares the installed power with the clone's origin default branch. `align` run
 `freshness` for every agent. 1g was done in K3. 1h: the CLAUDE.md rule, enforced by
 `test-agent-calls.sh` (shell files, and fenced code in skills and references, for `claude` and
 `kiro-cli`; fermata excepted until 4e).
+
+**Status (K4, `jbh-loe6.4`, baton 0.37.0).** The release is in: `hooks.json` runs `hooks/run
+claude-code session-start | pre-tool`, and the three shell hooks are deleted. The hook tests run
+against the binary as Claude Code and as kiro (`test-baton-hook.sh`, renamed from
+`test-hook-parity.sh`; the parity checks went with the shell hooks they compared against).
+`baton:doctor` now fails on a missing binary for every install, not only kiro's. fermata's own
+hooks are **not** retired in this release: that is 4e, after the deadline, so "The release that
+requires the binary" below covers only the `hooks.json` half.
+
+**2d passed (2026-12-04, kiro-cli 3.8.1, Free tier).** A scratch context (`agent.type: kiro`,
+beads tracker, a private GitHub member repo), home and worker both kiro, installed from a clone of
+the release branch into an isolated `KIRO_HOME`, in its own tmux server. Each step was run by the
+kiro session through the installed `baton-<x>` skills: `session-start` (doctor and status), `start`
+(worktree, carrier, a worker launched in tmux through `launch-argv`), `resume`, `pr` (PR opened),
+`finish` after the merge (closed, `ready-for-worktree-delete`), and `cleanup-worktrees` from home
+(inline, since kiro has no background agents: worktree and branch removed with no prompt). baton-hook
+answered as kiro throughout: home and worker orientation arrived as hook context, and the
+primary-clone guard blocked `checkout -b` in the member's primary clone. Two defects found and
+fixed in the release:
+- kiro silently drops a skill whose `description` is over 1024 characters (the Agent Skills
+  limit). `baton-doctor`, `baton-finish` and `baton-cleanup-worktrees` were missing, and the
+  doctor startup task fell back to an improvised check. The descriptions are shortened, and the
+  installer refuses an overlong one.
+- the primary-clone block told a kiro session to run `baton:start`; it now names `baton-start`.
+
+Seen but not defects: `tmux switch-client` fails at the end of `start` when no client is attached
+(a human always is); the locate chain's dev-clone rung (`~/code/maestro/baton`) is checked before
+the install pointer, so a machine whose `~/code/maestro` is not the kiro install source runs that
+clone's skills (the README installs from `~/code/maestro`, so the two agree; the test set
+`CLAUDE_PLUGIN_ROOT` to point at the release clone). Still to do: moving the work context (2e).
 
 Check early, on the work machine, by 12-07: `kiro-cli login` with the employer's account, a
 Rust 1.91+ toolchain (or say so, and K2 ships prebuilt binaries instead), and that
@@ -598,8 +633,9 @@ needed if someone wants a mix. Per-task override only if asked for.
 - 4g fermata typing into panes: per-agent delivery rules. For kiro, a reply typed into a busy
   pane steers the current turn (Appendix A), so fermata waits for `idle` before sending.
 
-**Release 1.0.0** is the one that switches `hooks.json` to the binary (4c) and retires fermata's
-hooks (4e). 4a and 4b can start right away and need nothing from Phase 1.
+**The release that requires the binary** switches `hooks.json` to it (4c): 0.37.0, in K4 (planned
+as 1.0.0; see *Versioning* in §4.2). Retiring fermata's hooks (4e) was planned for it too, but
+moved after the deadline (see the K4 status above). 4a and 4b can start right away and need nothing from Phase 1.
 
 **Not planned:** kiro cloud sessions or the relay; Crew shapes B and C (§5);
 and porting the user's global `~/.claude` setup (personal skills, memory,

@@ -6,7 +6,7 @@ convention its transcript is one interleaved conversation. With it, a reader suc
 show each task its own part (fermata's Conversation view).
 
 Baton ships this, so no context repeats it in its `guidance.md`:
-`hooks/session-start-detect.sh` tells every home session, at start and again after a resume or a
+baton's session-start hook (`baton-hook session-start`) tells every home session, at start and again after a resume or a
 compaction, and points here. A home session is one whose directory is the context's workspace or
 its `home` (or a directory inside it, in the same git repository), and is not a linked worktree.
 

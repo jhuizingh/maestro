@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# baton — run every hook test against the shell hooks and against baton-hook (as Claude Code and as
-# kiro), so the two agree until the shell hooks are retired; then the kiro-only behaviour and the
-# hooks/run shim.
+# baton — run every hook test against baton-hook as Claude Code and as kiro; then the kiro-only
+# behaviour, the hooks/run shim and baton:doctor's check of the binary.
 #
 # The binary is $BATON_HOOK_BIN, else built with cargo from this checkout. Hermetic otherwise:
 # each test makes its own repos. Needs git, yq, jq (and cargo, without BATON_HOOK_BIN). Exit 0 = all
@@ -25,7 +24,7 @@ _ok()  { PASS=$((PASS+1)); printf '  ✅ %s\n' "$1"; }
 _bad() { FAIL=$((FAIL+1)); printf '  ❌ %s\n     %s\n' "$1" "$2"; }
 
 for t in session-start-hook guard-primary-clone guard-foreign-worktree; do
-  for impl in shell claude-code kiro; do
+  for impl in claude-code kiro; do
     if out="$(HOOK_IMPL="$impl" bash "$HERE/test-$t.sh" 2>&1)"; then
       _ok "test-$t.sh as $impl: $(tail -1 <<<"$out")"
     else
@@ -110,20 +109,18 @@ echo "hook-binary.sh (baton:doctor's check)"
 HB="$HERE/hook-binary.sh"
 WANT="$(jq -r .version "$HERE/../.claude-plugin/plugin.json")"
 _fake() { printf '#!/bin/sh\necho "baton-hook %s"\n' "$2" >"$1" && chmod +x "$1"; }
-_status() { # $1 = what, $2 = wanted status, $3 = wanted required; env set by the caller
+_status() { # $1 = what, $2 = wanted status; env set by the caller
   local out; out="$(PATH=/usr/bin:/bin "$HB" check)"
-  if [ "$(jq -r '"\(.status) \(.required)"' <<<"$out")" = "$2 $3" ]; then _ok "$1"; else _bad "$1" "$out"; fi
+  if [ "$(jq -r .status <<<"$out")" = "$2" ]; then _ok "$1"; else _bad "$1" "$out"; fi
 }
 mkdir -p "$TMP/bin"
 _fake "$TMP/bin/same" "$WANT"; _fake "$TMP/bin/minor" "${WANT%%.*}.999.0"; _fake "$TMP/bin/major" "99.0.0"
-BATON_HOOK_BIN="$TMP/none" _status "missing, not registered yet: warn"     warn false
-BATON_HOOK_BIN="$TMP/bin/same"  _status "the plugin's version: ok"         ok false
-BATON_HOOK_BIN="$TMP/bin/minor" _status "another minor: warn"              warn false
-BATON_HOOK_BIN="$TMP/bin/major" _status "another major: fail"              fail false
-mkdir -p "$HOME/.kiro/hooks"; echo '{"hooks":[{"action":{"command":"/x/hooks/run kiro pre-tool"}}]}' >"$HOME/.kiro/hooks/baton.json"
-BATON_HOOK_BIN="$TMP/none" _status "missing, a kiro install runs hooks/run: fail" fail true
+BATON_HOOK_BIN="$TMP/none"      _status "missing: fail (the hooks are off)"  fail
+BATON_HOOK_BIN="$TMP/bin/same"  _status "the plugin's version: ok"           ok
+BATON_HOOK_BIN="$TMP/bin/minor" _status "another minor: warn"                warn
+BATON_HOOK_BIN="$TMP/bin/major" _status "another major: fail"                fail
 mkdir -p "$HOME/.cargo/bin"; _fake "$HOME/.cargo/bin/baton-hook" "$WANT"
-BATON_HOOK_BIN="" _status "found in ~/.cargo/bin, as the shim finds it"  ok true
+BATON_HOOK_BIN="" _status "found in ~/.cargo/bin, as the shim finds it"  ok
 OUT="$(BATON_HOOK_REPO=https://example.com/r "$HB" check | jq -r .install)"
 if [ "$OUT" = "cargo install --locked --git https://example.com/r baton-hook" ]; then _ok "install names cargo install --git"
 else _bad "install names cargo install --git" "$OUT"; fi
