@@ -67,8 +67,9 @@ CWD="$TMP/plain"
 _blocks "git -C from elsewhere"  "git -C $TMP/code/app branch x"
 CWD="$TMP/code/app"
 _run "git checkout -b x"
+START="baton:start"; [ "$HOOK_IMPL" = kiro ] && START="baton-start"   # the skill as this agent installs it
 for want in "primary clone of 'app' (context: one)" "$TMP/code/app" \
-            "worktree add \"~/code/app-worktrees/<branch>\" -b <branch> origin/main" "baton:start"; do
+            "worktree add \"~/code/app-worktrees/<branch>\" -b <branch> origin/main" "or run $START,"; do
   case "$OUT" in *"$want"*) PASS=$((PASS+1)); echo "  ✅ the message names $want" ;;
     *) FAIL=$((FAIL+1)); echo "  ❌ the message names $want"; echo "     $OUT" ;; esac
 done
