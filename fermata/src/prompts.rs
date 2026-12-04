@@ -111,7 +111,7 @@ fn write(store: &Store, m: &Mirror) -> Result<()> {
     Ok(())
 }
 
-fn read(store: &Store, id: &str) -> Option<Mirror> {
+pub fn read(store: &Store, id: &str) -> Option<Mirror> {
     let rec = parse_record(&std::fs::read_to_string(path(store, id).ok()?).ok()?)?;
     serde_json::from_value(Value::Object(rec)).ok()
 }
@@ -604,8 +604,13 @@ pub fn apply(j: &mut JoinedTask) {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+
+    /// Write a mirror as it stands (tests elsewhere).
+    pub fn put(st: &Store, m: &Mirror) {
+        write(st, m).unwrap();
+    }
     use crate::core::tests::jt;
     use crate::store::tests::scratch;
     use anyhow::anyhow;

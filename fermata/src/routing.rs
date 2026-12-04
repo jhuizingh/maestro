@@ -499,15 +499,30 @@ impl Router {
     /// fermata instances never both send it. Returns what happened, or `None` if still held.
     pub fn release(&self, id: &str) -> Option<String> {
         let st = self.store.as_ref()?;
+        // Read before taking the store lock: the session read takes the state index, and the
+        // index is never taken while a file lock is held (see `state::with_index`).
+        let held = delivery::read(st, id).filter(|d| d.state == State::Held)?;
+        let fresh = self
+            .read_session(&held.context, &held.session_id)
+            .filter(|s| !s.closed);
+        // Its question was answered in the pane meanwhile: typing it would be a new prompt.
+        let answered = held
+            .decision
+            .as_deref()
+            .and_then(|x| crate::prompts::read(st, x))
+            .is_some_and(|m| m.answer.is_some());
         let mut out = None;
         let r = delivery::update(st, id, |d| {
             if d.state != State::Held {
                 return false;
             }
-            let Some(s) = self
-                .read_session(&d.context, &d.session_id)
-                .filter(|s| !s.closed)
-            else {
+            if answered {
+                d.state = State::NoteOnly;
+                d.detail = "answered in the session".into();
+                out = Some(format!("{}: {}", d.task, d.detail));
+                return true;
+            }
+            let Some(s) = fresh else {
                 d.state = State::NoteOnly;
                 d.detail = "its session ended while the answer was held".into();
                 out = Some(format!("{}: {}", d.task, d.detail));
@@ -854,6 +869,45 @@ pub mod tests {
         put_session(&sc.1, &s);
         assert!(r.release(&id).unwrap().contains("sent to a:1.1"));
         assert_eq!(sent.lock().unwrap()[0], ("%1".into(), "go".into(), false));
+    }
+
+    /// A reply held at a dialog whose question was then answered in the pane is not typed: the
+    /// session would take it as a new prompt.
+    #[test]
+    fn a_held_reply_to_a_question_answered_in_the_pane_is_dropped() {
+        let (r, sent, sc) = stored_router("route-answered");
+        let tr = FakeTracker::default();
+        let mut s = ids("s-a", sess("/wt/a", "a:1.1", Some(11), "idle"));
+        s.leaf = Some("ctx-1".into());
+        s.prompt_open = Some("AskUserQuestion".into());
+        s.prompt = Some(crate::model::Prompt {
+            text: "Which?".into(),
+            at: "2026-12-04T10:00:00Z".into(),
+            ..Default::default()
+        });
+        put_session(&sc.1, &s);
+        let none = |_: &str, _: &str| vec![];
+        assert!(crate::prompts::pose_open(&sc.1, std::slice::from_ref(&s), &none).unwrap());
+        let did = crate::prompts::all(&sc.1)[0].id.clone();
+        let mut q = req("ctx-1", "b", None);
+        q.reply = Some(Reply {
+            decision: did,
+            ask: false,
+        });
+        r.deliver(&tr, &q, &plan(&["/wt/a"], "/ws", &[s.clone()]))
+            .unwrap();
+        let id = delivery::all(&sc.1)[0].id.clone();
+        assert_eq!(delivery::read(&sc.1, &id).unwrap().state, State::Held);
+        // The pane's answer is recorded on the mirror, and the dialog closes.
+        let m = crate::prompts::all(&sc.1).remove(0);
+        let mut m2 = m.clone();
+        m2.answer = Some("a".into());
+        crate::prompts::tests::put(&sc.1, &m2);
+        s.prompt_open = None;
+        put_session(&sc.1, &s);
+        assert!(r.release(&id).unwrap().contains("answered in the session"));
+        assert_eq!(delivery::read(&sc.1, &id).unwrap().state, State::NoteOnly);
+        assert!(sent.lock().unwrap().is_empty());
     }
 
     #[test]

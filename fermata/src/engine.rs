@@ -40,6 +40,8 @@ enum Msg {
     /// The cache-only first view; dropped once a real snapshot has landed.
     Preview(Box<Snapshot>),
     Snapshot(Box<Snapshot>),
+    /// A pass over new state events ended: held answers may go now.
+    Reacted,
     /// Delivery records changed (released, found in a transcript): re-read them.
     Deliveries(Option<String>),
     Change(Change),
@@ -69,6 +71,8 @@ struct Inner {
     /// A pass over new state-directory events is running; another is due after it.
     reacting: bool,
     react_again: bool,
+    /// Sync mirrored prompts with the tracker after the next pass (the minute sweep).
+    sync_due: bool,
     /// Deliveries already announced as not received, so each is announced once.
     alarmed: HashSet<String>,
     /// Held deliveries being released, so a burst of session events starts one attempt.
@@ -334,10 +338,13 @@ impl Engine {
         }
     }
 
-    /// Act on new state-directory events in the background, one pass at a time.
+    /// Act on new state-directory events in the background, one pass at a time. Held answers are
+    /// released and prompts synced only after a pass, so an answer given in the pane is seen
+    /// before either: a held reply to it is dropped, and its mirror records the answer.
     fn react(&self) {
-        let Some(st) = self.0.router.store.clone() else {
-            return;
+        let (Some(st), Some(_)) = (self.0.router.store.clone(), crate::state::root()) else {
+            // Nothing to read (tests, dry run): only the release is left to do.
+            return self.release_held();
         };
         {
             let mut i = self.lock();
@@ -351,24 +358,21 @@ impl Engine {
         std::thread::spawn(move || {
             loop {
                 let all = (e.0.records.all)();
-                let r = crate::state::with_index(|idx| crate::react::react(&st, idx, &all));
+                // A panic must not leave `reacting` set, or nothing would be acted on again.
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    crate::state::with_index_mut(|idx| crate::react::react(&st, idx, &all))
+                }));
+                let mut sync = std::mem::take(&mut e.lock().sync_due);
                 match r {
-                    Some(Ok(r)) => {
-                        if !r.received.is_empty() {
-                            let _ = e.0.tx.send(Msg::Deliveries(None));
-                        }
-                        if r.mirrors {
-                            let st = st.clone();
-                            std::thread::spawn(move || {
-                                if let Err(e) = crate::prompts::sync_real(&st, false) {
-                                    crate::log::warn(format!("prompts sync: {e:#}"));
-                                }
-                            });
-                        }
-                    }
-                    Some(Err(err)) => crate::log::warn(format!("state events: {err:#}")),
-                    None => {}
+                    Ok(Some(Ok(r))) => sync |= r.mirrors,
+                    Ok(Some(Err(err))) => crate::log::warn(format!("state events: {err:#}")),
+                    Ok(None) => {}
+                    Err(_) => crate::log::error("state events: a pass panicked"),
                 }
+                if sync && let Err(err) = crate::prompts::sync_real(&st, false) {
+                    crate::log::warn(format!("prompts sync: {err:#}"));
+                }
+                let _ = e.0.tx.send(Msg::Reacted);
                 let mut i = e.lock();
                 if !std::mem::take(&mut i.react_again) {
                     i.reacting = false;
@@ -395,7 +399,6 @@ impl Engine {
             sort_tasks(&mut snap.tasks);
         }
         self.load_deliveries();
-        self.release_held();
         self.publish();
     }
 
@@ -437,7 +440,7 @@ impl Engine {
     fn check_deliveries(&self) {
         self.lock().releasing.clear();
         self.load_deliveries();
-        self.release_held();
+        self.react();
         let Some(st) = self.0.router.store.clone() else {
             return;
         };
@@ -535,11 +538,10 @@ impl Engine {
             std::thread::spawn(move || {
                 delivery::prune(&st);
                 crate::turns::prune(&st);
-                if let Err(e) = crate::prompts::sync_real(&st, false) {
-                    crate::log::warn(format!("prompts sync: {e:#}"));
-                }
             });
         }
+        // After the pass: answers given while fermata was down are applied before the sync.
+        self.lock().sync_due = true;
         self.react();
     }
 
@@ -561,6 +563,10 @@ impl Engine {
                     .retry_in_s
                     .map(|n| Instant::now() + Duration::from_secs(n));
                 i.snap = Arc::new(*s);
+            }
+            Msg::Reacted => {
+                self.load_deliveries();
+                self.release_held();
             }
             Msg::Deliveries(s) => {
                 self.load_deliveries();

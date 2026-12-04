@@ -19,7 +19,11 @@ const KEEP_LINES: usize = 20_000;
 pub const CLAUDE_JSONL: &str = "claude-code-jsonl";
 
 /// `${XDG_STATE_HOME:-~/.local/state}/baton/contexts`, or `$FERMATA_STATE_DIR` for tests by hand.
+/// None in unit tests, which never read the real directory.
 pub fn root() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
     std::env::var_os("FERMATA_STATE_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -212,6 +216,15 @@ pub struct Line {
 struct Log {
     cursor: Cursor,
     lines: VecDeque<Line>,
+    /// The file's identity when read: a different file at the path is read afresh.
+    id: String,
+}
+
+/// A file's identity, `dev:ino`: what a read offset is kept against, so it survives a rename
+/// (the home log's rotation) and does not carry over to a new file at the same path.
+pub fn file_id(m: &std::fs::Metadata) -> String {
+    use std::os::unix::fs::MetadataExt;
+    format!("{}:{}", m.dev(), m.ino())
 }
 
 /// A background worker, from its `worker-start` and `worker-stop` lines.
@@ -251,21 +264,26 @@ impl Index {
         for name in read::contexts(&self.root) {
             for path in Context::new(&self.root, &name).logs() {
                 seen.insert(path.clone());
+                let Ok(meta) = std::fs::metadata(&path) else {
+                    continue;
+                };
+                let id = file_id(&meta);
                 let log = self.logs.entry(path.clone()).or_insert_with(|| Log {
                     cursor: Cursor::new(&path),
                     lines: VecDeque::new(),
+                    id: id.clone(),
                 });
-                // A log shorter than what was read was replaced: read it again from its start.
-                let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                let start = if len < log.cursor.offset {
-                    0
-                } else {
-                    log.cursor.offset
-                };
-                if start == 0 && log.cursor.offset > 0 {
-                    log.lines.clear();
+                // Another file at the path (rotated in, recreated), or this one cut short: read
+                // it afresh from its start.
+                if log.id != id || meta.len() < log.cursor.offset {
+                    *log = Log {
+                        cursor: Cursor::new(&path),
+                        lines: VecDeque::new(),
+                        id,
+                    };
                     changed = true;
                 }
+                let start = log.cursor.offset;
                 let got = log.cursor.read_new();
                 if got.is_empty() {
                     continue;
@@ -289,11 +307,11 @@ impl Index {
         changed || self.logs.len() != before
     }
 
-    /// Every log path read, and its offset.
-    pub fn offsets(&self) -> HashMap<PathBuf, u64> {
+    /// Every log read: its path, file identity and offset.
+    pub fn offsets(&self) -> Vec<(PathBuf, String, u64)> {
         self.logs
             .iter()
-            .map(|(p, l)| (p.clone(), l.cursor.offset))
+            .map(|(p, l)| (p.clone(), l.id.clone(), l.cursor.offset))
             .collect()
     }
 
@@ -404,15 +422,23 @@ fn line_ends(path: &Path, from: u64, to: u64) -> Vec<u64> {
 static INDEX: LazyLock<Mutex<Option<Index>>> = LazyLock::new(Default::default);
 
 /// Run `f` on the real root's index, after reading what is new. `None` when there is no root.
+/// Lock order: this index, then `.state-effects.lock`, then the store's `.lock`; never the index
+/// while holding either file lock.
 pub fn with_index<T>(f: impl FnOnce(&Index) -> T) -> Option<T> {
+    with_index_mut(|idx| {
+        idx.refresh();
+        f(idx)
+    })
+}
+
+/// As `with_index`, without the refresh: for a caller that refreshes under a lock of its own.
+pub fn with_index_mut<T>(f: impl FnOnce(&mut Index) -> T) -> Option<T> {
     let root = root()?;
     let mut g = INDEX.lock().unwrap_or_else(PoisonError::into_inner);
     if g.as_ref().is_none_or(|i| i.root != root) {
         *g = Some(Index::new(root));
     }
-    let idx = g.as_mut()?;
-    idx.refresh();
-    Some(f(idx))
+    Some(f(g.as_mut()?))
 }
 
 /// Every session under `root`, converted, with each open multi-question dialog filled in.
@@ -670,10 +696,10 @@ pub mod tests {
         let lines = idx.lines_after(&home, 0);
         assert_eq!(lines.len(), 2);
         assert_eq!(idx.lines_after(&home, lines[0].end).len(), 1);
-        assert_eq!(
-            idx.offsets()[&home],
-            std::fs::metadata(&home).unwrap().len()
-        );
+        let off = idx.offsets();
+        let (_, id, end) = off.iter().find(|(p, _, _)| *p == home).unwrap();
+        let meta = std::fs::metadata(&home).unwrap();
+        assert_eq!((id.as_str(), *end), (file_id(&meta).as_str(), meta.len()));
         let text = log_text(&idx.of_session("h"));
         assert!(text.contains("WORKER_START: jbh-1: build") && text.contains("WORKER_STOP: w1"));
     }

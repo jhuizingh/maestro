@@ -19,11 +19,14 @@ pub struct Reaction {
     pub mirrors: bool,
 }
 
-/// Act on every log line past the offset saved for its log, then save the new offsets. On the
+/// Act on every log line past the offset saved for its file, then save the new offsets. On the
 /// very first pass every log starts at its end, so old history is not acted on late; after
-/// that a log with no saved offset is new, and is read from its start.
-pub fn react(store: &Store, idx: &Index, sessions: &[Session]) -> Result<Reaction> {
+/// that a file with no saved offset is new, and is read from its start. Offsets are kept by
+/// file identity (`state::file_id`), so the home log's rotation is not read twice, and the index
+/// is refreshed under the lock, so two fermata processes never act on a line twice.
+pub fn react(store: &Store, idx: &mut Index, sessions: &[Session]) -> Result<Reaction> {
     let _lock = store.acting()?;
+    idx.refresh();
     let by_id: HashMap<&str, &Session> = sessions
         .iter()
         .map(|s| (s.session_id.as_str(), s))
@@ -32,16 +35,14 @@ pub fn react(store: &Store, idx: &Index, sessions: &[Session]) -> Result<Reactio
     let saved = store.offsets();
     let mut next = BTreeMap::new();
     let mut out = Reaction::default();
-    for (path, now) in idx.offsets() {
-        let key = path.to_string_lossy().into_owned();
-        next.insert(key.clone(), now);
+    for (path, key, now) in idx.offsets() {
         let from = match saved.get(&key) {
             Some(&o) => o,
-            None if first => continue,
+            None if first => now,
             None => 0,
         };
-        // A log shorter than what was acted on was replaced; its lines are all new.
-        let from = if from > now { 0 } else { from };
+        // Never backwards: another process may have acted past what this index has read.
+        next.insert(key, now.max(from));
         for line in idx.lines_after(&path, from) {
             if let Err(e) = one(store, &line.ev, &by_id, &mut out) {
                 log::warn(format!(
@@ -138,7 +139,7 @@ mod tests {
         d.session_id = "s-1".into();
         d.sent_at = Some(crate::store::now());
         delivery::write(store, &d).unwrap();
-        assert_eq!(react(store, &idx, &ss).unwrap(), Reaction::default());
+        assert_eq!(react(store, &mut idx, &ss).unwrap(), Reaction::default());
         // A new prompt carrying the payload marks it received, once.
         append(
             &st.0,
@@ -149,9 +150,9 @@ mod tests {
             prompt("x  old y"),
         );
         idx.refresh();
-        let r = react(store, &idx, &ss).unwrap();
+        let r = react(store, &mut idx, &ss).unwrap();
         assert_eq!(r.received, vec![d.id.clone()]);
-        assert!(react(store, &idx, &ss).unwrap().received.is_empty());
+        assert!(react(store, &mut idx, &ss).unwrap().received.is_empty());
         assert_eq!(
             delivery::all(store)[0].received_via.as_deref(),
             Some("hook")
@@ -163,8 +164,7 @@ mod tests {
         let (st, sc) = (state_scratch("react-ans"), scratch("react-ans"));
         let store = &sc.1;
         let mut idx = Index::new(st.0.clone());
-        idx.refresh();
-        react(store, &idx, &[]).unwrap();
+        react(store, &mut idx, &[]).unwrap();
         let mut s = home("s-1");
         s.leaf = Some("t-1".into());
         s.prompt_open = Some("AskUserQuestion".into());
@@ -174,7 +174,7 @@ mod tests {
             ..Default::default()
         });
         let ss = [s];
-        assert!(react(store, &idx, &ss).unwrap().mirrors, "posed");
+        assert!(react(store, &mut idx, &ss).unwrap().mirrors, "posed");
         append(
             &st.0,
             "c",
@@ -187,9 +187,53 @@ mod tests {
                 from: "person".into(),
             },
         );
-        idx.refresh();
         // The task's log is new since the first pass, so it is read from its start.
-        assert!(react(store, &idx, &ss).unwrap().mirrors);
+        assert!(react(store, &mut idx, &ss).unwrap().mirrors);
         assert_eq!(prompts::all(store)[0].answer.as_deref(), Some("b"));
+    }
+
+    /// The home log's rotation renames the file; what was acted on in it is not acted on again,
+    /// and a second index (another fermata process) that lags behind acts on nothing twice.
+    #[test]
+    fn rotation_and_a_lagging_reader_act_on_nothing_twice() {
+        let (st, sc) = (state_scratch("react-rot"), scratch("react-rot"));
+        let store = &sc.1;
+        let (mut a, mut b) = (Index::new(st.0.clone()), Index::new(st.0.clone()));
+        let ss = [home("s-1")];
+        let sent = |text: &str| {
+            let mut d = delivery::Delivery::new("c", "t-1", text, text, "session");
+            d.session_id = "s-1".into();
+            d.sent_at = Some(crate::store::now());
+            delivery::write(store, &d).unwrap();
+            d.id
+        };
+        react(store, &mut a, &ss).unwrap();
+        b.refresh();
+        let one = sent("one");
+        append(
+            &st.0,
+            "c",
+            "s-1",
+            None,
+            "2026-12-04T10:01:00Z",
+            prompt("one"),
+        );
+        assert_eq!(react(store, &mut a, &ss).unwrap().received, vec![one]);
+        // `b` read before the line: it must not act on it again, nor move the offset back.
+        assert!(react(store, &mut b, &ss).unwrap().received.is_empty());
+        let ev = st.0.join("c/events");
+        std::fs::rename(ev.join("_home.jsonl"), ev.join("_home.1.jsonl")).unwrap();
+        let two = sent("two");
+        append(
+            &st.0,
+            "c",
+            "s-1",
+            None,
+            "2026-12-04T10:02:00Z",
+            prompt("two"),
+        );
+        let _ = sent("one");
+        let r = react(store, &mut a, &ss).unwrap();
+        assert_eq!(r.received, vec![two], "the rotated file is not read again");
     }
 }
