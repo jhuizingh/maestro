@@ -12,6 +12,8 @@ work.
 - Tracker access goes only through baton's `tracker.sh` seam. The writes are
   `note` and `reply`, only when the user sends input, and `decide` and `resolve`, only for questions
   a session asks in its own pane (`prompts.rs`).
+- PRs are read only through baton's `forge.sh` seam (`src/forge.rs`): never run `gh` (or any
+  forge's tool) from Rust. `baton/scripts/test-forge.sh` enforces it.
 - Ticket systems live in per-context adapters (`<workspace>/fermata.yaml`), never in the core.
 - The TUI is an ordinary client: `app.rs` and `ui.rs` reach data and actions only through `Api`
   (`api.rs`), and `server.rs` holds no logic of its own.

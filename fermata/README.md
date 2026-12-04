@@ -27,7 +27,7 @@ target/release/fermata snapshot save|restore|list   # save running sessions; rel
 For a tmux key that jumps to fermata: `bind-key C-g run-shell 'fermata goto'` (use the full path
 if tmux's `run-shell` does not have `~/.cargo/bin` on its `PATH`).
 
-Requires baton (located like baton's own scripts do), `jq`/`yq`, `gh`, and `tmux` on PATH.
+Requires baton (located like baton's own scripts do), `jq`/`yq`, the forge's tool (`gh` for GitHub; PRs are read through baton's `forge.sh`), and `tmux` on PATH.
 
 ## Install
 
@@ -67,7 +67,7 @@ neither. On a new machine:
    while a newly installed plugin's hooks load only when a session starts. Sessions already
    running when you switch go untracked until they restart.
 6. **Check it:** `fermata --version` names the commit it was built from, `fermata --doctor`
-   reports each source fermata reads (tracker, ticket adapter, review rank, `gh`, sessions, tmux)
+   reports each source fermata reads (tracker, ticket adapter, review rank, forge, sessions, tmux)
    with its last success, last error and data age, and `fermata --dump-sessions` prints the
    session records once a Claude session has started with the plugin on.
 

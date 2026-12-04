@@ -226,12 +226,12 @@ L='[{"id":"plain","labels":[],"status":"in_progress"},
     {"id":"closed-leaf","labels":["pr-review"],"status":"closed","description":"Review '$U'/23"},
     {"id":"unreadable","labels":["pr-review"],"status":"in_progress","description":"Review '$U'/29"},
     {"id":"draft-only","labels":["pr-review"],"status":"in_progress","notes":"see '$U'/25"}]'
-D='{"'$U'/21":{"state":"OPEN","reviewRequests":[],"latestReviews":[{"author":{"login":"Me"},"state":"APPROVED"}]},
-   "'$U'/22":{"state":"OPEN","reviewRequests":[{"__typename":"User","login":"me"}],
-              "latestReviews":[{"author":{"login":"me"},"state":"CHANGES_REQUESTED"}]},
-   "'$U'/23":{"state":"OPEN","reviewRequests":[],"latestReviews":[{"author":{"login":"other"},"state":"APPROVED"}]},
-   "'$U'/24":{"state":"MERGED","reviewRequests":[{"login":"me"}],"latestReviews":[]},
-   "'$U'/25":{"state":"OPEN","reviewRequests":[],"latestReviews":[{"author":{"login":"me"},"state":"PENDING"}]}}'
+D='{"'$U'/21":{"state":"open","review_requests":[],"latest_reviews":[{"login":"Me","state":"approved","bot":false}]},
+   "'$U'/22":{"state":"open","review_requests":["me"],
+              "latest_reviews":[{"login":"me","state":"changes_requested","bot":false}]},
+   "'$U'/23":{"state":"open","review_requests":[],"latest_reviews":[{"login":"other","state":"approved","bot":false}]},
+   "'$U'/24":{"state":"merged","review_requests":["me"],"latest_reviews":[]},
+   "'$U'/25":{"state":"open","review_requests":[],"latest_reviews":[{"login":"me","state":"pending","bot":false}]}}'
 printf '%s' "$D" >"$TMP/prdata.json"
 OUT="$(bash "$PRR" rank --login me --pr-data "$TMP/prdata.json" <<<"$L")"
 _v() { jq -r --arg id "$1" '.[] | select(.id == $id) | "\(.review_pending) \(.review_why // "-")"' <<<"$OUT"; }
@@ -253,8 +253,14 @@ _eq "empty list → empty"                           "$(bash "$PRR" rank --login
 bash "$PRR" rank <<<'{}' >/dev/null 2>&1; _eq "not an array → usage error" "$?" "1"
 
 # Through gh: each open leaf's PR is read with `gh pr view <url>`, the login from `gh api user`.
-jq '."'$U'/22"' "$TMP/prdata.json" >"$GH_FIX/pr-22.json"
-jq '."'$U'/21"' "$TMP/prdata.json" >"$GH_FIX/pr-21.json"
+# gh's own shape here: the forge maps it into the change object rank reads.
+cat >"$GH_FIX/pr-22.json" <<'EOF2'
+{"state":"OPEN","reviewRequests":[{"__typename":"User","login":"me"}],
+ "latestReviews":[{"author":{"login":"me"},"state":"CHANGES_REQUESTED"}]}
+EOF2
+cat >"$GH_FIX/pr-21.json" <<'EOF2'
+{"state":"OPEN","reviewRequests":[],"latestReviews":[{"author":{"login":"Me"},"state":"APPROVED"}]}
+EOF2
 OUT="$(GH_LOGIN=me bash "$PRR" rank <<<"$(jq -c '[.[] | select(.id == "submitted" or .id == "requested" or .id == "plain")]' <<<"$L")")"
 _eq "via gh: requested first, submitted not"       "$(jq -c 'map([.id, .review_pending])' <<<"$OUT")" \
     '[["requested","yes"],["plain","no"],["submitted","no"]]'
