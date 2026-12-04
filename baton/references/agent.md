@@ -176,6 +176,10 @@ signed in, the power at this baton's version, the hooks file running this baton'
 locate pointer naming this baton, and `chat.disableTrustAllConfirmation` set (a warning: only
 unattended launches need it, and accepting it is the user's call).
 
+`sessions` is how callers list sessions (the sweep does); `scripts/sessions.sh` is the backend
+layer underneath, not something to call. `$BATON_SESSIONS_TYPE`, when set, overrides which
+`scripts/sessions/<type>.sh` answers, whatever the agent: a deprecated override kept for tests.
+
 `sessions` for `kiro` reads kiro's lease files: a session is live while the process its lease names
 is running. Its status is always `unknown`, because kiro's own `status` field reads `idle` while a
 session is busy.
@@ -207,14 +211,45 @@ session is busy.
 
 A backend may add fields; a caller treats a missing field as false or empty.
 
-### Planned verbs
+### Freshness
 
-These are part of the seam's design (`docs/kiro-agent-plan.md` §4) but have no caller through it
-yet. Every backend answers them with exit 4 until they land.
+| verb | returns |
+|---|---|
+| `freshness [--no-fetch] [--format json\|env]` | a **freshness object** (below): is the baton this agent runs the latest published one? |
 
-| verb | will return | replaces |
-|---|---|---|
-| `freshness` | the RUNNING/INSTALLED/LATEST report | `scripts/plugin-freshness.sh`, which becomes the `claude-code` backend's |
+It **reports**; it never decides whether to update. `align` runs `update` unconditionally and then
+asks `freshness` what happened, so `update-available` after an update means the update did not
+take. `--no-fetch` skips refreshing the release channel, for a caller that just did.
+
+`--format env` prints `export K='V'` lines for `eval`, rendered by `agent.sh` (one quoting rule):
+`RUNNING_VERSION`, `INSTALLED_VERSION`, `LATEST_VERSION`, `PLUGIN_STATE`, `PLUGIN_ACTION`,
+`PLUGIN_COMMAND` and `PLUGIN_WARNINGS` (newline-joined). `agent.sh` checks the object's shape and
+exits 1 on a malformed one.
+
+#### Freshness object
+
+```json
+{"running": "0.34.0", "installed": "0.35.0", "latest": "0.35.0",
+ "state": "restart-needed", "action": "restart", "command": "", "warnings": []}
+```
+
+| field | meaning |
+|---|---|
+| `running` | the version whose skills this session runs; `""` when unknown (a working clone, say) |
+| `installed` | the version the agent has installed; `""` when not installed |
+| `latest` | the version the release channel advertises; `""` when it could not be read |
+| `state` | one finding, worst first: `update-available`, `restart-needed`, `not-installed`, `unknown`, `current`. **Never `current` when `latest` is unknown.** |
+| `action` | `update`, `restart`, `install`, `investigate` or `none` |
+| `command` | the shell command for `action`, `""` for `none`, `restart` and `investigate` |
+| `warnings` | strings, each meant to be shown, independent of `state` |
+
+A backend may add fields. `claude-code` is `scripts/freshness/claude-code.sh` (its header says
+where each value may and may not be read from, and why); `latest` comes from the marketplace
+clone's origin default-branch ref, and it adds the `*_source` and `marketplace_*` fields. `kiro`
+reports `running` equal to `installed`, since a kiro session reads each skill from the installed
+power when it is invoked, so it is never `restart-needed`. Its `installed` is the power's version
+and its `latest` the maestro clone's origin default branch, never the checkout; it warns when the
+clone is parked on another branch.
 
 ## BATON_SESSION_DIR
 
@@ -249,8 +284,8 @@ A backend is `scripts/agent/<type>.sh`, run as its own process (never sourced), 
 `BATON_AGENT_TYPE`, `BATON_AGENT_CONFIG` and `BATON_ROOT` in its environment. It gets the verb and
 its arguments, minus anything `agent.sh` handles itself (`--dir`, `--format`).
 
-1. Implement `launch-argv`, `resume-argv`, `install`, `update`, `capabilities`, `skill-ref`,
-   `health` and `sessions` (`sessions` by adding `scripts/sessions/<type>.sh`).
+1. Implement `launch-argv`, `resume-argv`, `install`, `update`, `freshness`, `capabilities`,
+   `skill-ref`, `health` and `sessions` (`sessions` by adding `scripts/sessions/<type>.sh`).
    Exit 4 for any verb you cannot support, never a silent success.
 2. For `launch-argv`, print `{"argv": [...], "args": [...]}` with no `env` prefix.
 3. If your agent leaves no install record the cascade reads, write the locate pointer in

@@ -125,14 +125,13 @@ _eq "with --dir" "$("$AGENT" --context - resume-argv 0f1e --dir /w <<<"$CTX_CC" 
 "$AGENT" --context - resume-argv --resume <<<"$CTX_CC" >/dev/null 2>&1; _eq "a flag for an id → exit 1" "$?" 1
 
 # =============================================================================================
-echo "capabilities, skill-ref, planned verbs"
+echo "capabilities, skill-ref, sessions, health"
 
 CAPS="$("$AGENT" --context - capabilities <<<"$CTX_CC")"
 _eq "capabilities" "$(jq -c '[.background_agents, .scheduler, .hook_context_format, .shell_tool_names, .modal_ask_tools]' <<<"$CAPS")" \
     '[true,true,"json",["Bash"],["AskUserQuestion"]]'
 _eq "skill-ref" "$("$AGENT" --context - skill-ref finish <<<"$CTX_CC")" "baton:finish"
 "$AGENT" --context - skill-ref 'x; rm' <<<"$CTX_CC" >/dev/null 2>&1; _eq "skill-ref refuses a non-name" "$?" 1
-"$AGENT" --context - freshness <<<"$CTX_CC" >/dev/null 2>&1; _eq "freshness is not on the seam yet → exit 4" "$?" 4
 _eq "sessions: claude agents --json, normalised" "$("$AGENT" --context - sessions <<<"$CTX_CC")" \
     '[{"id":"s1","name":"n","cwd":"/w","status":"working","waiting_for":null}]'
 _eq "health: the claude binary" "$("$AGENT" --context - health <<<"$CTX_CC" | jq -c '[.checks[] | [.name, .status]]')" \
@@ -156,6 +155,41 @@ _eq "install runs plugins install baton@maestro" "$(tail -1 "$STUB_LOG")" "plugi
 _eq "update: the marketplace, then the plugin" "$(tr '\n' '|' <"$STUB_LOG")" \
     "plugins marketplace update maestro|plugins update baton@maestro|"
 _eq "claude-code writes no locate pointer" "$(ls "$HOME/.config/baton/root" 2>/dev/null)" ""
+
+# =============================================================================================
+echo "freshness (claude-code): the three versions, through the seam"
+
+# A marketplace clone whose origin advertises 2.0.0, and an install record saying what is installed.
+PH="$HOME/.claude/plugins"; MSRC="$TMP/mkt-src"; mkdir -p "$MSRC/.claude-plugin" "$MSRC/baton/.claude-plugin" "$PH"
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+echo '{"plugins":[{"name":"baton","source":"./baton","version":"2.0.0"}]}' >"$MSRC/.claude-plugin/marketplace.json"
+echo '{"version":"2.0.0"}' >"$MSRC/baton/.claude-plugin/plugin.json"
+git init -q -b main "$MSRC" && git -C "$MSRC" add -A && git -C "$MSRC" commit -qm init
+git clone -q "$MSRC" "$PH/marketplaces/maestro"
+_rec() { jq -n --arg v "$1" '{plugins: {"baton@maestro": [{scope: "user", version: $v}]}}' >"$PH/installed_plugins.json"; }
+_fr() { "$AGENT" --context - freshness --no-fetch "$@" <<<"$CTX_CC"; }
+
+OUT="$(_fr)"; RC=$?
+_eq "nothing installed → not-installed, with the install command" \
+    "$RC $(jq -c '[.state, .action, .command, .latest]' <<<"$OUT")" '0 ["not-installed","install","claude plugins install baton@maestro","2.0.0"]'
+_rec 1.0.0
+_eq "installed behind the channel → update-available" "$(_fr | jq -c '[.state, .installed, .latest]')" '["update-available","1.0.0","2.0.0"]'
+_rec 2.0.0
+_eq "installed at the channel, running an older copy → restart-needed" \
+    "$(_fr --running 1.9.0 | jq -c '[.state, .running]')" '["restart-needed","1.9.0"]'
+_eq "all three agree → current" "$(_fr --running 2.0.0 | jq -r .state)" current
+_eq "run from a working clone: running is unknown, and it says so" \
+    "$(_fr | jq -c '[.running, (.warnings[0] | test("working clone"))]')" '["",true]'
+git -C "$PH/marketplaces/maestro" checkout -qb parked
+OUT="$(_fr --running 2.0.0)"
+_eq "a marketplace parked on a branch: LATEST still from origin" "$(jq -r .latest <<<"$OUT")" 2.0.0
+_has "…and it warns" "$(jq -r '.warnings[0]' <<<"$OUT")" "is checked out on 'parked', not 'main'"
+_eq "--format env: the names align eval's" \
+    "$(_fr --running 2.0.0 --format env | sed 's/=.*//' | tr '\n' ' ')" \
+    "export RUNNING_VERSION export INSTALLED_VERSION export LATEST_VERSION export PLUGIN_STATE export PLUGIN_ACTION export PLUGIN_COMMAND export PLUGIN_WARNINGS "
+( eval "$(_fr --running 2.0.0 --format env)"; _eq "…and eval gives the values back" "$PLUGIN_STATE|$LATEST_VERSION|$(printf '%s' "$PLUGIN_WARNINGS" | head -c 25)" "current|2.0.0|Marketplace 'maestro' is " )
+_fr --format yaml >/dev/null 2>&1; _eq "an unknown --format → exit 1" "$?" 1
+rm -rf "$PH"
 
 # =============================================================================================
 echo "backend selection"
@@ -188,6 +222,7 @@ case "$1" in
   env)         jq -cn '{type: env.BATON_AGENT_TYPE, config: (env.BATON_AGENT_CONFIG | fromjson), root: env.BATON_ROOT}' ;;
   launch-argv) shift; printf '%s\n' "$*" >"$FAKE_ARGS"; printf '%s\n' "$FAKE_OUT" ;;
   resume-argv) exit 4 ;;
+  freshness)   printf '%s\n' "$FAKE_OUT" ;;
 esac
 FAKE
 FA="$TMP/fake/scripts/agent.sh"; export FAKE_ARGS="$TMP/fake.args"
@@ -204,6 +239,16 @@ for BADOUT in '["a"]' '{"argv":[],"args":[]}' '{"argv":["a",""],"args":[]}' '{"a
   _eq "a malformed launch object is refused: $BADOUT" "$RC/$OUT" "1/"
 done
 "$FA" --context - resume-argv x <<<"$CTX_FAKE" >/dev/null 2>&1; _eq "a backend's exit 4 reaches the caller" "$?" 4
+GOOD='{"running":"","installed":"1","latest":"1","state":"current","action":"none","command":"","warnings":[]}'
+for BADOUT in "$(jq -c '.state = "fine"' <<<"$GOOD")" "$(jq -c '.action = "panic"' <<<"$GOOD")" \
+              "$(jq -c 'del(.latest)' <<<"$GOOD")" "$(jq -c '.warnings = "x"' <<<"$GOOD")" 'nope' ''; do
+  OUT="$(FAKE_OUT="$BADOUT" "$FA" --context - freshness <<<"$CTX_FAKE" 2>/dev/null)"; RC=$?
+  _eq "a malformed freshness object is refused: $BADOUT" "$RC/$OUT" "1/"
+done
+QUOTED="$(jq -c '.command = "say '"'"'hi'"'"' && x=$(y)" | .warnings = ["a b", "c'"'"'d"]' <<<"$GOOD")"
+( eval "$(FAKE_OUT="$QUOTED" "$FA" --context - freshness --format env <<<"$CTX_FAKE")"
+  _eq "--format env survives quotes, \$( and newlines" "$PLUGIN_COMMAND|$PLUGIN_WARNINGS" "say 'hi' && x=\$(y)|a b
+c'd" )
 
 # =============================================================================================
 echo "the schema lists exactly the backends that exist"

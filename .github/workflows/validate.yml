@@ -315,7 +315,8 @@ jobs:
       # launch objects are run as-is. These tests pin that claude-code launches exactly what baton
       # ran before the seam, that a malformed launch object never reaches a caller, that the
       # `--format sh` line re-splits to exactly argv, and that the schema's agent.type enum lists
-      # the backends that exist. `claude` is stubbed; zsh covers shell/baton.zsh's home command.
+      # the backends that exist, and `freshness`'s object and env rendering. `claude` is stubbed;
+      # zsh covers shell/baton.zsh's home command.
       - name: Install zsh
         run: sudo apt-get install -y --no-install-recommends zsh
 
@@ -327,6 +328,14 @@ jobs:
       # skill relying on $ARGUMENTS. `kiro-cli` is stubbed.
       - name: the kiro backend and installer
         run: bash baton/scripts/test-agent-kiro.sh
+
+      # Only an agent's own backend runs its CLI (`claude`, `kiro-cli`): the CLAUDE.md rule, as
+      # tracker.sh is for `bd`. Scans shell files and the fenced code in skills/ and references/.
+      # The self-test pins the detector, so a scan that silently matches nothing cannot pass.
+      - name: no direct agent CLI calls outside the seam
+        run: |
+          bash baton/scripts/test-agent-calls.sh --self-test
+          bash baton/scripts/test-agent-calls.sh
 
   json-reemit:
     name: JSON re-emit

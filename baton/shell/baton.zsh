@@ -77,9 +77,9 @@ _baton_home_cmd() {
   if [[ -n "$cmd" ]]; then
     print -r -- "$cmd"
   elif (( dangerous )); then
-    print -r -- 'claude --dangerously-skip-permissions "run baton:session-start"'
+    print -r -- 'claude --dangerously-skip-permissions "run baton:session-start"'   # agent-seam: allow (a baton too old to have agent.sh)
   else
-    print -r -- 'claude "run baton:session-start"'
+    print -r -- 'claude "run baton:session-start"'   # agent-seam: allow (a baton too old to have agent.sh)
   fi
 }
 
