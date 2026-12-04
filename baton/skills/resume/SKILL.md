@@ -128,7 +128,8 @@ judgement. Instead:
    notes that are all non-blocking. When it is unclear which side a finding falls on, that is the
    reviewer's call: ask.
 6. **Posting a review goes through `pr-review.sh post`, and nothing else.** Never regex a
-   free-form draft into `gh` at post time, and never call `gh api …/reviews` by hand. Draft the
+   free-form draft into the forge at post time, and never post a review by hand (`gh api …/reviews`,
+   `forge.sh review-post`). Draft the
    review as an exact payload, and when the draft is shown to the user stamp it with the time.
    Notes headed for the linked ticket travel in the same payload as `ticket_notes`, a helper key
    `post` strips before sending (Markdown, exactly as they'll be posted):
@@ -222,9 +223,9 @@ to "carry on as normal", never to an untaken branch below.
 "nothing done yet" — opposite situations wanting opposite responses — so reading it directly
 sends a resumed session down a chain of manual re-derivation (observed on `jbh-5no`: an empty
 range, then a second comparison against `origin/main`, then a `gh pr view`, to learn what one
-call answers). The helper prefers `gh pr view` over ancestry for the reason `baton:finish`
+call answers). The helper prefers the forge's PR state over ancestry for the reason `baton:finish`
 documents — `git branch --merged` false-negatives on squash and rebase merges — and falls back
-to ancestry when there is no PR, or when `gh` is missing or unauthenticated. That fallback is
+to ancestry when there is no PR, or when the forge cannot be asked (`gh` missing or logged out). That fallback is
 never fatal; `$MERGE_SIGNAL` (`pr` / `ancestry` / `none`) and `$GH_STATUS` say which signal
 actually answered, so report it whenever it wasn't `pr`.
 

@@ -39,6 +39,10 @@ That seam is now `baton/scripts/tracker.sh` + `baton/scripts/tracker/<type>.sh`,
 `baton/references/tracker.md`. **No skill may call `bd`** — the one deliberate exception is
 `baton:beads`, which *is* the beads backend's own audit skill.
 
+The same holds for the forge: PRs are read and written through `baton/scripts/forge.sh` +
+`baton/scripts/forge/<type>.sh` (`baton/references/forge.md`). **No skill or script may call `gh`**
+except `forge/github.sh`; `baton/scripts/test-forge.sh` enforces it.
+
 ## Conventions
 
 - **Always use a PR. Never push directly to `main`.** Branch, open a PR, merge it — even for a

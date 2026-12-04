@@ -322,6 +322,23 @@ jobs:
       - name: agent.sh dispatch, launch objects and the claude-code backend
         run: bash baton/scripts/test-agent.sh
 
+  forge:
+    name: Forge seam
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # scripts/forge.sh is the one place baton learns which forge holds its PRs, and
+      # scripts/forge/github.sh is the only file allowed to run `gh`. These tests pin the
+      # selection (and the schema's integration.forge enum), the lowercase change object GitHub's
+      # vocabulary is mapped into, the 3/5/6 exit statuses merge-state.sh's no-pr/error/unavailable
+      # depend on, the clone-based repo resolution for forks, and a lint that fails on any `gh`
+      # call outside the backend. `gh` is stubbed.
+      - name: forge.sh dispatch, the github backend, and no gh outside it
+        run: |
+          git config --global init.defaultBranch main
+          bash baton/scripts/test-forge.sh
+
   json-reemit:
     name: JSON re-emit
     runs-on: ubuntu-latest

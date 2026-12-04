@@ -1,5 +1,5 @@
 ---
-description: Open (or report) the PR for the current task — runs any context-specific hooks.worker.pre_pr hook, a documentation pass, then creates the PR via gh pr create. The customizable pre-PR extension point. Never merges here (even for autonomous-safe leaves) — that's baton:finish's job. Refuses on a `pr-review` leaf: that PR belongs to its author.
+description: Open (or report) the PR for the current task — runs any context-specific hooks.worker.pre_pr hook, a documentation pass, then creates the PR through the forge seam (forge.sh change-create). The customizable pre-PR extension point. Never merges here (even for autonomous-safe leaves) — that's baton:finish's job. Refuses on a `pr-review` leaf: that PR belongs to its author.
 argument-hint: "[title] [--draft]"
 allowed-tools: Bash(*), Read, Edit
 ---
@@ -19,6 +19,7 @@ _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 RESOLVER="$BATON/scripts/resolve-context.sh"
 CTX="$("$RESOLVER")" || { echo "$CTX"; exit 1; }
 TRK="$BATON/scripts/tracker.sh"
+FORGE="$BATON/scripts/forge.sh"
 WS="$(jq -r '._workspace' <<<"$CTX")"
 GUIDE="$WS/$(jq -r '.guidance // "guidance.md"' <<<"$CTX")"
 ```
@@ -49,7 +50,9 @@ Read `$GUIDE` and honor it.
 
 `tracker.sh` is the one seam to the task tracker — `task_tracking.type` picks the backend behind
 it, and it pins the tracker location per call, so nothing here needs `BEADS_DIR`. Never call `bd`
-directly; the verb set is documented in `../../references/tracker.md`.
+directly; the verb set is documented in `../../references/tracker.md`. `forge.sh` is the same
+kind of seam to the forge that holds PRs (`integration.forge`, default GitHub): never call `gh`
+directly; see `../../references/forge.md`.
 
 If `LEAF` resolved, check its labels (`"$TRK" get "$LEAF" | jq -r '.labels[]'`) for
 `autonomous-safe`. This
@@ -70,12 +73,15 @@ their explicit go-ahead.
 
 ```bash
 git fetch origin --quiet
-BR="$(git rev-parse --abbrev-ref HEAD)"    # a git ref, not an identity — gh never parses it
-gh pr view "$BR" --json url,state 2>/dev/null
+BR="$(git rev-parse --abbrev-ref HEAD)"    # a git ref, not an identity — the forge never parses it
+PR="$("$FORGE" change-get "$BR")"; RC=$?   # 3 = this branch has no PR
+[ "$RC" -eq 0 ] && jq -r '"\(.state) \(.url)"' <<<"$PR"
 ```
 
-If one exists and is `OPEN`, report its URL and stop — don't open a duplicate. (A `MERGED` or
-`CLOSED` result means the branch moved on since; treat as "no open PR" and continue.)
+If one exists and is `open`, report its URL and stop — don't open a duplicate. (A `merged` or
+`closed` result means the branch moved on since; treat as "no open PR" and continue, as for exit
+3.) Exit 5 or 6 means the forge could not be asked (logged out, offline, `gh` not installed): say
+so and stop, since a PR may already exist.
 
 Then check there is actually something to open a PR *for*:
 
@@ -83,7 +89,7 @@ Then check there is actually something to open a PR *for*:
 git rev-list --count "origin/HEAD..$BR" 2>/dev/null || git rev-list --count "origin/main..$BR"
 ```
 
-If that's `0`, `gh pr create` will fail with "No commits between…" — but the interesting case is
+If that's `0`, `change-create` will fail with "No commits between…" — but the interesting case is
 the one where that's *correct*: a task whose work legitimately happened outside the repo (a REST
 API against a live system, a cluster, an external service) has nothing to put in a PR and never
 will. Don't manufacture a commit to have something to open. Say so and send the user to
@@ -112,7 +118,7 @@ the bead's title/description, into a PR body. Use `$ARGUMENTS` as the title if g
 one from the top commit or the bead title. Pass `--draft` through if present in `$ARGUMENTS`.
 
 ```bash
-gh pr create --title "<title>" --body "<body>" ${DRAFT:+--draft}
+"$FORGE" change-create --title "<title>" --body "<body>" ${DRAFT:+--draft} | jq -r .url
 ```
 
 Report the resulting URL. Do not merge it here, even for an `autonomous-safe` leaf — merging is
@@ -124,7 +130,7 @@ non-autonomous leaf, merging stays a separate, explicit step the user asks for.
 If `LEAF` resolved, record on the task that this branch now has a PR:
 
 ```bash
-PR_NUM="$(gh pr view "$BR" --json number -q .number 2>/dev/null)"
+PR_NUM="$("$FORGE" change-get "$BR" 2>/dev/null | jq -r '.number // empty')"
 [ -n "$LEAF" ] && "$TRK" update-branch "$LEAF" "$BR" status=pr-open ${PR_NUM:+pr="$PR_NUM"}
 # Declared state (references/declared-state.md): the work is out for review. Best-effort.
 PR_ON=""; [ -n "$PR_NUM" ] && PR_ON="PR #$PR_NUM"

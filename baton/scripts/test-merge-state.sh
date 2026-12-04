@@ -152,7 +152,7 @@ git -C "$TMP/rev" config remote.upstream.gh-resolved base
 export GH_KNOWS_REPO=them/rev
 : >"$GH_LOG"
 OUT="$(PATH="$STUBBIN:$PATH" bash "$MS" --repo "$TMP/rev" --branch review/9-main --pr 9 --format env 2>/dev/null)"
-_eq "no owner prefix on a number"        "$(grep -c '^pr view 9 --json .* --repo them/rev' "$GH_LOG")/$(_get "$OUT" MERGE_SIGNAL)" "1/pr"
+_eq "no owner prefix on a number"        "$(grep -c '^pr view 9 .*--repo them/rev' "$GH_LOG")/$(_get "$OUT" MERGE_SIGNAL)" "1/pr"
 OUT="$(bash "$MS" --repo "$TMP/rev" --branch review/9-main --pr 9x --format env 2>&1)"; RC=$?
 _eq "a non-number --pr is a usage error" "$RC" "1"
 

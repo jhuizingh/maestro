@@ -1,5 +1,5 @@
 ---
-description: Create a new repository for the active context — proposes a name using the context's new_repo_prefix, requires your signoff, creates it under the context's GitHub owner, and registers it as a member repo so context auto-detection picks it up.
+description: Create a new repository for the active context — proposes a name using the context's new_repo_prefix, requires your signoff, creates it on the context's forge under its owner (github.owner), and registers it as a member repo so context auto-detection picks it up.
 argument-hint: "<short-name>"
 allowed-tools: Bash(*), Read, Edit
 ---
@@ -22,6 +22,7 @@ OWNER="$(jq -r '.github.owner' <<<"$CTX")"
 PREFIX="$(jq -r '.github.new_repo_prefix // ""' <<<"$CTX")"
 CODE_ROOT="$(jq -r '.code_root // "~/code"' <<<"$CTX" | sed "s|^~|$HOME|")"
 WS="$(jq -r '._workspace' <<<"$CTX")"
+FORGE="$BATON/scripts/forge.sh"   # the forge seam (references/forge.md): never call gh directly
 ```
 
 ### Step 2 — Propose the name + get signoff
@@ -35,7 +36,8 @@ final name before creating anything). Let the user amend it.
 After signoff:
 ```bash
 NAME="<confirmed name>"
-gh repo create "$OWNER/$NAME" --private --clone "$CODE_ROOT/$NAME"   # ask public vs private
+REPO="$("$FORGE" repo-resolve --owner "$OWNER" --name "$NAME" | jq -r .repo)"   # adds github.host
+"$FORGE" repo-create "$REPO" --private --clone "$CODE_ROOT/$NAME"   # ask: --private or --public
 cd "$CODE_ROOT/$NAME" && git commit --allow-empty -m "Initial commit" && git push -u origin HEAD
 ```
 Ask public vs private (default private). If the user prefers a different visibility or an initial

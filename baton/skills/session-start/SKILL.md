@@ -153,7 +153,8 @@ Read `startup_tasks` from the context and execute each, in order. Built-in task 
   — and asks the one per-worktree question, if any worktree needs a yes — when it lands. Pass
   `--inline` through (a `cleanup --inline` entry) to run the scan in the foreground instead.
 - **`status`** — print a short status: in-progress tasks (`"$TRK" list --status in_progress`),
-  ready work (`"$TRK" ready`), open PRs awaiting your review (`gh pr list` across member repos),
+  ready work (`"$TRK" ready`), open PRs awaiting your review (`"$BATON/scripts/forge.sh" change-list --review-requested-me
+  --dir <repo>` for each member repo, never `gh` directly),
   the tracker's sync line from `align` (or `"$TS" check` if `align` did not run), and a one-line
   suggestion for what to pick up next. This is the context-wide survey, **not**
   `baton:status` — that skill reports on the one task belonging to the worktree it's run in, and
