@@ -542,7 +542,7 @@ rendered by `agent.sh`. `plugin-freshness.sh` moved to `scripts/freshness/claude
 compares the installed power with the clone's origin default branch. `align` runs `update` then
 `freshness` for every agent. 1g was done in K3. 1h: the CLAUDE.md rule, enforced by
 `test-agent-calls.sh` (shell files, and fenced code in skills and references, for `claude` and
-`kiro-cli`; fermata excepted until 4e).
+`kiro-cli`; fermata's Rust too since 4e).
 
 **Status (K4, `jbh-loe6.4`, baton 0.37.0).** The release is in: `hooks.json` runs `hooks/run
 claude-code session-start | pre-tool`, and the three shell hooks are deleted. The hook tests run
@@ -645,6 +645,20 @@ needed if someone wants a mix. Per-task override only if asked for.
 - 4f The kiro decoder (`baton-hook kiro …`) from Appendix A, registered in `~/.kiro/hooks`.
 - 4g fermata typing into panes: per-agent delivery rules. For kiro, a reply typed into a busy
   pane steers the current turn (Appendix A), so fermata waits for `idle` before sending.
+
+**Status (4e and 4g, `jbh-ljp4.3`, fermata 0.4.0, baton 0.40.0).** Done. fermata watches the state
+directory and reads it through `baton-state` (`fermata/src/state.rs`). `fermata/hooks` is
+deleted: the plugin is an empty shell at 0.4.0 whose description says to uninstall it, and
+`fermata hook` is a no-op. fermata keeps no session records: names live in its own
+`names.json`, and closed sessions are the state directory's ended or dead ones. The jobs its
+hooks did (delivery receipts, answers to mirrored questions, turn records, posing a task
+session's question) now run from the event logs, from a saved offset per log. Workers come from
+`worker-start`/`worker-stop` events, so the `subagents/*.meta.json` scan is gone; a transcript
+is read only through a session's pointer (or its workers' files beside it). Relaunch runs
+`agent.sh resume-argv`, and `test-agent-calls.sh` now checks fermata's Rust. Delivery: Claude
+Code queues text typed while it works and takes `C-u`; kiro, and any agent with no row yet, is
+held until idle and never sent `C-u` (whether `C-u` is safe in kiro is unverified, so it is not
+used). Not verified live: a kiro session's state file waits for the decoder (4f).
 
 **The release that requires the binary** switches `hooks.json` to it (4c): 0.37.0, in K4 (planned
 as 1.0.0; see *Versioning* in §4.2). Retiring fermata's hooks (4e) was planned for it too, but

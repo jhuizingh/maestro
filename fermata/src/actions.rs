@@ -1,9 +1,9 @@
-//! Session actions: describe, close, reopen, snapshot save/restore, and the dead-session sweep.
+//! Session actions: describe, close, reopen, snapshot save/restore, and the minute's cleanup.
 //! Live effects go through `System` so tests (and --dry-run) never touch real processes.
 use crate::log;
 use crate::model::Session;
 use crate::panes::{self, PaneTable, Use};
-use crate::store::{Kind, Store, valid_id};
+use crate::store::{Store, valid_id};
 use crate::util::run_cmd;
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
@@ -27,6 +27,8 @@ pub trait System: Send + Sync {
     fn launch(&self, session: &str, dir: &str, cmd: &str) -> Result<()>;
     /// Run a user-configured command line with `sh -c` (`FERMATA_RELAUNCH`).
     fn sh(&self, cmd: &str) -> Result<()>;
+    /// The command that reopens session `id` of `agent` in `dir`: baton's `resume-argv`.
+    fn resume_cmd(&self, agent: &str, context: &str, id: &str, dir: &str) -> Result<String>;
 }
 
 pub struct RealSystem;
@@ -118,6 +120,16 @@ impl System for RealSystem {
         }
         Ok(())
     }
+
+    fn resume_cmd(&self, agent: &str, context: &str, id: &str, dir: &str) -> Result<String> {
+        let baton =
+            crate::baton::locate_baton().ok_or_else(|| anyhow::anyhow!("baton not found"))?;
+        // Without the context the backend misses its own settings, but can still resume.
+        let ctx = (!context.is_empty())
+            .then(|| crate::baton::resolve_context(&baton, context).ok())
+            .flatten();
+        crate::baton::resume_command(&baton, ctx.as_deref(), agent, id, dir)
+    }
 }
 
 /// Records what it would do; used for --dry-run and in tests.
@@ -166,6 +178,9 @@ impl System for FakeSystem {
         self.rec(format!("sh {cmd}"));
         Ok(())
     }
+    fn resume_cmd(&self, agent: &str, _: &str, id: &str, dir: &str) -> Result<String> {
+        Ok(format!("env BATON_SESSION_DIR={dir} {agent}-resume {id}"))
+    }
 }
 
 /// --dry-run: real read-only probes (ps, has-session), recorded no-ops for everything else.
@@ -200,10 +215,17 @@ impl System for DryRunSystem {
     fn sh(&self, cmd: &str) -> Result<()> {
         self.rec.sh(cmd)
     }
+    fn resume_cmd(&self, agent: &str, context: &str, id: &str, dir: &str) -> Result<String> {
+        RealSystem.resume_cmd(agent, context, id, dir)
+    }
 }
+
+/// Reads the live sessions; a seam so tests choose them.
+pub type Live = Box<dyn Fn() -> Vec<Session> + Send + Sync>;
 
 pub struct Actions {
     pub store: Store,
+    pub live: Live,
     /// `FERMATA_RELAUNCH`: how to start a session whose tmux session is gone (see `relaunch`).
     pub relaunch: Option<String>,
     pub sys: Arc<dyn System>,
@@ -211,11 +233,9 @@ pub struct Actions {
     pub dry_run: bool,
 }
 
-/// How old an unparseable live record must be before the sweep removes it.
-const SWEEP_UNREADABLE_AGE: Duration = Duration::from_secs(3600);
-
-fn is_claude(name: &str) -> bool {
-    name.contains("claude") || name.contains("node")
+/// Whether a process name is an agent's: guards a kill against pid reuse.
+fn is_agent(name: &str) -> bool {
+    ["claude", "node", "kiro"].iter().any(|a| name.contains(a))
 }
 
 /// Single-quote `s` for `sh`.
@@ -233,6 +253,11 @@ pub fn fill_relaunch(tpl: &str, session: &str, worktree: &str, id: &str) -> Stri
 /// One live session in a snapshot. Field names match ccmon's snapshots, which still restore.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SnapEntry {
+    /// The session's agent; older snapshots have none, and were all Claude Code.
+    #[serde(default = "claude_code")]
+    pub agent: String,
+    #[serde(default)]
+    pub context: String,
     pub tmux_session: String,
     pub worktree: String,
     #[serde(default)]
@@ -253,16 +278,52 @@ pub struct SnapFile {
     pub sessions: Vec<SnapEntry>,
 }
 
-/// `claude --resume <id>` inside a login shell that stays open afterwards.
-pub fn resume_cmd(session_id: &str) -> String {
+fn claude_code() -> String {
+    "claude-code".into()
+}
+
+/// `cmd` inside a login shell that stays open afterwards.
+pub fn in_shell(cmd: &str) -> String {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-    format!("{shell} -lc 'claude --resume {session_id}; exec {shell} -l'")
+    format!(
+        "{shell} -lc {}",
+        sh_quote(&format!("{cmd}; exec {shell} -l"))
+    )
+}
+
+/// What a session needs to be relaunched.
+pub struct Relaunch<'a> {
+    pub name: &'a str,
+    pub worktree: &'a str,
+    pub id: &'a str,
+    pub agent: &'a str,
+    pub context: &'a str,
+}
+
+/// The minute's cleanup: sync mirrored questions, prune old deliveries and turn records.
+pub fn cleanup(store: &Store, dry_run: bool) -> Result<Vec<String>> {
+    if dry_run {
+        return Ok(vec![
+            "dry-run: would sync prompts and prune old records".into(),
+        ]);
+    }
+    let mut out = crate::prompts::sync_real(store, true)?;
+    let n = crate::delivery::prune(store);
+    if n > 0 {
+        out.push(format!("pruned {n} delivery record(s)"));
+    }
+    let n = crate::turns::prune(store);
+    if n > 0 {
+        out.push(format!("pruned {n} turn record(s)"));
+    }
+    Ok(out)
 }
 
 impl Actions {
     pub fn new(dry_run: bool) -> Self {
         Self {
             store: Store::open(),
+            live: Box::new(crate::sessions::live_sessions),
             relaunch: std::env::var("FERMATA_RELAUNCH")
                 .ok()
                 .filter(|v| !v.trim().is_empty()),
@@ -275,11 +336,7 @@ impl Actions {
         }
     }
 
-    fn kind(s: &Session) -> Kind {
-        if s.closed { Kind::Closed } else { Kind::Live }
-    }
-
-    /// Set `description` in the session's (or closed record's) JSON, keeping other fields.
+    /// Name the session (fermata's own label), or clear its name.
     pub fn describe(&self, s: &Session, desc: &str) -> Result<String> {
         if !valid_id(&s.session_id) {
             bail!("bad session id {:?}", s.session_id);
@@ -291,18 +348,12 @@ impl Actions {
                 s.session_id
             ));
         }
-        let d = desc.trim().to_string();
-        let found = self.store.update(Self::kind(s), &s.session_id, |r| {
-            r.insert("description".into(), d.into());
-        })?;
-        if !found {
-            bail!("no record for {}", s.session_id);
-        }
+        self.store.set_name(&s.session_id, desc)?;
         Ok(format!("description set for {}", short(&s.session_id)))
     }
 
-    /// Save+close: write `closed/<id>.json`, kill the claude pid, optionally the pane,
-    /// and drop the live session file.
+    /// Kill the session's agent and, optionally, its pane. Its state file then says it ended
+    /// (or its dead pid does), which moves it to the closed list.
     pub fn close(&self, s: &Session, kill_pane: bool) -> Result<String> {
         if s.closed {
             bail!("already closed");
@@ -310,34 +361,18 @@ impl Actions {
         if !valid_id(&s.session_id) {
             bail!("bad session id {:?}", s.session_id);
         }
-        let serde_json::Value::Object(rec) = serde_json::json!({
-            "session_id": s.session_id,
-            "description": s.description.clone().unwrap_or_default(),
-            "worktree": s.worktree,
-            "branch": s.branch.clone().unwrap_or_default(),
-            "tmux_session": s.tmux_session.clone().unwrap_or_default(),
-            "closed_at": crate::store::now(),
-        }) else {
-            unreachable!()
-        };
         let mut parts = vec![];
-        if self.dry_run {
-            parts.push(format!("dry-run: would save closed/{}.json", s.session_id));
-        } else {
-            self.store.write(Kind::Closed, &s.session_id, &rec)?;
-            parts.push("record saved".into());
-        }
-        // Resolve the pane while claude still runs in it: afterwards there is no pid to match.
+        // Resolve the pane while the agent still runs in it: afterwards there is no pid to match.
         let pane = kill_pane.then(|| {
             match s.claude_pid.and_then(|p| self.sys.process_name(p)) {
-                Some(n) if is_claude(&n) => {}
-                _ => bail!("claude is not running, so its pane cannot be identified"),
+                Some(n) if is_agent(&n) => {}
+                _ => bail!("the agent is not running, so its pane cannot be identified"),
             }
             panes::resolve(&self.sys.pane_table()?, s, Use::Destroy)
         });
         match s.claude_pid {
             Some(pid) => match self.sys.process_name(pid) {
-                Some(n) if is_claude(&n) => {
+                Some(n) if is_agent(&n) => {
                     if self.dry_run {
                         self.sys.kill_pid(pid);
                         parts.push(format!("would kill {pid} ({n})"));
@@ -347,7 +382,7 @@ impl Actions {
                         parts.push(format!("{pid} still running"));
                     }
                 }
-                Some(n) => parts.push(format!("pid {pid} is {n:?}, not claude; left alone")),
+                Some(n) => parts.push(format!("pid {pid} is {n:?}, not an agent; left alone")),
                 None => parts.push(format!("pid {pid} not running")),
             },
             None => parts.push("no pid recorded".into()),
@@ -361,34 +396,40 @@ impl Actions {
             Some(Err(e)) => parts.push(format!("pane left open: {e}")),
             None => {}
         }
-        if !self.dry_run {
-            self.store.remove(Kind::Live, &s.session_id);
-        }
         Ok(parts.join("; "))
     }
 
-    /// Start `claude --resume <id>` in `worktree`: a new window when tmux session `name` exists,
-    /// else `FERMATA_RELAUNCH` if set, else a new detached session called `name`.
+    /// Start the agent's resume command in `worktree`: a new window when tmux session `name`
+    /// exists, else `FERMATA_RELAUNCH` if set, else a new detached session called `name`.
     /// Returns how it was launched.
-    fn relaunch(&self, name: &str, worktree: &str, id: &str) -> Result<String> {
-        if self.sys.tmux_session_exists(name) {
-            self.sys.launch(name, worktree, &resume_cmd(id))?;
-            return Ok(format!("new window in tmux {name}"));
+    fn relaunch(&self, r: &Relaunch) -> Result<String> {
+        let agent = if r.agent.is_empty() {
+            "claude-code"
+        } else {
+            r.agent
+        };
+        let resume = || -> Result<String> {
+            Ok(in_shell(
+                &self.sys.resume_cmd(agent, r.context, r.id, r.worktree)?,
+            ))
+        };
+        if self.sys.tmux_session_exists(r.name) {
+            self.sys.launch(r.name, r.worktree, &resume()?)?;
+            return Ok(format!("new window in tmux {}", r.name));
         }
         match &self.relaunch {
             Some(tpl) => {
-                self.sys.sh(&fill_relaunch(tpl, name, worktree, id))?;
-                Ok(format!("FERMATA_RELAUNCH for {name}"))
+                self.sys.sh(&fill_relaunch(tpl, r.name, r.worktree, r.id))?;
+                Ok(format!("FERMATA_RELAUNCH for {}", r.name))
             }
             None => {
-                self.sys.launch(name, worktree, &resume_cmd(id))?;
-                Ok(format!("new session {name}"))
+                self.sys.launch(r.name, r.worktree, &resume()?)?;
+                Ok(format!("new session {}", r.name))
             }
         }
     }
 
-    /// Relaunch a closed session with `claude --resume <id>`. The session-start hook
-    /// removes the closed record once the session starts.
+    /// Relaunch a closed session through its agent's resume command.
     pub fn reopen(&self, s: &Session) -> Result<String> {
         if !valid_id(&s.session_id) {
             bail!("bad session id");
@@ -401,7 +442,13 @@ impl Actions {
             .clone()
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| format!("resume-{}", short(&s.session_id)));
-        let how = self.relaunch(&name, &s.worktree, &s.session_id)?;
+        let how = self.relaunch(&Relaunch {
+            name: &name,
+            worktree: &s.worktree,
+            id: &s.session_id,
+            agent: &s.agent,
+            context: &s.context,
+        })?;
         Ok(format!(
             "{}reopened {} ({how})",
             if self.dry_run {
@@ -417,19 +464,20 @@ impl Actions {
         self.store.root.join("snapshots")
     }
 
-    /// Every live session whose claude still runs and that has a worktree and tmux session.
+    /// Every live session whose agent still runs and that has a worktree and tmux session.
     pub fn snapshot_entries(&self) -> Vec<SnapEntry> {
-        self.store
-            .sessions(Kind::Live)
+        (self.live)()
             .into_iter()
             .filter(|s| {
                 s.claude_pid.is_some_and(|p| {
-                    self.sys.pid_exists(p) && self.sys.process_name(p).is_none_or(|n| is_claude(&n))
+                    self.sys.pid_exists(p) && self.sys.process_name(p).is_none_or(|n| is_agent(&n))
                 })
             })
             .filter_map(|s| {
                 let tmux_session = s.tmux_session.filter(|t| !t.is_empty())?;
                 (!s.worktree.is_empty()).then_some(SnapEntry {
+                    agent: s.agent,
+                    context: s.context,
                     tmux_session,
                     worktree: s.worktree,
                     branch: s.branch,
@@ -467,26 +515,23 @@ impl Actions {
         Ok(format!("snapshot of {n} session(s) saved ({name})"))
     }
 
-    /// The latest snapshot: the root's, else ccmon's (`<legacy>/snapshots/latest.json`).
+    /// The latest snapshot.
     pub fn latest_snapshot(&self) -> Result<(PathBuf, SnapFile)> {
-        let mut dirs = vec![self.snap_dir()];
-        dirs.extend(self.store.legacy.iter().map(|l| l.join("snapshots")));
-        for d in dirs {
-            let p = d.join("latest.json");
-            if let Ok(txt) = std::fs::read_to_string(&p) {
-                let f: SnapFile = serde_json::from_str(&txt)
-                    .map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?;
-                return Ok((p, f));
-            }
-        }
-        bail!("no snapshot saved yet")
+        let p = self.snap_dir().join("latest.json");
+        let Ok(txt) = std::fs::read_to_string(&p) else {
+            bail!("no snapshot saved yet")
+        };
+        let f: SnapFile =
+            serde_json::from_str(&txt).map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?;
+        Ok((p, f))
     }
 
     /// Relaunch every session in `file` that is not running. A tmux session that
     /// already existed is skipped; a second entry for a session this restore created gets a
     /// window in it.
     pub fn snapshot_restore(&self, file: &SnapFile) -> Result<String> {
-        let live: std::collections::HashSet<String> = self.store.live_ids().into_iter().collect();
+        let live: std::collections::HashSet<String> =
+            (self.live)().into_iter().map(|s| s.session_id).collect();
         let mut created = std::collections::HashSet::new();
         let (mut launched, mut skipped, mut failed) = (0, vec![], vec![]);
         for e in &file.sessions {
@@ -508,7 +553,14 @@ impl Actions {
                 skipped.push(format!("{} ({w})", e.tmux_session));
                 continue;
             }
-            match self.relaunch(&e.tmux_session, &e.worktree, id) {
+            let r = Relaunch {
+                name: &e.tmux_session,
+                worktree: &e.worktree,
+                id,
+                agent: &e.agent,
+                context: &e.context,
+            };
+            match self.relaunch(&r) {
                 Ok(_) => {
                     created.insert(e.tmux_session.clone());
                     launched += 1;
@@ -528,52 +580,6 @@ impl Actions {
         }
         Ok(msg)
     }
-
-    /// End live records whose claude is gone (crashed, killed, pane closed: no session-end hook
-    /// fired), archiving named ones like session-end; drop unreadable records over an hour old.
-    pub fn sweep(&self) -> Result<Vec<String>> {
-        let mut out = vec![];
-        for s in self.store.sessions(Kind::Live) {
-            let (Some(pid), id) = (s.claude_pid, s.session_id.as_str()) else {
-                continue;
-            };
-            let gone = !self.sys.pid_exists(pid)
-                || self.sys.process_name(pid).is_some_and(|n| !is_claude(&n));
-            if !gone || !valid_id(id) {
-                continue;
-            }
-            let line = format!("{} (pid {pid} gone)", short(id));
-            if self.dry_run {
-                out.push(format!("would end {line}"));
-                continue;
-            }
-            // Re-check under the lock: a hook may have rewritten the record since it was read.
-            let ended = self.store.locked(|| {
-                let now_pid = self
-                    .store
-                    .read(Kind::Live, id)
-                    .and_then(|r| r.get("claude_pid").and_then(serde_json::Value::as_i64));
-                now_pid == Some(pid) && self.store.end(id, true)
-            })?;
-            if ended {
-                let _ = self
-                    .store
-                    .log(id, &format!("SWEPT: claude pid {pid} is gone"));
-                out.push(format!("ended {line}"));
-            }
-        }
-        if !self.dry_run {
-            out.extend(crate::prompts::settle(&self.store)?);
-        }
-        for id in self.store.unreadable_live(SWEEP_UNREADABLE_AGE) {
-            if self.dry_run {
-                out.push(format!("would remove unreadable record {}", short(&id)));
-            } else if self.store.locked(|| self.store.remove(Kind::Live, &id))? {
-                out.push(format!("removed unreadable record {}", short(&id)));
-            }
-        }
-        Ok(out)
-    }
 }
 
 fn short(id: &str) -> &str {
@@ -584,11 +590,6 @@ fn short(id: &str) -> &str {
 mod tests {
     use super::*;
 
-    fn load_dir(d: &Path, closed: bool) -> Vec<Session> {
-        let k = if closed { Kind::Closed } else { Kind::Live };
-        Store::new(d.parent().unwrap().to_path_buf(), d.join("none")).sessions(k)
-    }
-
     struct Tmp(PathBuf);
     impl Drop for Tmp {
         fn drop(&mut self) {
@@ -596,18 +597,25 @@ mod tests {
         }
     }
 
-    /// A scratch dir holding a copy of a session JSON.
-    fn scratch(name: &str) -> (Tmp, Actions, Session, Arc<FakeSystem>) {
-        let d = std::env::temp_dir().join(format!("fermata-ccmon-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(d.join("sessions")).unwrap();
+    type Shared = Arc<Mutex<Vec<Session>>>;
+
+    /// A scratch store and one live session, which the test can take away.
+    fn scratch(name: &str) -> (Tmp, Actions, Session, Arc<FakeSystem>, Shared) {
+        let d = std::env::temp_dir().join(format!("fermata-act-{name}-{}", std::process::id()));
         let wt = d.join("wt");
         std::fs::create_dir_all(&wt).unwrap();
-        let body = serde_json::json!({
-            "session_id": "abc-123", "claude_pid": 4242, "tmux_target": "scratch:1.1",
-            "tmux_session": "scratch", "worktree": wt, "branch": "main", "status": "idle",
-            "tool_calls": 7, "extra_field": "kept"
-        });
-        std::fs::write(d.join("sessions/abc-123.json"), body.to_string()).unwrap();
+        let s = Session {
+            session_id: "abc-123".into(),
+            agent: "claude-code".into(),
+            context: "ctx".into(),
+            claude_pid: Some(4242),
+            tmux_target: Some("scratch:1.1".into()),
+            tmux_session: Some("scratch".into()),
+            worktree: wt.to_string_lossy().into_owned(),
+            branch: Some("main".into()),
+            status: "idle".into(),
+            ..Default::default()
+        };
         let fake = Arc::new(FakeSystem::default());
         fake.procs.lock().unwrap().insert(4242, "claude".into());
         // claude 4242 runs under the shell of pane %8, which moved from 1.1 to 1.2.
@@ -618,14 +626,16 @@ mod tests {
             ],
             &[(4242, 80), (80, 1), (30, 1)],
         );
+        let live: Shared = Arc::new(Mutex::new(vec![s.clone()]));
+        let l2 = live.clone();
         let c = Actions {
-            store: Store::new(d.clone(), d.join("legacy")),
+            store: Store::new(d.join("root")),
+            live: Box::new(move || l2.lock().unwrap().clone()),
             relaunch: None,
             sys: fake.clone(),
             dry_run: false,
         };
-        let s = load_dir(&d.join("sessions"), false).pop().unwrap();
-        (Tmp(d), c, s, fake)
+        (Tmp(d), c, s, fake, live)
     }
 
     fn calls(f: &FakeSystem) -> Vec<String> {
@@ -633,61 +643,37 @@ mod tests {
     }
 
     #[test]
-    fn describe_keeps_other_fields() {
-        let (t, c, s, _f) = scratch("desc");
+    fn describe_names_the_session() {
+        let (_t, c, s, _f, _) = scratch("desc");
         c.describe(&s, "  new words ").unwrap();
-        let v: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(t.0.join("sessions/abc-123.json")).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(v["description"], "new words");
-        assert_eq!(v["extra_field"], "kept");
-        assert_eq!(v["tool_calls"], 7);
+        assert_eq!(c.store.names()["abc-123"], "new words");
     }
 
     #[test]
-    fn describe_moves_a_legacy_record() {
-        let (t, c, s, _f) = scratch("legacy");
-        let legacy = t.0.join("legacy/sessions");
-        std::fs::create_dir_all(&legacy).unwrap();
-        std::fs::rename(
-            t.0.join("sessions/abc-123.json"),
-            legacy.join("abc-123.json"),
-        )
-        .unwrap();
-        c.describe(&s, "moved").unwrap();
-        assert!(!legacy.join("abc-123.json").exists());
-        assert_eq!(
-            c.store.read(Kind::Live, "abc-123").unwrap()["description"],
-            "moved"
-        );
-    }
-
-    #[test]
-    fn close_records_kills_and_removes() {
-        let (t, c, s, f) = scratch("close");
+    fn close_kills_the_agent_and_its_pane() {
+        let (_t, c, s, f, _) = scratch("close");
         let msg = c.close(&s, true).unwrap();
         assert!(msg.contains("killed 4242"), "{msg}");
         assert_eq!(calls(&f), vec!["kill 4242", "kill-pane %8"]);
         assert!(msg.contains("pane scratch:1.2 (moved) closed"), "{msg}");
-        assert!(!t.0.join("sessions/abc-123.json").exists());
-        let closed = load_dir(&t.0.join("closed"), true);
-        assert_eq!(closed.len(), 1);
-        assert_eq!(closed[0].tmux_session.as_deref(), Some("scratch"));
+        // A kiro agent is an agent too.
+        let (_t, c, s, f, _) = scratch("closekiro");
+        f.procs.lock().unwrap().insert(4242, "kiro-cli".into());
+        assert!(c.close(&s, false).unwrap().contains("killed 4242"));
     }
 
     #[test]
-    fn close_refuses_non_claude_pid() {
-        let (_t, c, s, f) = scratch("pid");
+    fn close_refuses_a_pid_that_is_no_agent() {
+        let (_t, c, s, f, _) = scratch("pid");
         f.procs.lock().unwrap().insert(4242, "vim".into());
         let msg = c.close(&s, false).unwrap();
-        assert!(msg.contains("not claude"), "{msg}");
+        assert!(msg.contains("not an agent"), "{msg}");
         assert!(calls(&f).is_empty());
     }
 
     #[test]
     fn close_never_kills_a_pane_by_address_alone() {
-        let (_t, c, s, f) = scratch("nopid");
+        let (_t, c, s, f, _) = scratch("nopid");
         // No pane runs claude's process any more; the recorded address now holds a shell.
         *f.panes.lock().unwrap() = crate::panes::tests::table(
             vec![crate::panes::tests::pane(
@@ -702,8 +688,8 @@ mod tests {
         let msg = c.close(&s, true).unwrap();
         assert!(msg.contains("pane left open"), "{msg}");
         assert_eq!(calls(&f), vec!["kill 4242"]);
-        // And when claude is not running at all, the pane is left alone too.
-        let (_t, c, s, f) = scratch("dead");
+        // And when the agent is not running at all, the pane is left alone too.
+        let (_t, c, s, f, _) = scratch("dead");
         f.procs.lock().unwrap().clear();
         let msg = c.close(&s, true).unwrap();
         assert!(msg.contains("pane left open"), "{msg}");
@@ -712,18 +698,18 @@ mod tests {
 
     #[test]
     fn dry_run_writes_nothing() {
-        let (t, mut c, s, _f) = scratch("dry");
+        let (_t, mut c, s, _f, _) = scratch("dry");
         c.dry_run = true;
         c.describe(&s, "x").unwrap();
         c.close(&s, true).unwrap();
-        assert!(t.0.join("sessions/abc-123.json").exists());
-        assert!(!t.0.join("closed").exists());
+        assert!(!c.store.root.exists());
     }
 
     #[test]
-    fn reopen_paths() {
-        let (_t, mut c, mut s, f) = scratch("reopen");
+    fn reopen_goes_through_the_agent_seam() {
+        let (_t, mut c, mut s, f, _) = scratch("reopen");
         s.closed = true;
+        s.agent = "kiro".into();
         // No tmux session: a new detached session.
         let msg = c.reopen(&s).unwrap();
         assert!(
@@ -738,7 +724,15 @@ mod tests {
         c.relaunch = Some("tmuxinator start code {worktree} {session_id}".into());
         c.reopen(&s).unwrap();
         let k = calls(&f);
-        assert!(k[0].starts_with("launch scratch ") && k[0].contains("claude --resume abc-123"));
+        let want = format!(
+            "env BATON_SESSION_DIR={} kiro-resume abc-123; exec ",
+            s.worktree
+        );
+        assert!(
+            k[0].starts_with("launch scratch ") && k[0].contains(&want),
+            "{}",
+            k[0]
+        );
         assert!(k[1].starts_with("launch scratch "));
         assert_eq!(
             k[2],
@@ -751,28 +745,34 @@ mod tests {
     }
 
     #[test]
-    fn relaunch_template_quotes() {
+    fn quoting() {
         assert_eq!(
             fill_relaunch("x {session} {worktree} {session_id}", "a b", "/it's", "id"),
             r#"x 'a b' '/it'\''s' 'id'"#
+        );
+        let sh = in_shell("env 'A=b c' claude --resume x");
+        assert!(
+            sh.contains(r#"-lc 'env '\''A=b c'\'' claude --resume x; exec "#),
+            "{sh}"
         );
     }
 
     #[test]
     fn snapshot_save_then_restore() {
-        let (t, c, _s, f) = scratch("snap");
+        let (_t, c, _s, f, live) = scratch("snap");
         assert!(c.snapshot_save().unwrap().contains("1 session"));
         let (_, file) = c.latest_snapshot().unwrap();
         assert_eq!(file.sessions.len(), 1);
         assert_eq!(file.sessions[0].session_id.as_deref(), Some("abc-123"));
+        assert_eq!(file.sessions[0].agent, "claude-code");
         // Still running: skipped.
         assert!(
             c.snapshot_restore(&c.latest_snapshot().unwrap().1)
                 .unwrap()
                 .contains("skipped scratch (running)")
         );
-        // After a reboot: the record is gone, the tmux session too.
-        std::fs::remove_file(t.0.join("sessions/abc-123.json")).unwrap();
+        // After a reboot: the session is gone, the tmux session too.
+        live.lock().unwrap().clear();
         let msg = c.snapshot_restore(&c.latest_snapshot().unwrap().1).unwrap();
         assert!(msg.contains("restored 1"), "{msg}");
         assert!(calls(&f).iter().any(|c| c.starts_with("launch scratch ")));
@@ -788,78 +788,25 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_skips_dead_and_reads_ccmon_fallback() {
-        let (t, c, _s, f) = scratch("snapdead");
+    fn an_old_snapshot_restores_as_claude_code() {
+        let (t, c, _s, f, live) = scratch("snapold");
         f.procs.lock().unwrap().clear();
         assert!(c.snapshot_save().unwrap().contains("no live sessions"));
         assert!(c.latest_snapshot().is_err());
-        let legacy = t.0.join("legacy/snapshots");
-        std::fs::create_dir_all(&legacy).unwrap();
+        live.lock().unwrap().clear();
+        let dir = c.store.root.join("snapshots");
+        std::fs::create_dir_all(&dir).unwrap();
         let wt = t.0.join("wt");
         std::fs::write(
-            legacy.join("latest.json"),
+            dir.join("latest.json"),
             serde_json::json!({"created": "x", "sessions": [{
-                "tmux_session": "old", "worktree": wt, "branch": "b", "tmc_arg": "z",
-                "session_id": "def-456", "claude_pid": 1, "alive": true}]})
+                "tmux_session": "old", "worktree": wt, "branch": "b",
+                "session_id": "def-456"}]})
             .to_string(),
         )
         .unwrap();
         let msg = c.snapshot_restore(&c.latest_snapshot().unwrap().1).unwrap();
         assert!(msg.contains("restored 1"), "{msg}");
-        assert!(calls(&f)[0].contains("claude --resume def-456"));
-    }
-
-    #[test]
-    fn sweep_ends_dead_sessions() {
-        let (t, c, _s, f) = scratch("sweep");
-        // Alive: untouched.
-        assert!(c.sweep().unwrap().is_empty());
-        // pid reused by another program: ended. Unnamed, so not archived.
-        f.procs.lock().unwrap().insert(4242, "vim".into());
-        let out = c.sweep().unwrap();
-        assert_eq!(out, vec!["ended abc-123 (pid 4242 gone)"]);
-        assert!(!t.0.join("sessions/abc-123.json").exists());
-        assert!(!t.0.join("closed").exists());
-        assert!(
-            std::fs::read_to_string(c.store.log_path("abc-123"))
-                .unwrap()
-                .contains("SWEPT")
-        );
-    }
-
-    #[test]
-    fn sweep_archives_named_and_respects_dry_run() {
-        let (t, mut c, s, f) = scratch("sweepnamed");
-        c.describe(&s, "named work").unwrap();
-        f.procs.lock().unwrap().clear();
-        c.dry_run = true;
-        assert_eq!(
-            c.sweep().unwrap(),
-            vec!["would end abc-123 (pid 4242 gone)"]
-        );
-        assert!(t.0.join("sessions/abc-123.json").exists());
-        c.dry_run = false;
-        c.sweep().unwrap();
-        let closed = c.store.read(Kind::Closed, "abc-123").unwrap();
-        assert_eq!(closed["description"], "named work");
-        assert!(c.store.read(Kind::Live, "abc-123").is_none());
-    }
-
-    #[test]
-    fn sweep_keeps_records_without_pid_and_fresh_unreadable() {
-        let (t, c, _s, f) = scratch("sweepnopid");
-        f.procs.lock().unwrap().clear();
-        std::fs::write(
-            t.0.join("sessions/abc-123.json"),
-            r#"{"session_id":"abc-123","status":"idle"}"#,
-        )
-        .unwrap();
-        std::fs::write(t.0.join("sessions/eee-1.json"), "").unwrap();
-        assert!(c.sweep().unwrap().is_empty());
-        assert!(t.0.join("sessions/eee-1.json").exists());
-        assert_eq!(
-            c.store.unreadable_live(Duration::ZERO),
-            vec!["eee-1".to_string()]
-        );
+        assert!(calls(&f)[0].contains("claude-code-resume def-456"));
     }
 }

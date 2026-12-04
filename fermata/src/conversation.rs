@@ -539,6 +539,7 @@ mod tests {
             transcript: "/nope/w.jsonl".into(),
             finished: true,
             modified: None,
+            report: None,
         }];
         let s = text(&build(&j, &[], &turns::all(&t.1), Err("boom".into())));
         assert!(
@@ -622,6 +623,7 @@ mod tests {
             transcript: w.to_string_lossy().into_owned(),
             finished: true,
             modified: None,
+            report: None,
         }];
         let reply = |kind: &str, text: &str, at: &str| Reply {
             kind: kind.into(),

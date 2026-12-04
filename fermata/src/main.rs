@@ -24,12 +24,14 @@ mod panes;
 mod pr;
 mod project;
 mod prompts;
+mod react;
 mod review;
 mod routing;
 mod server;
 mod sessions;
 mod signature;
 mod sort;
+mod state;
 mod store;
 mod theme;
 mod transcript;
@@ -42,7 +44,7 @@ mod worktrees;
 use anyhow::{Result, bail};
 use std::sync::Arc;
 
-const HELP: &str = "fermata — a dashboard for orchestrated Claude Code work
+const HELP: &str = "fermata — a dashboard for baton-orchestrated agent work
 
 USAGE:
   fermata [--dry-run] [--context <name>]
@@ -57,23 +59,19 @@ USAGE:
                                  --dry-run
   fermata --dump [--task <id>]   print the joined task list (or one task + timeline and
                                  conversation) as JSON
-  fermata --dump-sessions        print live session records as JSON
+  fermata --dump-sessions        print live sessions (from baton's state directory) as JSON
   fermata --doctor               load once and report each source's health (exit 1 if degraded)
-  fermata hook <event>           Claude Code hook: read its JSON on stdin, update the session
-                                 record, always exit 0 (events: session-start, session-end,
-                                 notification, stop, subagent-stop, user-prompt-submit,
-                                 pre-tool-use, permission-request, post-tool-use,
-                                 post-tool-use-failure)
+  fermata hook <event>           retired: reads its input and exits 0 (baton's hooks write
+                                 session state now; uninstall the fermata plugin)
   fermata goto                   jump to the running fermata pane, or start fermata in a tmux
                                  session ($FERMATA_SESSION, default \"fermata\") and jump there
-  fermata cleanup [--dry-run]    end records whose claude process is gone, and clear dialogs whose
-                                 result is already in the transcript (the TUI and server do this
-                                 every minute)
+  fermata cleanup [--dry-run]    sync mirrored questions and prune old deliveries and turn
+                                 records (the TUI and server do this every minute)
   fermata snapshot save|restore|list
                                  save the running sessions; relaunch the latest snapshot's
                                  sessions that are not running; list saved snapshots
   fermata prompts sync           record questions open in task sessions as decisions, and
-                                 resolve closed ones (the hooks, TUI and server run this)
+                                 resolve closed ones (the TUI and server run this)
   fermata --version              version, git commit and build time
   fermata --help";
 
@@ -195,18 +193,9 @@ fn doctor() -> Result<bool> {
     Ok(!snap.health.iter().any(|r| r.degraded))
 }
 
-/// `fermata hook <event>`. Never fails: a broken hook must not block Claude.
-fn hook(event: Option<String>) -> ! {
-    use std::io::Read;
-    let mut input = String::new();
-    let _ = std::io::stdin().read_to_string(&mut input);
-    let event = event.unwrap_or_default();
-    let store = store::Store::open();
-    match hook::run(&event, &input, &store, &hook::RealProbe) {
-        Ok(Some(out)) => println!("{out}"),
-        Ok(None) => {}
-        Err(e) => log::warn(format!("hook {event}: {e:#}")),
-    }
+/// `fermata hook <event>`: retired; drains its input and exits 0 so an old plugin is harmless.
+fn hook() -> ! {
+    hook::run();
     std::process::exit(0)
 }
 
@@ -217,7 +206,7 @@ fn command(v: &[String]) -> Result<()> {
     match (v[0].as_str(), rest.as_slice()) {
         ("goto", []) => goto::run(),
         ("cleanup", [] | ["--dry-run"]) => {
-            let out = actions::Actions::new(!rest.is_empty()).sweep()?;
+            let out = actions::cleanup(&store::Store::open(), !rest.is_empty())?;
             if out.is_empty() {
                 println!("nothing to clean up");
             }
@@ -267,7 +256,7 @@ fn command(v: &[String]) -> Result<()> {
 fn main() -> Result<()> {
     let mut argv = std::env::args().skip(1).peekable();
     match argv.peek().map(String::as_str) {
-        Some("hook") => hook(argv.nth(1)),
+        Some("hook") => hook(),
         Some("goto" | "cleanup" | "snapshot" | "prompts") => {
             let v: Vec<String> = argv.collect();
             return command(&v);

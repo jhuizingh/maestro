@@ -1,7 +1,7 @@
 # fermata
 
-Terminal dashboard (Rust, ratatui) and local HTTP API for one-orchestrator, many-workers Claude Code
-work.
+Terminal dashboard (Rust, ratatui) and local HTTP API for one-orchestrator, many-workers coding-agent
+work (Claude Code, kiro).
 
 ## Rules
 
@@ -14,6 +14,11 @@ work.
   a session asks in its own pane (`prompts.rs`).
 - PRs are read only through baton's `forge.sh` seam (`src/forge.rs`): never run `gh` (or any
   forge's tool) from Rust. `baton/scripts/test-forge.sh` enforces it.
+- Sessions come only from baton's state directory, read through the `baton-state` crate
+  (`src/state.rs`). fermata registers no hooks of its own and opens no agent's files except a
+  session's transcript pointer (and its workers' transcripts beside it). Agents are relaunched
+  through baton's `agent.sh resume-argv`, never by running `claude` or `kiro-cli`
+  (`baton/scripts/test-agent-calls.sh` enforces it).
 - Ticket systems live in per-context adapters (`<workspace>/fermata.yaml`), never in the core.
 - The TUI is an ordinary client: `app.rs` and `ui.rs` reach data and actions only through `Api`
   (`api.rs`), and `server.rs` holds no logic of its own.

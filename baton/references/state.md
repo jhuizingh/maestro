@@ -30,7 +30,7 @@ works whatever agent produced the state, which is the point (`docs/kiro-agent-pl
 **Status.** Written since baton 0.38.0 (phases 4b and 4d). The writer is the `baton-state` library
 (`baton-state/` at the repo root), used by `baton-hook`: `baton-hook claude-code event` for the
 session hooks, and `baton-hook state write | remove | prune` for the lifecycle skills. kiro sessions
-write nothing yet: their decoder is phase 4f. No reader ships yet; fermata becomes the first in 4e,
+write nothing yet: their decoder is phase 4f. fermata (0.4.0 on) is the first reader (phase 4e),
 reading through the same library. Where this file says "the writer", it means that library; a
 writer in any other language has to follow the same rules.
 
@@ -132,6 +132,13 @@ are atomic); the file is bad, and the reader reports it and keeps its last good 
 - A reader remembers how far it has read and reads only new lines. A final line without a
   trailing `\n` is not finished: the reader leaves it and reads it again next time. A line that
   doesn't parse is skipped and reported.
+- **Write order.** A hook appends its event lines *before* it rewrites the snapshots they
+  explain. A reader woken by a snapshot change (a dialog closed, a question opened) therefore
+  finds the `answer` or `question` lines behind it already in the log. (Writers before baton
+  0.40.0 appended after.)
+- A reader that acts on lines once should key what it has read by the file's identity (device
+  and inode), not its path: rotation renames `_home.jsonl` to `_home.1.jsonl` without changing
+  the file, and a read offset kept by identity carries across the rename.
 
 ### Who owns which fields
 

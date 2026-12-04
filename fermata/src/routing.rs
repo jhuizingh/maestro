@@ -1,5 +1,6 @@
 //! Routing typed input: live session pane, else the orchestrator pane, and always a note.
-//! Panes are found by process (`panes::resolve`), never by ccmon's recorded address alone.
+//! Panes are found by process (`panes::resolve`), never by a recorded address alone. How text
+//! is typed depends on the session's agent (`typing`).
 use crate::baton::Tracker;
 use crate::delivery::{self, Delivery, State};
 use crate::log;
@@ -7,7 +8,7 @@ use crate::model::Session;
 use crate::notes::answer_note;
 use crate::panes::{self, PaneRef, PaneTable, Use};
 use crate::sessions::same_path;
-use crate::store::{Kind, Store};
+use crate::store::Store;
 use crate::util::run_cmd;
 use anyhow::{Result, bail};
 use std::sync::Mutex;
@@ -72,6 +73,47 @@ impl Tmux for DryRunTmux {
     }
 }
 
+/// How an agent takes text typed into its pane: "Per agent" under "Answer delivery".
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Typing {
+    /// Text typed while it works waits for the turn to end (Claude Code). Otherwise it would
+    /// change the running turn (kiro steers it), so fermata holds it until the session is idle.
+    pub queues_while_busy: bool,
+    /// `C-u` is known to clear its input line.
+    pub clear_first: bool,
+}
+
+/// The rules for an agent. An unknown one gets the cautious row.
+pub fn typing(agent: &str) -> Typing {
+    match agent {
+        // Sessions from before the agent was recorded were all Claude Code.
+        "claude-code" | "" => Typing {
+            queues_while_busy: true,
+            clear_first: true,
+        },
+        _ => Typing {
+            queues_while_busy: false,
+            clear_first: false,
+        },
+    }
+}
+
+/// Why text for this session must wait rather than be typed now: a dialog that would eat it, or
+/// an agent that is busy and would take it into its running turn.
+pub fn must_wait(s: &Session) -> Option<String> {
+    if let Some(d) = delivery::open_prompt(s) {
+        return Some(d);
+    }
+    (s.status == "working" && !typing(&s.agent).queues_while_busy).then(|| {
+        let who = if s.agent.is_empty() {
+            "the agent"
+        } else {
+            &s.agent
+        };
+        format!("busy ({who} would take it into its running turn)")
+    })
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Route {
     Session(Box<Session>),
@@ -96,15 +138,30 @@ impl Route {
     }
 }
 
-/// The task's live session (cwd is one of its worktrees), else the orchestrator (cwd is the
-/// context's workspace dir), else note only.
+/// `plan_task` for no task id: by worktree alone.
+#[cfg(test)]
 pub fn plan(worktrees: &[&str], workspace: &str, sessions: &[Session]) -> Route {
+    plan_task(("", ""), worktrees, workspace, sessions)
+}
+
+/// The task's live session (on the task, or in one of its worktrees), else the orchestrator
+/// (in the context's workspace dir), else note only.
+pub fn plan_task(
+    task: (&str, &str),
+    worktrees: &[&str],
+    workspace: &str,
+    sessions: &[Session],
+) -> Route {
     let live = |s: &&Session| !s.closed && (s.tmux_target.is_some() || s.claude_pid.is_some());
-    if let Some(s) = sessions
+    let (context, id) = task;
+    let on_task = |s: &&Session| s.context == context && s.leaf.as_deref() == Some(id);
+    let in_tree = |s: &&Session| worktrees.iter().any(|w| same_path(&s.worktree, w));
+    let found = sessions
         .iter()
         .filter(live)
-        .find(|s| worktrees.iter().any(|w| same_path(&s.worktree, w)))
-    {
+        .find(on_task)
+        .or_else(|| sessions.iter().filter(live).find(in_tree));
+    if let Some(s) = found {
         return Route::Session(Box::new(s.clone()));
     }
     if let Some(s) = sessions
@@ -171,11 +228,32 @@ pub struct Request {
     pub note_key: Option<String>,
 }
 
+/// A session's state as its file says now, by context and id; `None` when there is none.
+pub type Fresh = Box<dyn Fn(&str, &str) -> Option<Session> + Send + Sync>;
+
 pub struct Router {
     pub tmux: Box<dyn Tmux>,
     pub dry_run: bool,
-    /// Delivery records, and each session's current record; `None` keeps neither.
+    /// Delivery records; `None` keeps none.
     pub store: Option<Store>,
+    pub fresh: Fresh,
+}
+
+/// The session's state file, converted.
+pub fn read_session(context: &str, id: &str) -> Option<Session> {
+    let root = crate::state::root()?;
+    let s = crate::state::read_session(&root, context, id)?;
+    let qs = crate::state::with_index(|i| {
+        s.waiting
+            .as_ref()
+            .map(|w| i.questions_at(id, &w.since))
+            .unwrap_or_default()
+    });
+    Some(crate::state::convert(
+        &s,
+        &qs.unwrap_or_default(),
+        baton_state::pid_alive,
+    ))
 }
 
 impl Router {
@@ -188,18 +266,28 @@ impl Router {
         Self {
             tmux,
             dry_run,
-            // Tests never touch the real store.
+            // Tests never touch the real store or state directory.
             store: (!dry_run && !cfg!(test)).then(Store::open),
+            fresh: if cfg!(test) {
+                Box::new(|_, _| None)
+            } else {
+                Box::new(read_session)
+            },
         }
     }
 
-    /// The session's record as it is now: the snapshot's copy can lag a dialog opening.
+    /// The session as its state file says now: the snapshot's copy can lag a dialog opening.
     fn fresh(&self, s: &Session) -> Session {
-        self.store
-            .as_ref()
-            .and_then(|st| st.read(Kind::Live, &s.session_id))
-            .and_then(|r| serde_json::from_value(serde_json::Value::Object(r)).ok())
+        self.read_session(&s.context, &s.session_id)
+            .map(|mut f| {
+                f.description.clone_from(&s.description);
+                f
+            })
             .unwrap_or_else(|| s.clone())
+    }
+
+    fn read_session(&self, context: &str, id: &str) -> Option<Session> {
+        (self.fresh)(context, id)
     }
 
     /// Type into the pane unless it is at a dialog, and say what happened in `d`.
@@ -207,12 +295,13 @@ impl Router {
         d.session_id = s.session_id.clone();
         d.pane = p.label();
         d.pane_id = p.id.clone();
-        if let Some(what) = p.is_claude().then(|| delivery::open_prompt(s)).flatten() {
+        if let Some(what) = p.is_agent().then(|| must_wait(s)).flatten() {
             d.state = State::Held;
             d.detail = what;
             return;
         }
-        match self.type_into(p, &d.payload) {
+        let clear = p.is_agent() && typing(&s.agent).clear_first;
+        match self.type_into(p, &d.payload, clear) {
             Ok(_) => {
                 d.state = if s.status == "working" {
                     State::Queued
@@ -267,14 +356,14 @@ impl Router {
         }
     }
 
-    /// A pane not running Claude Code needs a yes: a busy program mixes the text with its own
-    /// output, and a shell runs it. A yes covers only what was asked.
+    /// A pane not running the session's agent needs a yes: a busy program mixes the text with
+    /// its own output, and a shell runs it. A yes covers only what was asked.
     fn needs_confirm(p: &PaneRef, status: &str, confirmed: Option<&Ask>) -> Option<Outcome> {
         let status = match status {
             "working" => status.to_string(),
             _ => format!("running {}", p.command),
         };
-        (!p.is_claude())
+        (!p.is_agent())
             .then(|| Self::ask(p, status, confirmed))
             .flatten()
     }
@@ -288,10 +377,10 @@ impl Router {
         (confirmed != Some(&ask)).then_some(Outcome::NeedsConfirm(ask))
     }
 
-    fn type_into(&self, p: &PaneRef, text: &str) -> Result<String> {
+    fn type_into(&self, p: &PaneRef, text: &str, clear: bool) -> Result<String> {
         // Two texts typed at once would mix their keys.
         let _typing = self.store.as_ref().map(Store::typing).transpose()?;
-        self.tmux.send_text(&p.id, text, p.is_claude())?;
+        self.tmux.send_text(&p.id, text, clear)?;
         Ok(format!(
             "{}sent to {} [{}]",
             if self.dry_run { "dry-run: " } else { "" },
@@ -410,15 +499,30 @@ impl Router {
     /// fermata instances never both send it. Returns what happened, or `None` if still held.
     pub fn release(&self, id: &str) -> Option<String> {
         let st = self.store.as_ref()?;
+        // Read before taking the store lock: the session read takes the state index, and the
+        // index is never taken while a file lock is held (see `state::with_index`).
+        let held = delivery::read(st, id).filter(|d| d.state == State::Held)?;
+        let fresh = self
+            .read_session(&held.context, &held.session_id)
+            .filter(|s| !s.closed);
+        // Its question was answered in the pane meanwhile: typing it would be a new prompt.
+        let answered = held
+            .decision
+            .as_deref()
+            .and_then(|x| crate::prompts::read(st, x))
+            .is_some_and(|m| m.answer.is_some());
         let mut out = None;
         let r = delivery::update(st, id, |d| {
             if d.state != State::Held {
                 return false;
             }
-            let Some(s) = st
-                .read(Kind::Live, &d.session_id)
-                .and_then(|r| serde_json::from_value::<Session>(serde_json::Value::Object(r)).ok())
-            else {
+            if answered {
+                d.state = State::NoteOnly;
+                d.detail = "answered in the session".into();
+                out = Some(format!("{}: {}", d.task, d.detail));
+                return true;
+            }
+            let Some(s) = fresh else {
                 d.state = State::NoteOnly;
                 d.detail = "its session ended while the answer was held".into();
                 out = Some(format!("{}: {}", d.task, d.detail));
@@ -433,14 +537,14 @@ impl Router {
                     return true;
                 }
             };
-            // Nobody is there to say yes to typing into what replaced Claude Code.
-            if !p.is_claude() {
+            // Nobody is there to say yes to typing into what replaced the agent.
+            if !p.is_agent() {
                 d.state = State::NoteOnly;
-                d.detail = format!("{} no longer runs Claude Code; note only", p.label());
+                d.detail = format!("{} no longer runs its agent; note only", p.label());
                 out = Some(format!("{}: {}", d.task, d.detail));
                 return true;
             }
-            if delivery::open_prompt(&s).is_some() {
+            if must_wait(&s).is_some() {
                 return false;
             }
             self.attempt(d, &s, &p);
@@ -472,14 +576,15 @@ impl Router {
     ) -> Result<Outcome> {
         let s = self.fresh(s);
         let p = self.resolve(&s)?;
-        let asked = match delivery::open_prompt(&s).filter(|_| p.is_claude()) {
-            Some(dialog) => Self::ask(&p, format!("at {dialog}"), confirmed),
+        let asked = match must_wait(&s).filter(|_| p.is_agent()) {
+            Some(why) => Self::ask(&p, format!("at {why}"), confirmed),
             None => Self::needs_confirm(&p, &s.status, confirmed),
         };
         if let Some(o) = asked {
             return Ok(o);
         }
-        let summary = self.type_into(&p, &crate::util::one_line(text))?;
+        let clear = p.is_agent() && typing(&s.agent).clear_first;
+        let summary = self.type_into(&p, &crate::util::one_line(text), clear)?;
         Ok(Outcome::Delivered { summary })
     }
 }
@@ -546,6 +651,7 @@ pub mod tests {
                 tmux: Box::new(t),
                 dry_run: false,
                 store: None,
+                fresh: Box::new(|_, _| None),
             },
             sent,
         )
@@ -576,14 +682,20 @@ pub mod tests {
         let sc = crate::store::tests::scratch(name);
         let (mut r, sent) = router();
         r.store = Some(sc.1.clone());
+        let dir = sc.1.root.join("fresh");
+        r.fresh = Box::new(move |_, id| {
+            let b = std::fs::read(dir.join(format!("{id}.json"))).ok()?;
+            serde_json::from_slice(&b).ok()
+        });
         (r, sent, sc)
     }
 
+    /// What the stored router's `fresh` reads for `s`'s id, as if its state file said so.
     pub fn put_session(st: &Store, s: &Session) {
-        let serde_json::Value::Object(m) = serde_json::to_value(s).unwrap() else {
-            unreachable!()
-        };
-        st.write(Kind::Live, &s.session_id, &m).unwrap();
+        let dir = st.root.join("fresh");
+        std::fs::create_dir_all(&dir).unwrap();
+        let b = serde_json::to_vec(s).unwrap();
+        std::fs::write(dir.join(format!("{}.json", s.session_id)), b).unwrap();
     }
 
     pub fn ids(s: &str, mut x: Session) -> Session {
@@ -733,6 +845,90 @@ pub mod tests {
         assert_eq!(sent.lock().unwrap().len(), 1);
     }
 
+    /// kiro takes text typed while it works into the running turn: hold it until idle, and
+    /// never send C-u, which kiro is not known to take as "clear the line".
+    #[test]
+    fn a_busy_kiro_session_holds_the_answer_until_idle() {
+        let (r, sent, sc) = stored_router("route-kiro");
+        let tr = FakeTracker::default();
+        let mut s = ids("s-a", sess("/wt/a", "a:1.1", Some(11), "working"));
+        s.agent = "kiro".into();
+        put_session(&sc.1, &s);
+        let o = r
+            .deliver(
+                &tr,
+                &req("ctx-1", "go", None),
+                &plan(&["/wt/a"], "/ws", &[s.clone()]),
+            )
+            .unwrap();
+        assert!(sent.lock().unwrap().is_empty());
+        assert!(matches!(o, Outcome::Delivered { ref summary } if summary.starts_with("held:")));
+        let id = delivery::all(&sc.1)[0].id.clone();
+        assert_eq!(r.release(&id), None, "still working");
+        s.status = "idle".into();
+        put_session(&sc.1, &s);
+        assert!(r.release(&id).unwrap().contains("sent to a:1.1"));
+        assert_eq!(sent.lock().unwrap()[0], ("%1".into(), "go".into(), false));
+    }
+
+    /// A reply held at a dialog whose question was then answered in the pane is not typed: the
+    /// session would take it as a new prompt.
+    #[test]
+    fn a_held_reply_to_a_question_answered_in_the_pane_is_dropped() {
+        let (r, sent, sc) = stored_router("route-answered");
+        let tr = FakeTracker::default();
+        let mut s = ids("s-a", sess("/wt/a", "a:1.1", Some(11), "idle"));
+        s.leaf = Some("ctx-1".into());
+        s.prompt_open = Some("AskUserQuestion".into());
+        s.prompt = Some(crate::model::Prompt {
+            text: "Which?".into(),
+            at: "2026-12-04T10:00:00Z".into(),
+            ..Default::default()
+        });
+        put_session(&sc.1, &s);
+        let none = |_: &str, _: &str| vec![];
+        assert!(crate::prompts::pose_open(&sc.1, std::slice::from_ref(&s), &none).unwrap());
+        let did = crate::prompts::all(&sc.1)[0].id.clone();
+        let mut q = req("ctx-1", "b", None);
+        q.reply = Some(Reply {
+            decision: did,
+            ask: false,
+        });
+        r.deliver(&tr, &q, &plan(&["/wt/a"], "/ws", &[s.clone()]))
+            .unwrap();
+        let id = delivery::all(&sc.1)[0].id.clone();
+        assert_eq!(delivery::read(&sc.1, &id).unwrap().state, State::Held);
+        // The pane's answer is recorded on the mirror, and the dialog closes.
+        let m = crate::prompts::all(&sc.1).remove(0);
+        let mut m2 = m.clone();
+        m2.answer = Some("a".into());
+        crate::prompts::tests::put(&sc.1, &m2);
+        s.prompt_open = None;
+        put_session(&sc.1, &s);
+        assert!(r.release(&id).unwrap().contains("answered in the session"));
+        assert_eq!(delivery::read(&sc.1, &id).unwrap().state, State::NoteOnly);
+        assert!(sent.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn typing_rules_by_agent() {
+        let mut s = sess("/wt/a", "a:1.1", Some(11), "working");
+        for (agent, waits) in [
+            ("claude-code", false),
+            ("", false),
+            ("kiro", true),
+            ("x", true),
+        ] {
+            s.agent = agent.into();
+            assert_eq!(must_wait(&s).is_some(), waits, "{agent}");
+            assert_eq!(typing(agent).clear_first, !waits, "{agent}");
+        }
+        s.status = "idle".into();
+        assert!(must_wait(&s).is_none(), "an idle kiro session takes it now");
+        s.prompt_open = Some("permission".into());
+        assert!(must_wait(&s).is_some(), "a dialog holds it for every agent");
+    }
+
     #[test]
     fn a_held_answer_whose_session_ends_becomes_note_only() {
         let (r, sent, sc) = stored_router("route-held-gone");
@@ -747,7 +943,7 @@ pub mod tests {
         )
         .unwrap();
         let id = delivery::all(&sc.1)[0].id.clone();
-        let _ = std::fs::remove_file(sc.1.root.join("sessions/s-a.json"));
+        let _ = std::fs::remove_file(sc.1.root.join("fresh/s-a.json"));
         assert!(r.release(&id).unwrap().contains("session ended"));
         assert_eq!(delivery::read(&sc.1, &id).unwrap().state, State::NoteOnly);
         assert!(sent.lock().unwrap().is_empty());
@@ -1081,6 +1277,7 @@ pub mod tests {
             tmux: Box::new(RealTmux),
             dry_run: false,
             store: None,
+            fresh: Box::new(|_, _| None),
         };
         let resolved = r.resolve(&s);
         let destroy = panes::resolve(&t, &s, Use::Destroy);

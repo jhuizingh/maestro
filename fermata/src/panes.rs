@@ -44,16 +44,16 @@ pub struct PaneRef {
     pub id: String,
     pub addr: String,
     pub command: String,
-    /// Found through the session's claude process, which is therefore running in it.
+    /// Found through the session's agent process, which is therefore running in it.
     pub by_pid: bool,
     /// The pane no longer sits at the recorded address.
     pub moved: bool,
 }
 
 impl PaneRef {
-    /// Claude Code queues input typed while it works, and its input line is safe to clear.
-    pub fn is_claude(&self) -> bool {
-        self.by_pid || self.command == "claude"
+    /// The session's agent runs in it, so it is typed to by that agent's rules (`routing`).
+    pub fn is_agent(&self) -> bool {
+        self.by_pid || self.command == "claude" || self.command.starts_with("kiro")
     }
 
     pub fn label(&self) -> String {
@@ -89,7 +89,7 @@ pub fn resolve(table: &PaneTable, s: &Session, use_: Use) -> Result<PaneRef> {
         }
     }
     if use_ == Use::Destroy {
-        bail!("no pane runs this session's claude process; refusing to close by address");
+        bail!("no pane runs this session's agent process; refusing to close by address");
     }
     match table
         .panes
@@ -222,7 +222,7 @@ pub mod tests {
         let t = table(vec![pane("%3", 50, "w:1.1", "zsh", "/wt/a/")], &[(50, 1)]);
         let p = resolve(&t, &sess(Some(999), "w:1.1", "/wt/a"), Use::Interact).unwrap();
         assert_eq!((p.id.as_str(), p.by_pid, p.moved), ("%3", false, false));
-        assert!(!p.is_claude());
+        assert!(!p.is_agent());
         let e = resolve(&t, &sess(Some(999), "w:1.1", "/wt/b"), Use::Interact).unwrap_err();
         assert!(e.to_string().contains("not found"), "{e}");
         assert!(resolve(&t, &sess(None, "w:9.9", "/wt/a"), Use::Interact).is_err());

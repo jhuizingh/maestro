@@ -76,16 +76,49 @@ fn newest_cached(dir: &Path) -> Option<PathBuf> {
 }
 
 /// Resolved context JSON via `resolve-context.sh` with `BATON_CONTEXT=<name>`.
-/// The context baton resolves for a directory, ignoring the caller's own `BATON_CONTEXT`.
-pub fn resolve_context_at(baton: &Path, cwd: &Path) -> Result<String> {
-    if !cwd.is_dir() {
-        bail!("resolve-context: {} is gone", cwd.display());
-    }
-    run_resolve(baton, cwd, "", &cwd.to_string_lossy())
-}
-
 pub fn resolve_context(baton: &Path, name: &str) -> Result<String> {
     run_resolve(baton, &std::env::temp_dir(), name, name)
+}
+
+/// The command line that reopens agent session `id` in `dir`, from baton's agent seam
+/// (`agent.sh resume-argv --format sh`): fermata knows no agent's command line. `context` is
+/// the resolved context, for the backend's own settings.
+pub fn resume_command(
+    baton: &Path,
+    context: Option<&str>,
+    agent: &str,
+    id: &str,
+    dir: &str,
+) -> Result<String> {
+    let script = baton.join("scripts/agent.sh");
+    let mut args = vec![script.to_string_lossy().into_owned()];
+    if context.is_some() {
+        args.extend(["--context".into(), "-".into()]);
+    }
+    args.extend([
+        "--type".into(),
+        agent.into(),
+        "resume-argv".into(),
+        id.into(),
+    ]);
+    args.extend(["--dir".into(), dir.into(), "--format".into(), "sh".into()]);
+    let out = run_cmd(
+        "bash",
+        &args,
+        None,
+        &[],
+        context.map(str::as_bytes),
+        TRACKER_TIMEOUT,
+    )?;
+    if !out.ok() {
+        bail!("agent.sh resume-argv: {}", out.stderr.trim());
+    }
+    let line = out.stdout.trim();
+    anyhow::ensure!(
+        !line.is_empty() && !line.contains('\n'),
+        "agent.sh resume-argv: unexpected output"
+    );
+    Ok(line.to_string())
 }
 
 fn run_resolve(baton: &Path, cwd: &Path, context: &str, what: &str) -> Result<String> {

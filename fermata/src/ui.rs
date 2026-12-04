@@ -1365,7 +1365,7 @@ Decide:  1-9 pre-fill option N into the input bar · a free-form answer · Enter
 Session: Enter jump (tmux switch-client) · r quick reply · l session log · v transcript · o its task
          0-9, M-a..M-z  act on the row with that key, as Enter (M- needs Option sent as Meta)
          e describe · x close (confirm: y kill claude + pane, k kill claude only) · X closed list
-         (Enter there reopens with claude --resume, confirmed) · B save snapshot · L restore (confirmed)
+         (Enter there reopens with the agent's resume, confirmed) · B save snapshot · L restore (confirmed)
 Filter:  / on Tasks, Decisions or Sessions narrows the list as you type · Enter locks it
          Esc (typing or locked) shows the whole list again · Up/Down move while typing
 Mouse:   m toggles mouse capture (off by default so text selection works)

@@ -238,8 +238,13 @@ pub fn paths(baton: Option<&std::path::Path>) -> Vec<(&'static str, String)> {
             "baton",
             baton.map(show).unwrap_or_else(|| "not found".into()),
         ),
-        ("sessions", show(&crate::store::data_dir())),
-        ("ccmon", show(&crate::sessions::ccmon_dir())),
+        (
+            "state",
+            crate::state::root()
+                .map(|p| show(&p))
+                .unwrap_or_else(|| "not found".into()),
+        ),
+        ("data", show(&crate::store::data_dir())),
         ("cache", show(&crate::cache::DiskCache::default_dir())),
         ("log", show(&crate::log::path())),
     ]

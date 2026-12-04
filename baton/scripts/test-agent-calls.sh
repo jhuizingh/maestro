@@ -13,9 +13,9 @@
 # Scanned: every shell file under baton/ (scripts, hooks, shell/), whole, minus comments; and the
 # fenced bash/sh/zsh blocks of the Markdown an agent executes (skills/, references/). Prose may name
 # the commands freely, and README.md's install steps are for a person; only code is checked.
-# fermata and the Rust crates are outside this check until fermata relaunches through resume-argv
-# (docs/kiro-agent-plan.md, 4e). Tests (test-*) are exempt: they stub
-# the binaries.
+# fermata's Rust source is checked too (since 4e, when it began relaunching through
+# `agent.sh resume-argv`): no `run_cmd` or `Command::new` of either binary. Tests (test-*) are
+# exempt: they stub the binaries.
 #
 # A line that must run one anyway (the pre-seam fallback in shell/baton.zsh, for a baton too old
 # to have agent.sh) carries `agent-seam: allow` and a reason in a comment on the same line.
@@ -116,7 +116,17 @@ fi
   || { echo "test-agent-calls: extracted no fenced code from skills/session-start/SKILL.md" >&2; exit 2; }
 [ -n "$(_shell_files)" ] || { echo "test-agent-calls: found no shell files" >&2; exit 2; }
 
+# fermata: a Rust call that runs an agent's binary as a program.
+RS='(run_cmd|Command::new)\([[:space:]]*"(claude|kiro-cli)"'
+[ "$(printf '%s\n' 'run_cmd("claude", &a)' 'Command::new("kiro-cli")' '"claude-code"' | grep -cE "$RS")" = 2 ] \
+  || { echo "test-agent-calls: the Rust pattern is broken" >&2; exit 2; }
+
 OUT="$(_all)"
+if [ -d "$ROOT/../fermata/src" ]; then
+  RH="$(grep -rnE "$RS" "$ROOT/../fermata/src" --include='*.rs' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true)"
+  [ -z "$RH" ] || OUT="${OUT:+$OUT
+}$(sed "s|^$ROOT/../||" <<<"$RH")"
+fi
 if [ -n "$OUT" ]; then
   echo "Direct agent CLI calls outside the agent seam (use scripts/agent.sh; references/agent.md):"
   printf '%s\n' "$OUT"

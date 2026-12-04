@@ -52,27 +52,19 @@ neither. On a new machine:
    - **baton**: the plugin from this marketplace (see the top-level README's Install section),
      with at least one context configured. fermata finds it the same way baton's own scripts do.
    - `jq`, `yq`, `gh` (logged in) and `tmux` on `PATH`.
-5. **Install the plugin** for the session views, after the binary (the hooks need a binary that
-   has `fermata hook`):
-
-   ```bash
-   claude plugins install fermata@maestro
-   ```
-
-   Or in Claude Code: `/plugin install fermata --marketplace <owner>/<repo>`. Its hooks write one
-   record per session under `FERMATA_DATA_DIR`; see "Session records and hooks" in `DESIGN.md`.
-   Without it, tasks, PRs and history still work. If you ran ccmon's Python hooks before, remove
-   them from `~/.claude/settings.json` when you install it, or both will write records. The two
-   changes reach running sessions differently: hooks removed from `settings.json` stop at once,
-   while a newly installed plugin's hooks load only when a session starts. Sessions already
-   running when you switch go untracked until they restart.
+5. **Sessions come from baton.** fermata shows the sessions baton's `baton-hook` (0.38.0 or
+   newer) records in baton's state directory, for every agent baton supports. Install
+   `baton-hook` as the baton README says; `baton:doctor` offers to. fermata has no hooks of its
+   own any more. If you installed the old `fermata` plugin, remove it:
+   `claude plugins uninstall fermata@maestro`. See "Sessions: the baton state directory" in
+   `DESIGN.md`.
 6. **Check it:** `fermata --version` names the commit it was built from, `fermata --doctor`
    reports each source fermata reads (tracker, ticket adapter, review rank, forge, sessions, tmux)
    with its last success, last error and data age, and `fermata --dump-sessions` prints the
-   session records once a Claude session has started with the plugin on.
+   sessions once one has started with `baton-hook` installed.
 
 **Updating.** Re-run the install command with `--force` (or `git pull` and re-run the `--path`
-form), and `claude plugins update fermata@maestro`. Updating a plugin does not rebuild fermata,
+form). Updating baton does not rebuild fermata,
 so update both when a release changes the branch registry: fermata reads its fields directly,
 and an older baton simply leaves the newer ones out. The mine/everyone filter needs baton 0.19.0 or newer (its `whoami` verb); with
 an older baton, fermata cannot tell who you are and shows everyone, saying so in the header.
@@ -101,29 +93,32 @@ decision with the tracker's `reply` verb: as a question when it ends in `?` or w
 open, and otherwise as an answer, which shows the decision as answered and waiting on the
 orchestrator. Other input is recorded as an `ANSWER (fermata, <ts>, <outcome>, re <key>)` tracker note, where
 `re` names the legacy `DECISION` note it answers, or `none`. A
-pane that does not run Claude Code asks for confirmation first, and so does a quick reply to a session
+pane that does not run the session's agent asks for confirmation first, and so does a quick reply to a session
 with a dialog open.
-A Claude pane with a dialog open is never typed into: the answer is held until the dialog closes.
+A pane with a dialog open is never typed into: the answer is held until the dialog closes. A
+kiro session is not typed into while it works either, since kiro would take the text into its
+running turn; the answer is held until it is idle.
 The task's detail shows what became of each answer, and flags one the session has not received.
 What a task session asks in its own pane (a question, a permission or plan dialog, or just waiting
 for you) is listed under Decisions with its text. A question (`AskUserQuestion`) in a baton worktree
 is also recorded as a decision in the tracker, and resolved once the session moves past it; this
 needs baton 0.22.0 or newer. See "Prompts" in `DESIGN.md`.
-Panes are found by the session's claude process, not by the recorded tmux address, which goes
+Panes are found by the session's agent process, not by the recorded tmux address, which goes
 stale as panes move. See "Pane resolution" in `DESIGN.md`.
 
-Environment: `FERMATA_DATA_DIR` (session records; default `fermata` under the OS data dir,
-`~/Library/Application Support/fermata` on macOS), `FERMATA_CCMON_DIR` (ccmon's older records,
-still read; default `~/code/claude-monitor`), `FERMATA_BIN` (the binary the plugin's hooks run;
-default `fermata` on `PATH`, then `~/.cargo/bin/fermata`), `FERMATA_SESSION` (the tmux session
-`fermata goto` starts fermata in; default `fermata`), `FERMATA_RELAUNCH` (how reopen and snapshot
-restore start a session whose tmux session is gone: a command line with `{session}`, `{worktree}`
-and `{session_id}`, run through `sh -c`; default a new detached tmux session running
-`claude --resume`), `FERMATA_CACHE_DIR`, `FERMATA_LOG`.
+Environment: `FERMATA_DATA_DIR` (fermata's own files: deliveries, mirrored prompts, turn records,
+session names; default `fermata` under the OS data dir, `~/Library/Application Support/fermata`
+on macOS), `FERMATA_STATE_DIR` (the `contexts` directory of baton's state directory; default
+baton's own, `${XDG_STATE_HOME:-~/.local/state}/baton/contexts`), `FERMATA_SESSION` (the tmux
+session `fermata goto` starts fermata in; default `fermata`), `FERMATA_RELAUNCH` (how reopen and
+snapshot restore start a session whose tmux session is gone: a command line with `{session}`,
+`{worktree}` and `{session_id}`, run through `sh -c`; default a new detached tmux session running
+the agent's resume command, from baton's `agent.sh resume-argv`), `FERMATA_CACHE_DIR`,
+`FERMATA_LOG`.
 
-While it runs, the TUI or server ends every minute the records of sessions whose claude process is gone
-(crashed or killed sessions never fire the session-end hook), archiving named ones to the closed
-list. `fermata cleanup` does the same once.
+While it runs, the TUI or server syncs mirrored prompts with the tracker every minute and prunes
+old delivery and turn records. `fermata cleanup` does the same once. A session whose agent is
+gone shows as closed with no sweep: baton's state file records its pid.
 
 ## Contexts: one or all
 

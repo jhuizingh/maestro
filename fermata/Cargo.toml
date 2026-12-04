@@ -1,12 +1,13 @@
 [package]
 name = "fermata"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.91"
 build = "build.rs"
 
 [dependencies]
 anyhow = "1.0.104"
+baton-state = { path = "../baton-state" }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "query"] }
 chrono = { version = "0.4.45", features = ["serde"] }
 crossterm = "0.29.0"

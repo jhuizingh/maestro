@@ -1,4 +1,4 @@
-//! File watching (kqueue/FSEvents via `notify`): tracker dirs and the live session-record dirs.
+//! File watching (kqueue/FSEvents via `notify`): tracker dirs and baton's state directory.
 use crate::log;
 use crate::signature::{Touched, noise};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
@@ -9,10 +9,8 @@ use std::sync::mpsc::Sender;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Change {
     /// Something in the tracker directory `dir` (as given to `start`).
-    Tasks {
-        dir: PathBuf,
-        touched: Touched,
-    },
+    Tasks { dir: PathBuf, touched: Touched },
+    /// Something in baton's state directory.
     Sessions,
 }
 
@@ -38,9 +36,17 @@ fn tasks(ev: Event, dir: &Path, root: &Path) -> Option<Change> {
     })
 }
 
-/// As `tasks`, for a records directory: only `.json` files (and the directory itself) are read.
+/// As `tasks`, for the state directory: only its `.json` and `.jsonl` files (and the
+/// directory itself) count, never a dot name (temporary files and locks).
 fn sessions(ev: Event, root: &Path) -> Option<Change> {
-    let counts = |p: &PathBuf| p == root || p.extension().is_some_and(|x| x == "json");
+    let counts = |p: &PathBuf| {
+        p == root
+            || (p.extension().is_some_and(|x| x == "json" || x == "jsonl")
+                && !p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with('.')))
+    };
     let named = ev.need_rescan() || ev.paths.is_empty() || ev.paths.iter().any(counts);
     (named && !matches!(ev.kind, EventKind::Access(_))).then_some(Change::Sessions)
 }
@@ -53,7 +59,16 @@ pub struct Watching {
     pub trackers: HashSet<PathBuf>,
 }
 
-pub fn start(trackers: Vec<PathBuf>, session_dirs: Vec<PathBuf>, tx: Sender<Change>) -> Watching {
+/// Watch the state directory, every context in it, as one tree.
+pub fn start_state(root: &Path, tx: Sender<Change>) -> Watching {
+    watch(vec![], Some(root.to_path_buf()), tx)
+}
+
+pub fn start(trackers: Vec<PathBuf>, tx: Sender<Change>) -> Watching {
+    watch(trackers, None, tx)
+}
+
+fn watch(trackers: Vec<PathBuf>, state: Option<PathBuf>, tx: Sender<Change>) -> Watching {
     let mut out = Watching::default();
     let mut add = |path: PathBuf, tracker: bool, mode: RecursiveMode| {
         let tx = tx.clone();
@@ -86,10 +101,8 @@ pub fn start(trackers: Vec<PathBuf>, session_dirs: Vec<PathBuf>, tx: Sender<Chan
     for t in trackers.into_iter().filter(|p| p.exists()) {
         add(t, true, RecursiveMode::Recursive);
     }
-    for d in session_dirs {
-        if d.exists() {
-            add(d, false, RecursiveMode::NonRecursive);
-        }
+    if let Some(d) = state.filter(|d| d.exists()) {
+        add(d, false, RecursiveMode::Recursive);
     }
     out
 }
@@ -145,6 +158,11 @@ mod tests {
         assert!(hit(ev(&[])));
         assert!(hit(Event::new(EventKind::Other).set_flag(Flag::Rescan)));
         assert!(!hit(ev(&["/s/sessions/.a.json.tmp"])));
+        assert!(
+            !hit(ev(&["/s/sessions/.a.json"])),
+            "a lock or temporary file"
+        );
+        assert!(hit(ev(&["/s/events/l.jsonl"])));
         let mut read = ev(&["/s/sessions/a.json"]);
         read.kind = EventKind::Access(AccessKind::Any);
         assert!(!hit(read));

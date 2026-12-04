@@ -292,20 +292,33 @@ fn decision(d: &model::Decision) -> api::Decision {
 }
 
 /// A session's task: the first whose worktree it runs in.
+/// The task it works on: by its task id, else by worktree.
 pub fn task_of_session<'a>(s: &model::Session, snap: &'a Snapshot) -> Option<&'a JoinedTask> {
-    snap.tasks
-        .iter()
-        .find(|t| t.worktrees().iter().any(|w| same_path(&s.worktree, w)))
+    let on = |t: &&JoinedTask| t.context == s.context && s.leaf.as_deref() == Some(&*t.task.id);
+    snap.tasks.iter().find(on).or_else(|| {
+        snap.tasks
+            .iter()
+            .find(|t| t.worktrees().iter().any(|w| same_path(&s.worktree, w)))
+    })
 }
 
 pub fn session(s: &model::Session, snap: &Snapshot, pane: Option<String>) -> api::Session {
     let t = task_of_session(s, snap);
-    // Its task's context; else the one baton resolves its directory to.
-    let context = t.map(|t| t.context.clone()).or_else(|| {
-        context_of_path(&snap.contexts, std::path::Path::new(&s.worktree)).map(|c| c.name.clone())
-    });
+    // Its task's context; else its own, else the one its directory is in.
+    let context = t
+        .map(|t| t.context.clone())
+        .or_else(|| (!s.context.is_empty()).then(|| s.context.clone()))
+        .or_else(|| {
+            context_of_path(&snap.contexts, std::path::Path::new(&s.worktree))
+                .map(|c| c.name.clone())
+        });
     api::Session {
         id: s.session_id.clone(),
+        agent: if s.agent.is_empty() {
+            "claude-code".into()
+        } else {
+            s.agent.clone()
+        },
         context,
         task: t.map(|t| api::TaskRef::new(&t.context, &t.task.id)),
         orchestrator: snap
@@ -404,7 +417,7 @@ pub fn route(r: &Route, pane: impl Fn(&model::Session) -> String) -> api::Route 
         kind,
         session_id: Some(s.session_id.clone()),
         pane: Some(pane(s)),
-        dialog: delivery::open_prompt(s),
+        dialog: crate::routing::must_wait(s),
         reason: None,
     };
     match r {

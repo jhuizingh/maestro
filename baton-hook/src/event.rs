@@ -394,6 +394,18 @@ pub fn apply(
         }
     }
 
+    // Log lines first: a reader woken by the snapshot change then finds the lines that explain it
+    // (an answer, the questions of a dialog). See "Write order" in references/state.md.
+    for body in events {
+        store.append(&Event::new(
+            body,
+            &now,
+            &source,
+            Some(sid),
+            who.leaf.as_deref(),
+        ))?;
+    }
+
     store.update_session(sid, true, |s| {
         s.agent = agent.name().into();
         s.role = who.role.clone();
@@ -437,15 +449,6 @@ pub fn apply(
         })?;
     }
 
-    for body in events {
-        store.append(&Event::new(
-            body,
-            &now,
-            &source,
-            Some(sid),
-            who.leaf.as_deref(),
-        ))?;
-    }
     if start && who.role == "home" {
         store.prune(|p| probe.alive(p))?;
     }
