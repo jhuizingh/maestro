@@ -317,7 +317,7 @@ if [ -z "$STATE" ]; then
       STATE=waiting-on-human
       REASON="PR${PR_NUMBER:+ #$PR_NUMBER} is open and $FAILING_N check(s) are FAILING: $FAILING_LIST"
       [ -n "$PENDING_LIST" ] && REASON="$REASON (plus $PENDING_N still running)"
-      NEXT="look at the failing checks (gh run view --log-failed), fix, and push — never merge over red"
+      NEXT="look at the failing checks (forge.sh checks-log <branch>), fix, and push — never merge over red"
     elif [ -n "$PENDING_LIST" ]; then
       STATE=waiting-on-ci
       REASON="PR${PR_NUMBER:+ #$PR_NUMBER} is open and $PENDING_N check(s) are still running: $PENDING_LIST"
@@ -360,7 +360,7 @@ if [ -z "$STATE" ]; then
   else
     STATE=unknown
     REASON="not enough signal to decide (merged=$MERGED, has_work=$HAS_WORK, dirty=$DIRTY, pr_state=${PR_STATE:-none})"
-    NEXT="re-run from inside the worktree; if git or gh was unavailable, that is why"
+    NEXT="re-run from inside the worktree; if git or the forge was unavailable, that is why"
   fi
 fi
 

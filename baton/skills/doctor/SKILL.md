@@ -1,5 +1,5 @@
 ---
-description: Verify this machine has every tool baton needs and that the active context is sound — the baseline (git, gh, yq, jq); the task tracker backend's tools and health (for beads, bd_bin at exactly the pinned bd_version); tmux and any handoff.launcher for the worktree-new-session mode; the context's required_tools; the baton-hook binary that runs baton's hooks; the coding agent's own health through the agent seam (for kiro, kiro-cli, its login, the power, the hooks file, the locate pointer and trust-all acceptance); context.yaml against baton's schema; and an unguarded tmux teardown in hooks.home.on_cleanup. Offers to install or fix anything missing. Runs at setup and on every session start.
+description: Verify this machine has every tool baton needs and that the active context is sound — the baseline (git, yq, jq); the forge backend's tools (GitHub: gh); the task tracker backend's tools and health (for beads, bd_bin at exactly the pinned bd_version); tmux and any handoff.launcher for the worktree-new-session mode; the context's required_tools; the baton-hook binary that runs baton's hooks; the coding agent's own health through the agent seam (for kiro, kiro-cli, its login, the power, the hooks file, the locate pointer and trust-all acceptance); context.yaml against baton's schema; and an unguarded tmux teardown in hooks.home.on_cleanup. Offers to install or fix anything missing. Runs at setup and on every session start.
 allowed-tools: Bash(*)
 ---
 
@@ -27,7 +27,26 @@ baseline checks below.
 
 ### Step 2 — Determine the tool list
 
-Baseline (always required): `git`, `gh`, `yq`, `jq`.
+Baseline (always required): `git`, `yq`, `jq`.
+
+**The forge's tools come from the forge** (`integration.forge`, default GitHub, whose backend
+declares `gh`), the same way the tracker's do below:
+
+```bash
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
+BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
+_BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
+[ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
+[ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
+[ -d "$BATON/scripts" ] || { echo "baton: cannot locate plugin scripts (set CLAUDE_PLUGIN_ROOT or install the plugin)" >&2; exit 1; }
+FCAPS="$("$BATON/scripts/forge.sh" capabilities 2>/dev/null)" || FCAPS=""
+FORGE_TOOLS="$(printf '%s' "$FCAPS" | jq -r '.tools[]?' 2>/dev/null | tr '\n' ' ')"
+FORGE_TYPE="$(printf '%s' "$FCAPS" | jq -r '.type // "?"' 2>/dev/null)"
+```
+
+If `capabilities` fails, report it plainly (an unknown `integration.forge`, or a backend script
+that won't run) rather than silently checking nothing.
 
 **The tracker's tools come from the tracker, not from this list.** `bd` used to be hardcoded
 here; it is now whatever the context's `task_tracking.type` backend declares, so a context on a
@@ -94,12 +113,13 @@ echo "Extra tools for this context: ${EXTRA:-<none>}"
 
 ### Step 3 — Check presence
 
-For each tool in `git gh yq jq $TRACKER_TOOLS $COND $EXTRA`, run `command -v <tool>` and record
+For each tool in `git yq jq $FORGE_TOOLS $TRACKER_TOOLS $COND $EXTRA`, run `command -v <tool>` and record
 present/missing. Print a checklist, marking conditional tools with what needs them:
 
 ```
 baton doctor — <context or "no context">
-  ✅ git        ✅ gh        ✅ yq        ✅ jq
+  ✅ git        ✅ yq        ✅ jq
+  ✅ gh         (forge: github)
   ✅ bd         (task tracker: beads)
   ✅ tmux       (worktree-new-session handoff; tmux-session home)
   ❌ node       ✅ docker

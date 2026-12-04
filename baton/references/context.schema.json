@@ -128,6 +128,18 @@
       }
     },
 
+    "integration": {
+      "description": "How a finished change reaches the default branch. Today only `forge` is read: it selects baton/scripts/forge/<forge>.sh, which every PR read and write goes through. Omit the block for GitHub. The mode/review/merge settings are planned (docs/workflow-state-model.md, W3). See references/forge.md.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "forge": {
+          "description": "Forge backend that holds this context's change requests. This enum lists the backends that actually exist (scripts/test-forge.sh checks), so a typo fails validation instead of silently falling back to github. The backend's own settings live in the block of the same name (`github:`).",
+          "enum": ["github"]
+        }
+      }
+    },
+
     "handoff": {
       "description": "How a worker session is opened. Only used by the worktree-new-session work mode.",
       "type": "object",

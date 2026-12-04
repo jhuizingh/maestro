@@ -10,7 +10,7 @@ and `docs/kiro-agent-plan.md` §4.2.
 | `session-start` | orients a session opening in a context's home or a task's worktree | Claude `SessionStart`; kiro `SessionStart` and `UserPromptSubmit` (once per session) |
 | `pre-tool` | the primary-clone guard and the foreign-worktree guard | Claude `PreToolUse` on `Bash`; kiro `PreToolUse` on `execute_bash` |
 
-Until baton 1.0.0 these were three shell hooks (`session-start-detect.sh`, `guard-primary-clone.sh`,
+Until baton 0.37.0 these were three shell hooks (`session-start-detect.sh`, `guard-primary-clone.sh`,
 `guard-foreign-worktree.sh`); the binary was held to byte-for-byte parity with them before they were
 deleted.
 

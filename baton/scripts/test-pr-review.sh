@@ -282,10 +282,14 @@ _eq "each PR read once"                             "$(grep -c '^pr ' "$GH_CALLS
 unset GH_CALLS
 
 # No gh at all: every open review is unknown, nothing is no.
-NOGH="$TMP/nogh"; mkdir -p "$NOGH"; for b in jq bash cat mktemp; do ln -sf "$(command -v $b)" "$NOGH/$b"; done
+# Everything the scripts and the forge seam use, except gh.
+NOGH="$TMP/nogh"; mkdir -p "$NOGH"
+for b in jq bash cat mktemp dirname grep sed tr head tail sort rm git sleep touch kill basename yq; do
+  command -v "$b" >/dev/null 2>&1 && ln -sf "$(command -v "$b")" "$NOGH/$b"
+done
 OUT="$(PATH="$NOGH" bash "$PRR" rank <<<"$L2")"
-_eq "gh missing → unknown (gh not installed)"       "$(jq -r '[.[].review_pending] | unique | join(",")' <<<"$OUT") $(_v ok)" \
-    "unknown unknown PR unreadable (gh not installed)"
+_eq "gh missing → unknown (gh is not installed)"    "$(jq -r '[.[].review_pending] | unique | join(",")' <<<"$OUT") $(_v ok)" \
+    "unknown unknown PR unreadable (gh is not installed)"
 bash "$PRR" rank --timeout 0 <<<'[]' >/dev/null 2>&1; _eq "--timeout 0 → usage error" "$?" "1"
 
 # ============================================================================================

@@ -38,7 +38,8 @@
 # Exit 0 on success, 1 on a refusal or a failure (the reason on stderr). If git was renamed but
 # the registry write then failed, the message names the exact command to finish it with.
 #
-# Requires: git, jq; gh optional (without it the open-PR check falls back to the registry alone).
+# Requires: git, jq. The forge (scripts/forge.sh; GitHub: gh) is optional: without it the open-PR
+# check falls back to the registry alone.
 
 set -uo pipefail
 
@@ -91,13 +92,13 @@ jq -e --arg b "$NEW" 'any(.[]; .branch == $b)' <<<"$REG" >/dev/null \
 if jq -e 'any(.[]; .status == "pr-open")' <<<"$OLD_ENTRY" >/dev/null; then
   _die "'$OLD' has an open PR (registry: status pr-open, pr $(jq -r '[.[].pr // empty] | join(",")' <<<"$OLD_ENTRY")). GitHub ties a PR to its head branch — close it, or keep the name"
 fi
-if command -v gh >/dev/null 2>&1; then
-  M="$("$MS" --repo "$WT" --branch "$OLD" --no-fetch --format env 2>/dev/null)" || M=""
-  PR_STATE=""; PR_NUMBER=""
-  [ -z "$M" ] || eval "$M"
-  [ "${PR_STATE:-}" != OPEN ] \
-    || _die "'$OLD' has an open PR (#$PR_NUMBER). GitHub ties a PR to its head branch — close it, or keep the name"
-fi
+# The forge, through merge-state.sh. When it cannot be asked (no gh, offline) PR_STATE stays empty
+# and the registry check above is the only one.
+M="$("$MS" --repo "$WT" --branch "$OLD" --no-fetch --format env ${CTXF:+--context} ${CTXF:+"$CTXF"} 2>/dev/null)" || M=""
+PR_STATE=""; PR_NUMBER=""
+[ -z "$M" ] || eval "$M"
+[ "${PR_STATE:-}" != OPEN ] \
+  || _die "'$OLD' has an open PR (#$PR_NUMBER). The forge ties a PR to its head branch — close it, or keep the name"
 
 UPSTREAM="$(git -C "$WT" rev-parse --abbrev-ref --symbolic-full-name "$OLD@{upstream}" 2>/dev/null || true)"
 CARRIER="$(git -C "$WT" rev-parse --path-format=absolute --git-dir 2>/dev/null)/baton-identity"

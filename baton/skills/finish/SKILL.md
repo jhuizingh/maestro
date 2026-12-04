@@ -19,6 +19,7 @@ _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 RESOLVER="$BATON/scripts/resolve-context.sh"
 CTX="$("$RESOLVER")" || { echo "$CTX"; exit 1; }
 TRK="$BATON/scripts/tracker.sh"
+FORGE="$BATON/scripts/forge.sh"   # the forge seam (references/forge.md): never call gh directly
 WS="$(jq -r '._workspace' <<<"$CTX")"
 GUIDE="$WS/$(jq -r '.guidance // "guidance.md"' <<<"$CTX")"
 ```
@@ -55,8 +56,9 @@ BEAD="$("$TRK" get "$LEAF")" || BEAD=""     # bare JSON object; exit 3 = no such
 
 Read `$GUIDE` and honor it.
 
-Keep `BR="$(git rev-parse --abbrev-ref HEAD)"` only where a git ref is wanted — `gh pr
-view/checks/merge` and `merge-state.sh` all take the branch as a name and never parse it.
+Keep `BR="$(git rev-parse --abbrev-ref HEAD)"` only where a git ref is wanted — `forge.sh`'s
+`change-get`/`checks-wait`/`change-merge` and `merge-state.sh` all take the branch as a name and
+never parse it.
 
 Check the bead's labels for `autonomous-safe` (`jq -r '.labels[]' <<<"$BEAD"`;
 `AUTONOMOUS=yes`/`no`). This changes Step 3 and
@@ -190,10 +192,10 @@ eval "$M"   # MERGED MERGE_SIGNAL GH_STATUS HAS_WORK PR_STATE PR_NUMBER FAILING 
 [ -n "${MERGED:-}" ] || { MERGED=no; MERGE_SIGNAL=none; HAS_WORK=unknown; FAILING=; PENDING=; }
 ```
 
-It fetches, prefers `gh pr view` over git ancestry — `git branch --merged` false-negatives on
+It fetches, prefers the forge's PR state over git ancestry — `git branch --merged` false-negatives on
 squash and rebase merges, since those create a new commit on the target branch that isn't an
 ancestor of the feature branch — and falls back to ancestry only when there's no PR (e.g.
-`in-place` work mode, or a direct push with no PR at all) or when `gh` is unusable. `--checks`
+`in-place` work mode, or a direct push with no PR at all) or when the forge is unusable. `--checks`
 gets the PR's check runs from the same call, so `$FAILING` and `$PENDING` below are already
 populated (newline-separated check names; empty when green, or when there's no open PR).
 `$MERGE_SIGNAL` says which rung answered — mention it when it isn't `pr`.
@@ -306,7 +308,8 @@ fi
   optional extra:
 
   - If `$FAILING` is non-empty: flag it by name and ask the user how to proceed — (a) investigate
-    and fix (`gh run view --log-failed` on the failing run, reproduce, fix, push, re-check), or
+    and fix (`"$FORGE" checks-log "$BR"` prints the failing checks' logs; reproduce, fix, push,
+    re-check), or
     (b) merge anyway. "Merge anyway" means: stop blocking on it, tell the user the checks are red
     but merging is their informed call, and continue with the messaging below. **This applies even
     when `AUTONOMOUS=yes`** — a red check is a hard stop regardless of the flag; autonomous-safe
@@ -319,11 +322,11 @@ fi
     - `AUTONOMOUS=yes`: don't just flag it and wait for the user to come back — actually wait
       here, since no human is expected to be watching this session:
       ```bash
-      gh pr checks "$BR" --watch
+      "$FORGE" checks-wait "$BR"
       ```
-      This blocks until every check finishes, and exits non-zero if any failed. When it returns,
-      re-run the `merge-state.sh --checks` call above to refresh `$FAILING`/`$PENDING` — don't
-      infer the outcome from its exit status. If `$FAILING` is now non-empty, treat it
+      This blocks until every check finishes. When it returns, re-run the `merge-state.sh
+      --checks` call above to refresh `$FAILING`/`$PENDING` — its exit status says nothing about
+      the outcome. If `$FAILING` is now non-empty, treat it
       exactly as the failing-checks case above (flag + ask — never auto-merge red). Otherwise fall
       through to the green-checks case below, now that checks have actually finished.
   - If both are empty (checks are green, or none are configured):
@@ -331,7 +334,7 @@ fi
       later" messaging below.
     - `AUTONOMOUS=yes`: merge now, using the merge-commit strategy (not squash):
       ```bash
-      gh pr merge "$BR" --merge
+      "$FORGE" change-merge "$BR" --method merge
       "$TRK" update-branch "$LEAF" "$BR" status=merged ready=yes \
              ${LEFT_OPEN:+keep_task_open="$LEFT_OPEN"} \
              ${WAITING_ON:+waiting_on="$WAITING_ON"} ${UNTIL:+until="$UNTIL"}
@@ -433,7 +436,7 @@ worktree", in which case skip the two readiness writes and say why):
 ```
 
 `review_state` is our latest effective review, for information only. An approval is not revoked
-by a later plain comment, and `unknown` means gh or the network was unavailable. It never blocks
+by a later plain comment, and `unknown` means the forge or the network was unavailable. It never blocks
 the close, and nothing downstream decides anything on it. Then run `hooks.worker.post_finish` (with
 `TASK_KIND=review` exported, so a context's ticket glue can skip the author's ticket) and push the
 tracker with `tracker-sync.sh push` as Step 7 does.

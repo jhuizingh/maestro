@@ -5,7 +5,7 @@
 #   2. Does this worktree hold work of ours that exists nowhere else?   (the one safeguard)
 #
 # It sits beside merge-state.sh and is shaped like it: every caller (baton:finish, baton:status,
-# baton:cleanup-worktrees) asks the same script, gh being unavailable is a degraded answer and
+# baton:cleanup-worktrees) asks the same script, the forge being unavailable is a degraded answer and
 # never a failure, and nothing here decides anything — cleanup-verdict.sh does that.
 #
 # EFFECTIVE REVIEW STATE. Our latest review that is APPROVED, CHANGES_REQUESTED or DISMISSED; a
@@ -25,12 +25,15 @@
 # Usage:
 #   review-state.sh [--repo <worktree>] [--pr <n> --gh-repo <OWNER/REPO> | --pr-url <url>]
 #                   [--login <user>] [--reviews-json <file|->] [--format json|env]
+#                   [--context <file|->]
 #
 #   --repo          the worktree; default cwd
-#   --pr/--gh-repo  which PR to read reviews for; or --pr-url, which names both
-#   --login         whose reviews count; default `gh api user`
-#   --reviews-json  the PR's reviews array instead of asking GitHub (tests, or a caller that
-#                   already has it)
+#   --pr/--gh-repo  which PR to read reviews for (--gh-repo is the forge's repo path, as
+#                   `forge.sh url-parse` gives it); or --pr-url, which names both
+#   --login         whose reviews count; default `forge.sh whoami`
+#   --reviews-json  the PR's reviews array instead of asking the forge (tests, or a caller that
+#                   already has it): forge.sh change-reviews' shape, or GitHub's REST one
+#   --context       the resolved context, handed to forge.sh
 #   With neither --pr nor --pr-url nor --reviews-json, review_state is `unknown`.
 #
 # JSON fields / env vars:
@@ -43,13 +46,14 @@
 #
 # Exit status: 0 whenever it answered, including with `unknown`s. 1 only for a usage error.
 #
-# Requires: git, jq; gh unless --reviews-json and --login are both given.
+# Requires: git, jq; the forge (scripts/forge.sh; GitHub: gh) unless --reviews-json and --login
+# are both given.
 
 set -uo pipefail
 
 _die() { echo "review-state: $*" >&2; exit 1; }
 
-REPO="."; PR=""; GH_REPO_ARG=""; PR_URL=""; LOGIN=""; REVIEWS_SRC=""; FORMAT=json
+REPO="."; PR=""; GH_REPO_ARG=""; PR_URL=""; LOGIN=""; REVIEWS_SRC=""; FORMAT=json; CONTEXT_SRC=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo)         REPO="${2:-}";        shift 2 || _die "option '$1' needs a value" ;;
@@ -59,7 +63,8 @@ while [ $# -gt 0 ]; do
     --login)        LOGIN="${2:-}";       shift 2 || _die "option '$1' needs a value" ;;
     --reviews-json) REVIEWS_SRC="${2:-}"; shift 2 || _die "option '$1' needs a value" ;;
     --format)       FORMAT="${2:-json}";  shift 2 || _die "option '$1' needs a value" ;;
-    -h|--help)      sed -n '2,45p' "$0"; exit 0 ;;
+    --context)      CONTEXT_SRC="${2:-}"; shift 2 || _die "option '$1' needs a value" ;;
+    -h|--help)      sed -n '2,48p' "$0"; exit 0 ;;
     *) _die "unknown argument '$1'" ;;
   esac
 done
@@ -68,15 +73,12 @@ case "$PR" in ''|*[!0-9]*) [ -z "$PR" ] || _die "--pr must be a number (got '$PR
 [ -d "$REPO" ] || _die "--repo '$REPO' is not a directory"
 _git() { git -C "$REPO" "$@"; }
 
+FORGE="$(cd "$(dirname "$0")" && pwd)/forge.sh"
+_forge() { "$FORGE" ${CONTEXT_SRC:+--context} ${CONTEXT_SRC:+"$CONTEXT_SRC"} "$@"; }
+
 if [ -n "$PR_URL" ]; then
-  # https://<host>/<owner>/<repo>/pull/<n>[/…] — the same shape pr-review.sh resolves.
-  _u="${PR_URL#*://}"; _host="${_u%%/*}"; _rest="${_u#*/}"
-  _o="${_rest%%/*}"; _rest="${_rest#*/}"; _r="${_rest%%/*}"; _rest="${_rest#*/}"
-  _n="${_rest#pull/}"; _n="${_n%%[/#?]*}"
-  case "$_rest" in pull/*) ;; *) _die "--pr-url '$PR_URL' is not a PR URL" ;; esac
-  case "$_n" in ''|*[!0-9]*) _die "--pr-url '$PR_URL' is not a PR URL" ;; esac
-  PR="$_n"
-  if [ "$_host" = github.com ]; then GH_REPO_ARG="$_o/$_r"; else GH_REPO_ARG="$_host/$_o/$_r"; fi
+  P="$(_forge url-parse "$PR_URL" 2>/dev/null)" || _die "--pr-url '$PR_URL' is not a PR URL"
+  PR="$(jq -r .number <<<"$P")"; GH_REPO_ARG="$(jq -r .repo <<<"$P")"
 fi
 
 # --- 2. work of ours ----------------------------------------------------------------------------
@@ -112,17 +114,18 @@ REVIEW_STATE=unknown
 REVIEWS=""
 if [ -n "$REVIEWS_SRC" ]; then
   if [ "$REVIEWS_SRC" = "-" ]; then REVIEWS="$(cat)"; else REVIEWS="$(cat "$REVIEWS_SRC" 2>/dev/null || true)"; fi
-elif [ -n "$PR" ] && [ -n "$GH_REPO_ARG" ] && command -v gh >/dev/null 2>&1; then
-  # --paginate emits one array per page; slurp and concatenate them.
-  REVIEWS="$( (cd "$REPO" && gh api --paginate "repos/$GH_REPO_ARG/pulls/$PR/reviews") 2>/dev/null \
-              | jq -cs 'add // []' 2>/dev/null || true)"
+elif [ -n "$PR" ] && [ -n "$GH_REPO_ARG" ]; then
+  REVIEWS="$(_forge change-reviews "$PR" --repo "$GH_REPO_ARG" --dir "$REPO" 2>/dev/null || true)"
 fi
-if [ -z "$LOGIN" ] && [ -n "$REVIEWS" ] && command -v gh >/dev/null 2>&1; then
-  LOGIN="$(gh api user --jq .login 2>/dev/null || true)"
+if [ -z "$LOGIN" ] && [ -n "$REVIEWS" ]; then
+  LOGIN="$(_forge whoami 2>/dev/null | jq -r '.login // empty' 2>/dev/null || true)"
 fi
 if [ -n "$REVIEWS" ] && [ -n "$LOGIN" ] && jq -e 'type == "array"' >/dev/null 2>&1 <<<"$REVIEWS"; then
+  # Reviews in the forge seam's shape ({login, state, submitted_at}, lowercase), or as GitHub's
+  # REST API gives them ({user.login, state, submitted_at}, uppercase) through --reviews-json.
   REVIEW_STATE="$(jq -r --arg me "$LOGIN" '
-    [ .[] | select((.user.login // "" | ascii_downcase) == ($me | ascii_downcase)) ]
+    [ .[] | {login: (.login // .user.login // ""), state: ((.state // "") | ascii_upcase), submitted_at}
+          | select(.state != "PENDING") | select((.login | ascii_downcase) == ($me | ascii_downcase)) ]
     | to_entries | sort_by([(.value.submitted_at // ""), .key]) | map(.value) as $mine
     | ([ $mine[] | select(.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED") ]
        | last | .state)

@@ -15,7 +15,7 @@ run next; never run it. Running this twice in a row must leave the machine exact
 
 Two things it *does* touch, both deliberate and neither a change to your work: `merge-state.sh`
 runs `git fetch origin` (remote-tracking refs only — no local branch, no working tree, no index),
-and `gh pr view` reads from GitHub. Both are what make the answer current rather than stale. If
+and the forge seam (`forge.sh`) reads the PR from GitHub. Both are what make the answer current rather than stale. If
 you want neither, say so and they can be skipped, at the cost of a possibly out-of-date PR state.
 
 It is the read-only sibling of `baton:resume`, which computes much the same picture and then
@@ -194,12 +194,12 @@ anything.
 
 **Never hand-roll this with `git log main..HEAD`.** An empty range means "already merged" *and*
 "nothing done yet" equally — opposite situations wanting opposite reports. The helper separates
-them by where the tip sits, prefers `gh pr view` over ancestry (ancestry false-negatives on
+them by where the tip sits, prefers the forge's PR state over ancestry (ancestry false-negatives on
 squash and rebase merges), and reports which rung answered in `$MERGE_SIGNAL` (`pr` / `ancestry`
 / `none`) and why in `$GH_STATUS`. Say which signal answered whenever it wasn't `pr`, and when
 `$MERGE_SIGNAL` is `none` say the merge state is genuinely unknown rather than implying "no".
 
-`--checks` returns the PR's check runs from the same `gh` call, so `$FAILING` and `$PENDING` cost
+`--checks` returns the PR's check runs from the same forge call, so `$FAILING` and `$PENDING` cost
 nothing extra. Both are empty when there's no open PR.
 
 ### Step 5 — Reduce it to one state

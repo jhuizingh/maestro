@@ -439,7 +439,7 @@ inputs only from the task's structured fields and its branch registry, and never
 
 - **The PR comes from the registry.** The task's one live branch entry (status not `merged`,
   `no-change` or `abandoned`) gives the repo and branch, and the PR is
-  `gh pr view <branch> --repo <github.owner>/<repo>`. No registry entry, two live entries, or a
+  `forge.sh change-get <branch> --repo <github.owner>/<repo>`. No registry entry, two live entries, or a
   registry `pr` that disagrees with the branch's PR are all a stop, never a guess. The cloud
   side therefore records its branch with `record-branch --repo --branch` before it asks.
 - **The gates are baton:finish's.** `check` decides, and `merge` decides again before it merges.

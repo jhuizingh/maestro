@@ -24,13 +24,13 @@
 # procedure takes its inputs only from the tracker's structured fields and the branch registry:
 #
 #   - THE PR comes from the task's branch registry (repo + branch, `list-branches`), looked up
-#     with `gh pr view <branch> --repo <owner>/<repo>`. A PR number or URL in a note is never
+#     through the forge seam (`forge.sh change-get <branch> --repo <owner>/<repo>`). A PR number or URL in a note is never
 #     consulted. A registry `pr` field that disagrees with the branch's PR is a stop.
 #   - THE GATES are the same as baton:finish's. `check` decides, and `merge` re-decides before it
 #     merges, so a caller cannot skip one: merge without asking only when the task is
 #     autonomous-safe AND every check is green; otherwise only with --confirmed (a human said
 #     yes). A red check, a draft, a conflict or a closed PR is a stop that --confirmed does not
-#     override. Pending checks, an unknown mergeable state or an unreachable GitHub are a wait:
+#     override. Pending checks, an unknown mergeable state or an unreachable forge are a wait:
 #     the label stays and the next session-start looks again.
 #   - `merge` takes the head commit the reviewer looked at (--head) and merges with
 #     --match-head-commit, so a push after the review cannot be merged unreviewed.
@@ -63,7 +63,7 @@
 #
 # Exit status: 0 ok, 1 usage or failure, 3 no such task, 5 refused by a gate (merge, adopt).
 #
-# Requires: jq, git, gh (for review-merge and finish).
+# Requires: jq, git; the forge (scripts/forge.sh; GitHub: gh) for review-merge and finish.
 
 set -uo pipefail
 
@@ -118,11 +118,9 @@ _T() { "$TRK" --context "$CTXF" "$@"; }
 
 _expand() { case "$1" in "~") printf '%s' "$HOME" ;; "~/"*) printf '%s/%s' "$HOME" "${1#\~/}" ;; *) printf '%s' "$1" ;; esac; }
 
-# GitHub, pointed at the context's host when it is not github.com.
-_gh() {
-  local host; host="$(jq -r '.github.host // empty' <<<"$CTX")"
-  if [ -n "$host" ] && [ "$host" != github.com ]; then GH_HOST="$host" gh "$@"; else gh "$@"; fi
-}
+# The forge, through its seam (references/forge.md), handed this context: it picks the backend
+# and carries the host (github.host).
+_forge() { "$HERE/forge.sh" --context "$CTXF" "$@"; }
 
 # --- scan -------------------------------------------------------------------------------------
 _scan() {
@@ -214,33 +212,30 @@ _decide() {
   fi
   local owner; owner="$(jq -r '.github.owner // empty' <<<"$CTX")"
   if [ -z "$owner" ]; then
-    action=stop; reason="the context sets no github.owner, so $repo cannot be found on GitHub"; _out; return
+    action=stop; reason="the context sets no github.owner, so $repo cannot be found on the forge"; _out; return
   fi
-  command -v gh >/dev/null 2>&1 || { action=wait; reason="gh is not installed"; _out; return; }
+  local fr; fr="$(_forge repo-resolve --owner "$owner" --name "$repo" 2>/dev/null | jq -r '.repo // empty')"
+  [ -n "$fr" ] || { action=stop; reason="the forge cannot name $owner/$repo"; _out; return; }
 
-  local pj err
+  local pj err rc
   err="$(mktemp "${TMPDIR:-/tmp}/baton-home-requests.XXXXXX")"
-  pj="$(_gh pr view "$branch" --repo "$owner/$repo" \
-          --json number,state,url,isDraft,mergeable,headRefName,headRefOid,statusCheckRollup 2>"$err")" || pj=""
-  if [ -z "$pj" ] || ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$pj"; then
-    if grep -qi 'no pull requests found' "$err"; then
-      action=stop; reason="branch $branch in $owner/$repo has no PR"
-    else
-      action=wait; reason="could not ask GitHub about $branch: $(grep . "$err" | tail -1)"
-    fi
+  pj="$(_forge change-get "$branch" --repo "$fr" --with checks 2>"$err")"; rc=$?
+  if [ "$rc" -ne 0 ] || ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$pj"; then
+    case "$rc" in
+      3) action=stop; reason="branch $branch in $fr has no PR" ;;
+      6) action=wait; reason="$(grep . "$err" | tail -1 | sed -E 's/^forge(\([a-z0-9-]+\))?: //')" ;;
+      *) action=wait; reason="could not ask the forge about $branch: $(grep . "$err" | tail -1 | sed -E 's/^forge(\([a-z0-9-]+\))?: //')" ;;
+    esac
     rm -f "$err"; _out; return
   fi
   rm -f "$err"
-  pr="$(jq -c '{number, url, state, head: .headRefOid}' <<<"$pj")"
-  failing="$(jq -c '[.statusCheckRollup[]? | select(.conclusion == "FAILURE" or .conclusion == "ERROR"
-                      or .conclusion == "CANCELLED" or .conclusion == "TIMED_OUT"
-                      or .state == "FAILURE" or .state == "ERROR") | (.name // .context)]' <<<"$pj")"
-  pending="$(jq -c '[.statusCheckRollup[]? | select(.status == "IN_PROGRESS" or .status == "QUEUED"
-                      or .status == "PENDING" or .state == "PENDING" or .state == "EXPECTED") | (.name // .context)]' <<<"$pj")"
+  pr="$(jq -c '{number, url, state: (.state | ascii_upcase), head: .head.sha}' <<<"$pj")"
+  failing="$(jq -c '.checks.failing // []' <<<"$pj")"
+  pending="$(jq -c '.checks.pending // []' <<<"$pj")"
   local num state
-  num="$(jq -r .number <<<"$pj")"; state="$(jq -r .state <<<"$pj")"
-  if [ "$(jq -r .headRefName <<<"$pj")" != "$branch" ]; then
-    action=stop; reason="GitHub answered with a PR for $(jq -r .headRefName <<<"$pj"), not $branch"; _out; return
+  num="$(jq -r .number <<<"$pj")"; state="$(jq -r '.state | ascii_upcase' <<<"$pj")"
+  if [ "$(jq -r .head.ref <<<"$pj")" != "$branch" ]; then
+    action=stop; reason="the forge answered with a PR for $(jq -r .head.ref <<<"$pj"), not $branch"; _out; return
   fi
   if [ -n "$reg_pr" ] && [ "${reg_pr##*/}" != "$num" ]; then
     action=stop; reason="the registry records PR $reg_pr for $branch but its PR is #$num"; _out; return
@@ -260,17 +255,17 @@ _decide() {
     OPEN) ;;
     *) action=stop; reason="PR #$num is $state"; _out; return ;;
   esac
-  if [ "$(jq -r .isDraft <<<"$pj")" = true ]; then action=stop; reason="PR #$num is a draft"; _out; return; fi
+  if [ "$(jq -r .draft <<<"$pj")" = true ]; then action=stop; reason="PR #$num is a draft"; _out; return; fi
   if [ "$(jq 'length' <<<"$failing")" -gt 0 ]; then
     action=stop; reason="PR #$num has failing checks: $(jq -r 'join(", ")' <<<"$failing")"; _out; return
   fi
   if [ "$(jq 'length' <<<"$pending")" -gt 0 ]; then
     action=wait; reason="PR #$num has checks still running: $(jq -r 'join(", ")' <<<"$pending")"; _out; return
   fi
-  case "$(jq -r '.mergeable // "UNKNOWN"' <<<"$pj")" in
-    CONFLICTING) action=stop; reason="PR #$num conflicts with its base"; _out; return ;;
-    MERGEABLE) ;;
-    *) action=wait; reason="GitHub has not worked out whether PR #$num can merge yet"; _out; return ;;
+  case "$(jq -r '.mergeable // "unknown"' <<<"$pj")" in
+    no)  action=stop; reason="PR #$num conflicts with its base"; _out; return ;;
+    yes) ;;
+    *) action=wait; reason="the forge has not worked out whether PR #$num can merge yet"; _out; return ;;
   esac
   if [ "$auto" = true ]; then
     action=merge; reason="PR #$num is green and $id is autonomous-safe"
@@ -314,10 +309,12 @@ _merge() {
   repo="$(jq -r .repo <<<"$DECISION")"; branch="$(jq -r .branch <<<"$DECISION")"
   owner="$(jq -r '.github.owner' <<<"$CTX")"
   [ "$HEAD" = "$head" ] || _refuse "PR #$num's head is now $head, not the reviewed $HEAD — review it again"
-  local out
-  out="$(_gh pr merge "$num" --repo "$owner/$repo" --merge --match-head-commit "$head" 2>&1)" \
-    || _die "gh pr merge #$num failed: $(printf '%s\n' "$out" | grep . | tail -1)"
-  echo "home request $id: merged PR #$num ($owner/$repo)"
+  local out fr
+  fr="$(_forge repo-resolve --owner "$owner" --name "$repo" 2>/dev/null | jq -r '.repo // empty')"
+  [ -n "$fr" ] || _die "the forge cannot name $owner/$repo"
+  out="$(_forge change-merge "$num" --repo "$fr" --method merge --match-head "$head" 2>&1)" \
+    || _die "merging PR #$num failed: $(printf '%s\n' "$out" | grep . | tail -1 | sed -E 's/^forge(\([a-z0-9-]+\))?: //')"
+  echo "home request $id: merged PR #$num ($fr)"
   _T close "$id" --reason "PR #$num merged on request (home:review-merge)" >/dev/null \
     || echo "home-requests: WARNING merged PR #$num but could not close $id" >&2
   _T update-branch "$id" "$branch" status=merged "pr=$num" >/dev/null 2>&1 || true
