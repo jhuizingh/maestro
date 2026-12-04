@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # baton — tests for the primary-clone guard: no branch is created in a member repo's primary clone,
-# and nothing else is affected. Runs against any implementation (hook-under-test.sh).
+# and nothing else is affected. Runs as every agent (hook-under-test.sh).
 #
 # Hermetic: throwaway repos and a workspace under a temp dir. Needs git, yq and jq. Exit 0 = all
 # passed.
@@ -46,10 +46,7 @@ _run() { # $1 = command; sets RC and OUT
 }
 _check() { # $1 = what, $2 = wanted rc, $3 = command
   _run "$3"
-  local diff; diff="$(_parity primary "$3" "$CWD" "" "" "$RC" "$OUT")"
-  [ -z "$diff" ] || OUT="$OUT
-     $diff"
-  if [ -z "$diff" ] && [ "$RC" = "$2" ] && { [ "$2" = 2 ] || [ -z "$OUT" ]; }; then PASS=$((PASS+1)); printf '  ✅ %s\n' "$1"
+  if [ "$RC" = "$2" ] && if [ "$2" = 2 ]; then [ -n "$OUT" ]; else [ -z "$OUT" ]; fi; then PASS=$((PASS+1)); printf '  ✅ %s\n' "$1"
   else FAIL=$((FAIL+1)); printf '  ❌ %s\n     rc %s, want %s: %s\n' "$1" "$RC" "$2" "$OUT"; fi
 }
 _blocks() { _check "$1" 2 "$2"; }

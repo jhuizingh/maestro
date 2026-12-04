@@ -161,9 +161,10 @@ HOOKBIN="$("$BATON/scripts/hook-binary.sh" check 2>/dev/null)"
 [ -n "$HOOKBIN" ] && jq -r '"\(.status)\tbaton-hook\t\(.detail)"' <<<"$HOOKBIN"
 ```
 
-Print it with the other checks (`✅` ok, `⚠️` warn, `❌` fail). `required` says whether any agent's
-hooks run the shim yet (this plugin's `hooks.json`, or a kiro install's hooks file): until one
-does, a missing binary is only a warning.
+Print it with the other checks (`✅` ok, `⚠️` warn, `❌` fail). Every agent's hooks run the shim
+(this plugin's `hooks.json`, and a kiro install's hooks file), so a missing binary is a failure:
+the shim fails open, and baton's guards and session-start orientation are off until it is
+installed.
 
 ### Step 3d — Check the agent
 

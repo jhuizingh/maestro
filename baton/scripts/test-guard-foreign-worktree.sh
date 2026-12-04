@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# baton — tests for hooks/guard-foreign-worktree.sh: a task's session may not write to another
-# task's worktree, and nobody else is affected.
+# baton — tests for the foreign-worktree guard (baton-hook pre-tool): a task's session may not write to another
+# task's worktree, and nobody else is affected. Runs as every agent (hook-under-test.sh).
 #
 # Hermetic: throwaway repos under a temp dir. Needs git and jq. Exit 0 = all passed.
 
@@ -38,10 +38,7 @@ _run() { # $1 = command; sets RC and ERR
 }
 _check() { # $1 = what, $2 = wanted rc, $3 = command
   _run "$3"
-  local diff; diff="$(_parity foreign "$3" "$CWD" "$SDIR" "$PROJECT" "$RC" "$ERR")"
-  [ -z "$diff" ] || ERR="$ERR
-     $diff"
-  if [ -z "$diff" ] && [ "$RC" = "$2" ] && { [ "$2" = 2 ] || [ -z "$ERR" ]; }; then PASS=$((PASS+1)); printf '  ✅ %s\n' "$1"
+  if [ "$RC" = "$2" ] && if [ "$2" = 2 ]; then [ -n "$ERR" ]; else [ -z "$ERR" ]; fi; then PASS=$((PASS+1)); printf '  ✅ %s\n' "$1"
   else FAIL=$((FAIL+1)); printf '  ❌ %s\n     rc %s, want %s: %s\n' "$1" "$RC" "$2" "$ERR"; fi
 }
 _blocks() { _check "$1" 2 "$2"; }
@@ -124,7 +121,7 @@ export GIT_DIR="$TMP/app/.git"
 _blocks "an inherited GIT_DIR" "git commit -m x"
 unset GIT_DIR
 
-if jq -e '[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command] | any(endswith("guard-foreign-worktree.sh"))' \
+if jq -e '[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command] | any(endswith("hooks/run claude-code pre-tool"))' \
      "$HERE/../hooks/hooks.json" >/dev/null; then PASS=$((PASS+1)); echo "  ✅ registered"
 else FAIL=$((FAIL+1)); echo "  ❌ registered in hooks.json"; fi
 

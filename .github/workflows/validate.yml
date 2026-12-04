@@ -240,32 +240,23 @@ jobs:
       - name: resolve-context.sh resolution order
         run: bash baton/scripts/test-resolve-context.sh
 
-      # The SessionStart hook runs in every session on the machine: it must orient a context's home
-      # and stay silent in a member repo, a worktree without a task, and everywhere else.
-      - name: session-start-detect.sh home orientation
-        run: bash baton/scripts/test-session-start-hook.sh
-
-      # The foreign-worktree guard runs on every Bash call and blocks. It must stop a task's session
-      # writing to another task's worktree, and never fire on prose or on a home session.
+      # The foreign-worktree guard parses git invocations out of a shell command with this script.
       - name: git-invocations.sh command parsing
         run: bash baton/scripts/test-git-invocations.sh
 
-      - name: guard-foreign-worktree.sh who may write where
-        run: |
-          git config --global init.defaultBranch main
-          bash baton/scripts/test-guard-foreign-worktree.sh
-
-      # baton-hook replaces the three shell hooks. Until they are retired, every hook test runs
-      # against the shell hook and the binary (as Claude Code and as kiro), and each case checks the
-      # binary says byte-for-byte what the shell hook says. Then kiro's once-per-session start and
-      # the hooks/run shim's fail-open path.
+      # baton's hooks are one binary, baton-hook, run through hooks/run. Every hook test runs against
+      # it as Claude Code and as kiro: session start must orient a context's home and a task's
+      # worktree and stay silent everywhere else; the guards run on every shell call and block, so
+      # they must stop a branch in a primary clone and a write to another task's worktree, and
+      # never fire on prose or on a home session. Then kiro's once-per-session start, the shim's
+      # fail-open path and baton:doctor's check of the binary.
       - name: Install Rust toolchain
         run: rustup toolchain install stable --profile minimal && rustup default stable
 
-      - name: baton-hook parity with the shell hooks
+      - name: baton-hook as Claude Code and as kiro
         run: |
           git config --global init.defaultBranch main
-          bash baton/scripts/test-hook-parity.sh
+          bash baton/scripts/test-baton-hook.sh
 
   shell-resolver:
     name: Shell resolver version select

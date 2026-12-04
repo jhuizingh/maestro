@@ -517,6 +517,15 @@ names `baton-resume` on kiro; `baton:doctor` prints the agent's `health`; `baton
 for `agent.type`. maestro has `AGENTS.md` (a symlink to `CLAUDE.md`). A real `kiro-cli powers
 install` accepted the power; skills loading in a live kiro session is for K4.
 
+**Status (K4, `jbh-loe6.4`, baton 1.0.0).** The release is in: `hooks.json` runs `hooks/run
+claude-code session-start | pre-tool`, and the three shell hooks are deleted. The hook tests run
+against the binary as Claude Code and as kiro (`test-baton-hook.sh`, renamed from
+`test-hook-parity.sh`; the parity checks went with the shell hooks they compared against).
+`baton:doctor` now fails on a missing binary for every install, not only kiro's. fermata's own
+hooks are **not** retired in 1.0.0: that is 4e, after the deadline, so "Release 1.0.0" below
+covers only the `hooks.json` half. Still to do: the end-to-end run on a scratch kiro context (2d)
+and moving the work context (2e).
+
 Check early, on the work machine, by 12-07: `kiro-cli login` with the employer's account, a
 Rust 1.91+ toolchain (or say so, and K2 ships prebuilt binaries instead), and that
 `~/.kiro/hooks` are not disabled by an organisation policy.
@@ -589,8 +598,8 @@ needed if someone wants a mix. Per-task override only if asked for.
 - 4g fermata typing into panes: per-agent delivery rules. For kiro, a reply typed into a busy
   pane steers the current turn (Appendix A), so fermata waits for `idle` before sending.
 
-**Release 1.0.0** is the one that switches `hooks.json` to the binary (4c) and retires fermata's
-hooks (4e). 4a and 4b can start right away and need nothing from Phase 1.
+**Release 1.0.0** is the one that switches `hooks.json` to the binary (4c). Retiring fermata's
+hooks (4e) was planned for it too, but moved after the deadline (see the K4 status above). 4a and 4b can start right away and need nothing from Phase 1.
 
 **Not planned:** kiro cloud sessions or the relay; Crew shapes B and C (§5);
 and porting the user's global `~/.claude` setup (personal skills, memory,

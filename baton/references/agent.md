@@ -197,7 +197,7 @@ session is busy.
 |---|---|
 | `background_agents` | the agent can run a subagent in the background and notify the session when it finishes. False means skills take their `--inline` path. |
 | `scheduler` | the agent can schedule a recurring prompt inside a session (the `sweep` startup task's recurring half). |
-| `hook_context_format` | how a SessionStart hook adds context: `json` (`hookSpecificOutput.additionalContext`) or `stdout` (plain text). `hooks/session-start-detect.sh --format` takes the same values. |
+| `hook_context_format` | how a SessionStart hook adds context: `json` (`hookSpecificOutput.additionalContext`) or `stdout` (plain text). `baton-hook <agent> session-start` answers in this agent's format. |
 | `shell_tool_names` | the tool names a PreToolUse hook sees for shell commands. |
 | `modal_ask_tools` | modal ask-the-user tools that baton's plain-text question convention bans by name. |
 | `transcripts` | the transcript format a reader would find, or `null`. Informational: transcripts are outside baton's interface. |
@@ -219,7 +219,7 @@ yet. Every backend answers them with exit 4 until they land.
 ## BATON_SESSION_DIR
 
 The directory a session was launched in, set by every baton launch path through `launch-argv
---dir`. `hooks/guard-foreign-worktree.sh` reads the session's own task from that directory's
+--dir`. The foreign-worktree guard (`baton-hook pre-tool`) reads the session's own task from that directory's
 identity carrier, falling back to `CLAUDE_PROJECT_DIR` when it is unset. That fallback is what keeps
 sessions working when baton did not launch them, or when a launcher drops the environment (a
 tmuxinator project attached to a running tmux server, for instance).
