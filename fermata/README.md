@@ -1,6 +1,6 @@
 # fermata
 
-A terminal dashboard for one-orchestrator, many-workers Claude Code work: every in-flight task,
+A terminal dashboard for one-orchestrator, many-workers work in Claude Code or kiro: every in-flight task,
 what is waiting on you, and a place to answer it. See `DESIGN.md`.
 
 ## Build and run
@@ -20,7 +20,8 @@ target/release/fermata --dump --task ctx-123   # one task's detail, timeline and
 target/release/fermata --doctor     # load once, report each source's health; exit 1 if degraded
 target/release/fermata --version    # version, git commit and build time
 target/release/fermata goto         # jump to the running fermata, or start it in tmux session "fermata"
-target/release/fermata cleanup      # end records whose claude process is gone (--dry-run to preview)
+target/release/fermata cleanup      # sync mirrored prompts, prune old delivery and turn records (--dry-run to preview)
+target/release/fermata prompts sync # sync mirrored prompts with the tracker only
 target/release/fermata snapshot save|restore|list   # save running sessions; relaunch them later
 ```
 
@@ -31,9 +32,8 @@ Requires baton (located like baton's own scripts do), `jq`/`yq`, the forge's too
 
 ## Install
 
-fermata is a Rust binary plus a small Claude Code plugin (also named `fermata`) whose hooks call
-that binary to keep a record of every Claude session. Installing the baton plugin installs
-neither. On a new machine:
+fermata is a Rust binary, nothing more: it reads its sessions from baton's state directory and
+has no hooks or plugin of its own. On a new machine:
 
 1. **Rust 1.91 or newer** (its dependencies need it; `Cargo.toml` declares it): `brew install rust`, or
    [rustup](https://rustup.rs).

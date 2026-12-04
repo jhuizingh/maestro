@@ -1,0 +1,24 @@
+# baton-state
+
+baton's state directory as a Rust library: the types, the atomic writer and the reader shared by
+[`baton-hook`](../baton-hook) (which writes the directory) and [fermata](../fermata) (which reads
+it). It is a library only, with no binary, and is not published.
+
+**The contract is [`baton/references/state.md`](../baton/references/state.md), and it wins.** This
+crate is its Rust form; where the two differ, the file is right, and a change to either is made to
+both in one change. Non-Rust readers go by the file alone.
+
+| Module | Holds |
+|---|---|
+| `model` | the task, session and event shapes; each keeps the fields it doesn't know, so a write never drops a newer writer's field |
+| `paths` | where the directory is (`${XDG_STATE_HOME:-~/.local/state}/baton/contexts`) and how ids become file names |
+| `read` | the reader: snapshots, event logs read incrementally from an offset, and the live sessions across contexts. Readers never lock or write |
+| `Store` | the writer for one context: snapshots rewritten under a lock, atomically and only when something a reader shows changed; events appended one line per write |
+| `workflow` | the workflow state model's derivation ([`workflow-state.md`](../baton/references/workflow-state.md)): phase, ball and flags from facts the caller gathered, as a pure function |
+| `text` | free text as the contract stores it: capped at 16 KiB, with a `<field>_truncated` marker |
+
+It is a member of the Cargo workspace at the repo root:
+
+```bash
+cargo test -p baton-state
+```

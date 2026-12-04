@@ -1,6 +1,7 @@
 # Plan: kiro-cli (and Kiro Crew) as agent options in maestro
 
-Task `jbh-q700`. Status: **plan only, nothing implemented.** Written 2026-12-02.
+Task `jbh-q700`. Written 2026-12-02. Status: **implemented through baton 0.41.0, except 4f** (the kiro decoder),
+2e (moving the work context) and Phase 3; each phase's *Status* paragraph says what landed.
 
 maestro assumes Claude Code everywhere. This plan covers what kiro-cli and Kiro Crew are, where
 maestro is coupled to Claude Code, how close kiro-cli can get to parity, the seam that should come
@@ -192,7 +193,7 @@ learns a backend's keys. `BATON_SESSIONS_TYPE` becomes a deprecated override of 
 |---|---|---|
 | `launch-argv --role home\|worker [--prompt P] [--unattended]` | JSON argv, so callers never splice strings | `claude $CLAUDE_ARGS` in `start` Step 8, `_baton_home_cmd` in `baton.zsh` |
 | `resume-argv <session-id>` | JSON argv | `claude --resume` in fermata |
-| `sessions` | the existing normalised `{id,name,cwd,status,waiting_for}` list; from Phase 4 it reads the state directory (§4.1) | `sessions.sh` (kept as a thin alias) |
+| `sessions` | the existing normalised `{id,name,cwd,status,waiting_for}` list, read from the state directory since 0.41.0 (§4.1, 4d) | `sessions.sh` (now the backend layer under it) |
 | `install` / `update` | installs or refreshes baton into the agent; prints what changed | `claude plugins update` in `align` |
 | `freshness` | the RUNNING/INSTALLED/LATEST report | `plugin-freshness.sh` (becomes the claude-code backend's) |
 | `capabilities` | JSON: `background_agents`, `scheduler`, `hook_context_format` (`json`\|`stdout`), `shell_tool_names`, `modal_ask_tools`, `transcripts` | skills testing for tool names |
@@ -250,7 +251,7 @@ develops maestro with kiro.
 *Script names in this section (`state-event.sh`, `state.sh write`) are the roles; §4.2 puts both
 in the `baton-hook` binary.*
 
-**Today.** baton writes no session files at all: its only state is the tracker and the identity
+**Before this plan** (as written on 2026-12-02; 4e replaced all of it, see its status in §7). baton writes no session files at all: its only state is the tracker and the identity
 carrier. fermata fills the gap itself, in two ways:
 
 - **Its own session records.** It registers nine Claude Code hook events (`fermata/hooks/hooks.json`),
@@ -381,9 +382,9 @@ subcommand per entry point:
 |---|---|---|
 | `baton-hook <agent> session-start` | `hooks/session-start-detect.sh` (+ `--format json\|stdout`) | Claude `SessionStart`; kiro `SessionStart` and the first `UserPromptSubmit` (a resume fires only that) |
 | `baton-hook <agent> pre-tool` | `guard-primary-clone.sh`, `guard-foreign-worktree.sh` | Claude `PreToolUse` (`Bash`); kiro `PreToolUse` (`execute_bash`) |
-| `baton-hook <agent> event` | the planned `state-event.sh` + each backend's `normalise` | every other hook event |
-| `baton-hook state write …` | the planned `scripts/state.sh write` | lifecycle skills (`start`, `resume`, `pr`, `finish`, `cleanup-worktrees`) |
-| `baton-hook state derive …` | the planned `workflow-state.sh` | `baton:status`, the sweep, `state refresh` |
+| `baton-hook <agent> event` | `state-event.sh` (planned, never written) + each backend's `normalise` | every other hook event |
+| `baton-hook state write …` | `scripts/state.sh write` (planned, never written) | lifecycle skills (`start`, `resume`, `pr`, `finish`, `cleanup-worktrees`) |
+| `baton-hook state derive …` | the derivation inside `scripts/workflow-state.sh`, which is now a thin wrapper over it | `baton:status`, the sweep, `state refresh` |
 
 `<agent>` (`claude-code` or `kiro`) selects the input decoder, so per-agent hook payloads are
 mapped in exactly one place, and the agent seam's `normalise` verb becomes "which decoder" rather
@@ -409,7 +410,7 @@ the skill that calls it.
 - `baton-hook`: the binary;
 - `fermata`: unchanged, apart from depending on `baton-state`.
 
-`fermata/hooks` (its own Claude session hooks) is retired in 4c, since `baton-hook` writes what
+`fermata/hooks` (its own Claude session hooks) is retired in 4e, since `baton-hook` writes what
 they wrote.
 
 **Installing it.** The plugin's `hooks.json` calls a shell shim, `hooks/run`. The shim runs the
@@ -438,7 +439,7 @@ the reader with an incremental cursor, removal and pruning, and `set_workflow`, 
 session handling moved onto neutral events and registered on every Claude hook event; fermata's
 tracker posing (`decide`), turn records and delivery receipts stay in fermata until 4e. `baton-hook
 state write | remove | prune` is called from `start`, `resume`, `pr`, `finish` and
-`cleanup-worktrees`. Still open from 4d: the derivation (`state derive`) itself.
+`cleanup-worktrees`. The derivation (`state derive`) followed in 0.39.0 (W1, `jbh-ljp4.4`).
 
 **Status (4d readers, `jbh-ljp4.8`, baton 0.41.0).** `agent.sh sessions`, and so the sweep, read the
 state directory through `baton-hook state sessions` (`baton_state::read::live_sessions`) for every
@@ -447,11 +448,11 @@ runs. The output contract of `agent.sh sessions` and the sweep's lines are uncha
 adds its live leases the directory doesn't know, until 4f's decoder writes kiro sessions; then
 that merge can go. Without the binary, `sessions` fails rather than answering `[]`.
 
-**Versioning: 1.0.0.** The release that *requires* the binary is the breaking one: new install
-step, hooks re-registered, fermata's own hooks retired, and the state directory replacing
-fermata's session records. That release is 1.0.0. Work before it lands on `main` as ordinary
-0.3x minors with no behaviour change, so `main` never waits on a long-lived branch. The binary
-and the plugin are versioned together from 1.0.0 on (one number, checked by the shim).
+**Versioning: 1.0.0 planned, then dropped.** The release that *requires* the binary is the
+breaking one: new install step, hooks re-registered, fermata's own hooks retired, and the state
+directory replacing fermata's session records. That release is 1.0.0. Work before it lands on
+`main` as ordinary 0.3x minors with no behaviour change, so `main` never waits on a long-lived
+branch. The binary and the plugin are versioned together from 1.0.0 on (one number, checked by the shim).
 
 Changed 2026-12-04, by the maintainer: **the switch ships as 0.37.0, a 0.x minor, not 1.0.0**, and
 no 1.0.0 is scheduled. The binary and the plugin still share one number (the build checks it), but
@@ -585,8 +586,8 @@ Rust 1.91+ toolchain (or say so, and K2 ships prebuilt binaries instead), and th
 `~/.kiro/hooks` are not disabled by an organisation policy.
 
 **After the deadline:** the state directory and fermata as its reader (4a, 4d–4g), the rest of
-Phase 1 (1b, 1f–1h), the workflow state model (W1–W5), and Phase 3. Until 4e, fermata shows no
-sessions for a kiro context, since it reads Claude's session records today.
+Phase 1 (1b, 1f–1h), the workflow state model (W1–W5), and Phase 3. Until 4f, kiro writes nothing
+to the state directory, so fermata shows no sessions for a kiro context.
 
 **Phase 0: hands-on spike (needs the maintainer: account and login).** kiro-cli is already installed
 (the Homebrew cask, 3.8.1). Run `kiro-cli login`, then settle every *(unverified)* item above. In

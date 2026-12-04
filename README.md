@@ -16,16 +16,16 @@ right context loaded, running the right checks before a PR, and tidying up after
 | Plugin | Prefix | What it does |
 |--------|--------|--------------|
 | [**baton**](./baton) | `baton:` | Context-aware, [beads](https://github.com/steveyegge/beads)-backed **git-worktree workflow orchestrator**. Auto-detects which context (set of projects) you're in, dispatches a task to an isolated worker session in its own worktree, and cleans up on your say-so. |
-| [**fermata**](./fermata) | (hooks only) | Session-record hooks for the fermata dashboard below: each Claude session's status, pane, branch and activity, kept on disk. Calls the `fermata` binary, which you build from source first. |
+| [**fermata**](./fermata) | — | **Retired.** An empty shell at 0.4.0, kept so existing installs update to a version that says so: fermata reads its sessions from baton's state directory now. Uninstall it with `claude plugins uninstall fermata@maestro`. |
 
 ## Tools
 
-Standalone programs that sit alongside the plugins; build them from source. A tool may ship a
-companion plugin (fermata does, for its hooks), but the program itself is not installed by it.
+Standalone programs that sit alongside the plugins; build them from source. Installing a plugin
+installs none of them.
 
 | Tool | What it does |
 |------|--------------|
-| [**fermata**](./fermata) | A terminal dashboard (Rust, ratatui) for one-orchestrator, many-workers work: every in-flight baton task across contexts, sorted by what is waiting on you, with PRs, checks, sessions, history and transcripts, and an input bar for answering decisions without switching sessions. Reads baton through its tracker seam. Can serve the same data and actions to other frontends over a [local HTTP API](./fermata/API.md). See its [design doc](./fermata/DESIGN.md). |
+| [**fermata**](./fermata) | A terminal dashboard (Rust, ratatui) for one-orchestrator, many-workers work: every in-flight baton task across contexts, sorted by what is waiting on you, with PRs, checks, sessions, history and transcripts, and an input bar for answering decisions without switching sessions. Reads baton through its tracker seam, and its sessions (Claude Code and kiro) from baton's state directory. Can serve the same data and actions to other frontends over a [local HTTP API](./fermata/API.md). See its [design doc](./fermata/DESIGN.md). |
 
 ## 🎼 What it looks like
 
@@ -129,7 +129,7 @@ cargo install --locked --git https://github.com/<you>/maestro fermata
 fermata reads its sessions from baton's state directory, which `baton-hook` writes. The old
 `fermata` plugin's hooks are retired: `claude plugins uninstall fermata@maestro` removes them.
 
-baton's hooks are moving into a binary too, `baton-hook` (see
+baton's hooks run in a binary too, `baton-hook` (see
 [The hook binary](./baton/README.md#the-hook-binary)); `baton:doctor` offers to install it:
 
 ```sh
@@ -137,7 +137,8 @@ cargo install --locked --git https://github.com/<you>/maestro baton-hook
 ```
 
 The Rust crates are one Cargo workspace at the repo root: `fermata`, `baton-hook` and
-`baton-state` (the state library they will share). Build and test them all from the root with
+`baton-state` (the state library they share: `baton-hook` writes the state directory with it,
+fermata reads it). Build and test them all from the root with
 `cargo build` / `cargo test --workspace`; binaries land in `target/`.
 
 ## Design principles

@@ -21,7 +21,7 @@ they relate:
 | tracker `status` | `open`, `in_progress`, `blocked`, `closed` | the tracker | coarse; says nothing about the code |
 | declared state ([`declared-state.md`](../baton/references/declared-state.md)) | `waiting-on-me`, `working`, `waiting-on-review`, `blocked`, `paused`, `waiting-until`, `done-pending-cleanup` | written by skills and sessions | a claim, which goes stale |
 | derived task state ([`task-state.sh`](../baton/scripts/task-state.sh)) | `unstarted`, `blocked`, `in-progress`, `waiting-on-ci`, `waiting-on-human`, `merged-needs-finish`, `done-awaiting-delete`, `done-followups-elsewhere`, `reviewing`, `unknown` | computed for one worktree by `baton:status` | mixes *where* the task is with *who must act*; GitHub-only; never stored |
-| session status (fermata today) | `working`, `idle`, `waiting`, `dead` | Claude Code hooks | the agent, not the task |
+| session status | `working`, `idle`, `waiting`, `dead` | baton's state directory ([`state.md`](../baton/references/state.md)), written by `baton-hook` for each agent | the agent, not the task |
 
 The derived state comes closest to a model, but it has one axis doing two jobs:
 `waiting-on-ci` and `waiting-on-human` are the same lifecycle position with different people to

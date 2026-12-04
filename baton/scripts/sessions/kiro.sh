@@ -7,7 +7,8 @@
 # come from $KIRO_HOME/sessions/<cwd-hash>/<id>/session.json.
 #
 # Status is always `unknown`. kiro's own `status` field reads `idle` while a session is busy, so
-# it is not used; live status comes from baton's state directory once that lands (plan §4.1).
+# it is not used. agent/kiro.sh merges these leases with the state directory's sessions
+# (sessions/state.sh); live status for kiro comes from there once kiro's hooks write it (plan 4f).
 #
 # Requires: jq.
 
