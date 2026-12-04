@@ -833,6 +833,8 @@ rest is shared.
 
 Since baton 0.37.0 `hooks.json` runs `hooks/run`, so a Claude Code install needs the binary as
 much as a kiro one: **install it before updating to 0.37.0**, or the guards are off until you do.
+The state directory's writes need a binary from 0.38.0 on; an older one leaves the guards working
+and skips them silently, and `baton:doctor` reports the version gap as a warning.
 See [docs/kiro-agent-plan.md](../docs/kiro-agent-plan.md) §4.2.
 
 ### Config-driven customization (no plugin edits)
