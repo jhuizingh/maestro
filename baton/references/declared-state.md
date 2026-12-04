@@ -25,7 +25,7 @@ on what was declared (see "Cross-checks" below).
 |---|---|---|
 | tracker `status` (`open`, `in_progress`, `blocked`, `closed`, `unknown`) | the coarse lifecycle | the backend's own field |
 | **declared state** (this file) | where a not-closed task stands, in one word, with its reason | whoever is driving the task, through `tracker.sh state` |
-| `scripts/task-state.sh` (`unstarted`, `waiting-on-ci`, …) | `baton:status`'s summary of one worktree, derived from git, the PR and the tracker | computed, never stored |
+| the workflow state ([`workflow-state.md`](./workflow-state.md): phase, ball, flags) | where the task stands, derived from git, the PR, the tracker and this declared state | computed by `scripts/workflow-state.sh` |
 
 Declared state sits *inside* "not closed". It never changes the tracker status, with the one
 exception in "Bookkeeping" below, and closing a task makes its declared state irrelevant: the
@@ -107,7 +107,9 @@ the mismatch beside it rather than replace it:
 
 `paused` never ages into stalled; that is the point of saying it.
 
-fermata runs these on screen. `scripts/sweep-check.sh` prints the stalled, overdue and unknown ones,
+The workflow state model runs them as flags (`stalled`, `declared-stale`, `overdue`), with the
+declared state as an input to the ball ([`workflow-state.md`](./workflow-state.md)). fermata runs
+them on screen. `scripts/sweep-check.sh` prints the stalled, overdue and unknown ones,
 one line each ([`sweep.md`](./sweep.md)).
 
 World facts may outrank the declared state for display (a failing CI run on a

@@ -8,7 +8,12 @@
 //!     [--workflow JSON --cause C] [--no-create]
 //! baton-hook state remove --context C --leaf L
 //! baton-hook state prune --context C
+//! baton-hook state derive [--now T] < inputs.json
 //! ```
+//!
+//! `derive` is the workflow state model's pure derivation (`baton_state::workflow`): the inputs
+//! object on stdin, the derived phase, ball, flags and compatibility rendering on stdout. It
+//! touches no state directory.
 //!
 //! Prints one JSON object (`result`, and what was written); exit 0 on success, 1 on a usage or
 //! write error. Callers in skills treat a failure as non-fatal: the state is a view, not a record.
@@ -24,7 +29,8 @@ pub const USAGE: &str =
            [--kind task|review] [--driver D] [--agent A] [--repo R] [--branch B] [--worktree W]
            [--change JSON] [--workflow JSON --cause C] [--no-create]
        baton-hook state remove --context C --leaf L
-       baton-hook state prune --context C";
+       baton-hook state prune --context C
+       baton-hook state derive [--now <RFC 3339>] < inputs.json";
 
 const VALUED: &[&str] = &[
     "context", "leaf", "step", "detail", "title", "kind", "driver", "agent", "repo", "branch",
@@ -78,6 +84,23 @@ fn parse(args: &[String]) -> Result<Opts, String> {
 
 /// Run a `state` command; `root` overrides the contexts root (tests). Returns the exit code.
 pub fn main(args: &[String], root: Option<PathBuf>) -> u8 {
+    if args.first().map(String::as_str) == Some("derive") {
+        let mut raw = String::new();
+        if let Err(e) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut raw) {
+            eprintln!("baton-hook state derive: stdin: {e}");
+            return 1;
+        }
+        return match derive(&args[1..], &raw) {
+            Ok(out) => {
+                println!("{out}");
+                0
+            }
+            Err(e) => {
+                eprintln!("baton-hook state derive: {e}\n{USAGE}");
+                1
+            }
+        };
+    }
     let o = match parse(args) {
         Ok(o) => o,
         Err(e) => {
@@ -204,6 +227,27 @@ fn write(o: &Opts, store: &Store, leaf: &str) -> Result<Value, String> {
     Ok(out)
 }
 
+/// `state derive`: the inputs JSON in, the derived workflow state out.
+fn derive(args: &[String], input: &str) -> Result<String, String> {
+    let mut now = chrono::Utc::now();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--now" => {
+                let v = it.next().ok_or("--now needs a value")?;
+                now = baton_state::parse_time(v)
+                    .ok_or_else(|| format!("--now: not a time: '{v}'"))?;
+            }
+            o => return Err(format!("unexpected argument '{o}'")),
+        }
+    }
+    let input = if input.trim().is_empty() { "{}" } else { input };
+    let inputs: baton_state::workflow::Inputs =
+        serde_json::from_str(input).map_err(|e| format!("inputs: {e}"))?;
+    let d = baton_state::workflow::derive(&inputs, now);
+    serde_json::to_string(&d).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,6 +255,25 @@ mod tests {
 
     fn a(s: &[&str]) -> Vec<String> {
         s.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn derives() {
+        let out = derive(
+            &a(&["--now", "2026-12-04T12:00:00Z"]),
+            r#"{"tracker":{"status":"open"},"git":{"branch":"yes","merged":"no","has_work":"yes","dirty":"no"}}"#,
+        )
+        .unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["phase"], "active");
+        assert_eq!(v["compat"]["state"], "in-progress");
+        assert_eq!(
+            serde_json::from_str::<Value>(&derive(&[], "").unwrap()).unwrap()["ball"],
+            "unknown"
+        );
+        assert!(derive(&[], r#"{"git":{"merged":"maybe"}}"#).is_err());
+        assert!(derive(&a(&["--now", "soon"]), "{}").is_err());
+        assert!(derive(&a(&["--bogus"]), "{}").is_err());
     }
 
     #[test]

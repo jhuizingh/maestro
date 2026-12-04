@@ -1,7 +1,9 @@
 # Design: baton's workflow state model
 
-Task `jbh-q700` (split out of [the kiro plan](./kiro-agent-plan.md), §4.1). Status: **design
-proposal, nothing implemented.** Written 2026-12-02.
+Task `jbh-q700` (split out of [the kiro plan](./kiro-agent-plan.md), §4.1). Written 2026-12-02.
+Status: W1 (the contract and the derivation) and W2 (the forge seam) have landed; the contract is
+[`baton/references/workflow-state.md`](../baton/references/workflow-state.md), which wins where
+the two differ.
 
 baton started as a one-person loop: one tracker, GitHub PRs, and a person who is also the
 reviewer. It now runs with other people's trackers, other people reviewing, other people's PRs to
@@ -335,6 +337,8 @@ call, and the state directory's writer avoids that by writing only on change.
   diagram, the ladder and the mapping table above. `scripts/workflow-state.sh`, a pure function,
   with tests built from today's `test-task-state.sh` cases plus the new ones (review balls, modes,
   back-edges). `baton:status` renders it, and `task-state.sh` becomes a compatibility shim.
+  *Landed in baton 0.39.0 (`jbh-ljp4.4`): the derivation is `baton-state`'s `workflow` module,
+  run as `baton-hook state derive` behind `scripts/workflow-state.sh`, with its tests in Rust.*
 - **W2: the forge seam.** `references/forge.md`, `forge.sh` + `forge/github.sh`. Move every `gh`
   call behind it, and add a test that no skill calls `gh`. No GitLab yet. *Landed in baton
   0.36.0 (`jbh-ljp4.5`); fermata reads PRs through it from baton 0.37.2 / fermata 0.3.0
