@@ -1,7 +1,7 @@
 # baton-hook
 
 baton's agent hooks as one binary: `baton-hook <agent> session-start | pre-tool | event`, with the
-hook payload on stdin, plus `baton-hook state write | remove | prune` for the lifecycle skills. `<agent>` is `claude-code` or `kiro` and picks the payload decoder
+hook payload on stdin, plus `baton-hook state write | remove | prune` for the lifecycle skills and `baton-hook state derive` for the workflow state derivation. `<agent>` is `claude-code` or `kiro` and picks the payload decoder
 (`src/agent.rs`); everything after decoding is shared. See [The hook binary](../baton/README.md#the-hook-binary)
 and `docs/kiro-agent-plan.md` §4.2.
 
@@ -11,6 +11,7 @@ and `docs/kiro-agent-plan.md` §4.2.
 | `pre-tool` | the primary-clone guard and the foreign-worktree guard | Claude `PreToolUse` on `Bash`; kiro `PreToolUse` on `execute_bash` |
 | `event` | writes the session's state to the state directory (`baton/references/state.md`); prints nothing | every other Claude hook event (`hooks/hooks.json`); kiro in phase 4f |
 | `state write\|remove\|prune` | the lifecycle skills' writes to the same directory (`baton-hook state --help`) | `baton:start`, `resume`, `pr`, `finish`, `cleanup-worktrees` |
+| `state derive` | the workflow state model's derivation: inputs JSON on stdin, phase, ball and flags out (`baton/references/workflow-state.md`) | `scripts/workflow-state.sh` (`baton:status`, `task-state.sh`) |
 
 Until baton 0.37.0 these were three shell hooks (`session-start-detect.sh`, `guard-primary-clone.sh`,
 `guard-foreign-worktree.sh`); the binary was held to byte-for-byte parity with them before they were

@@ -1,5 +1,5 @@
 ---
-description: (Worker session) Report where THIS worktree's task stands — the bead and its acceptance criteria, blockers, PR and check state, and exactly one overall state from a fixed vocabulary (unstarted, blocked, in progress, waiting on CI, waiting on the human, merged but not finished, done and awaiting worktree delete, done with follow-ups elsewhere, reviewing). Strictly read-only — it fires no hooks, claims nothing, closes nothing, and starts no work — so it is safe to run purely to look around. No-ops cleanly outside a baton worktree.
+description: (Worker session) Report where THIS worktree's task stands — the bead and its acceptance criteria, blockers, PR and check state, and its workflow state: a phase (active, in review, landed, done, dropped; reviewing or reviewed for a review), who has the ball (the agent, CI, you, a reviewer, a dependency, …) and flags such as CI failing or needs finish. Strictly read-only — it fires no hooks, claims nothing, closes nothing, and starts no work — so it is safe to run purely to look around. No-ops cleanly outside a baton worktree.
 allowed-tools: Bash(*), Read, Glob, Grep
 ---
 
@@ -202,11 +202,12 @@ squash and rebase merges), and reports which rung answered in `$MERGE_SIGNAL` (`
 `--checks` returns the PR's check runs from the same forge call, so `$FAILING` and `$PENDING` cost
 nothing extra. Both are empty when there's no open PR.
 
-### Step 5 — Reduce it to one state
+### Step 5 — Derive the workflow state
 
 Two scripts, in order. `cleanup-verdict.sh` owns "is this finished" (the same rules
 `baton:cleanup-worktrees` removes worktrees on, so status can never call something done that
-cleanup wouldn't); `task-state.sh` layers the not-yet-done states underneath it:
+cleanup wouldn't); `workflow-state.sh` takes it with every other fact gathered above and derives
+the task's **phase, ball and flags** ([`references/workflow-state.md`](../../references/workflow-state.md)):
 
 ```bash
 # Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
@@ -223,44 +224,76 @@ V="$("$CV" --labels "$LABELS" --label-scope "${LABEL_SCOPE:-bead}" --state "$BEA
 eval "$V"      # VERDICT VERDICT_REASON RELAXED LABELED KEEP_OPEN NO_PR_NEEDED LABEL_SCOPE ...
 [ -n "${VERDICT:-}" ] || { VERDICT=unknown; VERDICT_REASON=""; }
 
-TS="$BATON/scripts/task-state.sh"
-S="$("$TS" --verdict "$VERDICT" --verdict-reason "$VERDICT_REASON" --labels "$LABELS" \
-           --status "$BEAD_STATUS" --merged "$MERGED" --has-work "$HAS_WORK" --dirty "$DIRTY" \
-           --pr-state "$PR_STATE" --pr-number "$PR_NUMBER" \
-           --failing "$FAILING" --pending "$PENDING" \
-           --blockers "$BLOCKERS" --unblocks "$UNBLOCKS" \
-           --kind "$KIND" --review-state "$REVIEW_STATE" --unpushed "$UNPUSHED" --format env)" || S=""
-eval "$S"      # STATE STATE_LABEL STATE_REASON STATE_NEXT STATE_NOTES
-[ -n "${STATE:-}" ] || { STATE=unknown; STATE_LABEL=unknown; STATE_REASON="task-state.sh unavailable — is the plugin current? (baton:doctor)"; STATE_NEXT=""; STATE_NOTES=""; }
+# For our own task: commits that exist only here (not on the upstream, or no upstream at all).
+if [ "$KIND" = task ]; then
+  if git rev-parse -q --verify '@{u}' >/dev/null 2>&1; then
+    UNPUSHED=no; [ "$(git rev-list --count '@{u}..HEAD' 2>/dev/null)" = 0 ] || UNPUSHED=yes
+  elif [ "$HAS_WORK" = yes ]; then UNPUSHED=yes
+  elif [ "$HAS_WORK" = no ]; then UNPUSHED=no
+  fi
+fi
+
+WF_IN="$(jq -n \
+  --arg kind "$KIND" --arg verdict "$VERDICT" --arg vreason "$VERDICT_REASON" \
+  --arg status "$BEAD_STATUS" --arg labels "$LABELS" \
+  --arg merged "$MERGED" --arg has_work "$HAS_WORK" --arg dirty "$DIRTY" --arg unpushed "$UNPUSHED" \
+  --arg pr_state "${PR_STATE:-}" --arg pr_number "${PR_NUMBER:-}" \
+  --arg failing "${FAILING:-}" --arg pending "${PENDING:-}" \
+  --arg blockers "$BLOCKERS" --arg unblocks "$UNBLOCKS" --arg review "$REVIEW_STATE" \
+  --argjson bead "$BEAD" '
+  def words: [splits("[[:space:]]+") | select(. != "")];
+  {kind: $kind, verdict: {verdict: $verdict, reason: $vreason},
+   tracker: {status: $status, labels: ($labels | words), assignee: $bead.assignee,
+             declared: $bead.state, blockers: ($blockers | words), unblocks: ($unblocks | words)},
+   git: {branch: "yes", merged: $merged, has_work: $has_work, dirty: $dirty, unpushed: $unpushed},
+   change: (if $pr_state == "" and $pr_number == "" then null else
+            {state: ($pr_state | ascii_downcase), number: ($pr_number | tonumber? // null),
+             checks: {failing: ($failing | words), pending: ($pending | words)}} end),
+   review: {state: $review}}')" || WF_IN='{}'
+
+WF="$("$BATON/scripts/workflow-state.sh" --format env <<<"$WF_IN")" || WF=""
+eval "$WF"     # WORKFLOW_PHASE WORKFLOW_BALL WORKFLOW_GROUP WORKFLOW_HEADLINE WORKFLOW_WHO
+               # WORKFLOW_UNTIL WORKFLOW_FLAGS STATE STATE_LABEL STATE_REASON STATE_NEXT STATE_NOTES
+[ -n "${WORKFLOW_PHASE:-}" ] || { WORKFLOW_HEADLINE="unknown"; WORKFLOW_FLAGS=""; STATE=unknown; STATE_LABEL=unknown
+  STATE_REASON="the workflow derivation is unavailable: the baton-hook binary is missing or older than the plugin"
+  STATE_NEXT="run baton:doctor to install or update baton-hook, then re-run"; STATE_NOTES=""; }
 ```
 
-**Report `$STATE` as computed. Do not talk yourself into a different one.** The whole point of
-putting the ladder in a script is that the two shapes git cannot tell apart — a fresh worktree and
-a task whose work deliberately landed outside git — stop being decided by whoever is reading the
-output today. The vocabulary is closed; every possible answer is in it:
+The tracker's declared state (`$BEAD`'s `state`) goes in as an input: it sets the ball (`paused`,
+`blocked on X`, `waiting until D`) and is flagged `declared-stale` when the facts contradict it.
+Sessions are left out here, so the ball never claims an agent is or isn't working.
 
-| state | means | typical next step |
+**Report the derived state as computed. Do not talk yourself into a different one.** The whole
+point of putting the ladder in code is that the two shapes git cannot tell apart — a fresh
+worktree and a task whose work deliberately landed outside git — stop being decided by whoever is
+reading the output today.
+
+`$WORKFLOW_HEADLINE` is the answer: `phase · ball (who)  ⚠ flags`.
+
+| phase | means | typical next step |
 |---|---|---|
-| `unstarted` | no commits, no PR, clean tree | `baton:resume` |
-| `blocked` | an open blocker bead stands in the way | finish the blocker's own worktree |
-| `in-progress` | commits or uncommitted changes, no PR yet | keep going, then `baton:pr` |
-| `waiting-on-ci` | PR open, checks still running | wait; `baton:finish` once green |
-| `waiting-on-human` | PR open and needing a person — green and awaiting review, **red and needing a look**, or closed without merging | review/merge, or fix the red checks |
-| `merged-needs-finish` | the branch landed but `baton:finish` never ran | `baton:finish` |
-| `done-awaiting-delete` | finished and flagged `ready-for-worktree-delete` | nothing — a later `baton:cleanup-worktrees` removes it |
-| `done-followups-elsewhere` | finished, with follow-up work on another bead (`keep-task-open`, or it unblocks an open bead) | nothing here; the work moved |
-| `reviewing` | a review of somebody else's PR (`pr-review`), still open; the reason names the PR and our review state | carry on reviewing; `baton:finish` closes it whenever the reviewer likes |
-| `unknown` | the signals couldn't decide, and it says which were missing | usually `baton:doctor` |
-| *not a baton worktree* | Step 1 resolved no leaf — reported there, never reaches the scripts | — |
+| `active` | a worktree exists and nothing is submitted (a draft PR counts) | keep going, then `baton:pr` |
+| `in-review` | a PR is open | by the ball: `ci` wait; `reviewer` wait on the names; `me` merge, or fix what's red |
+| `landed` | merged (or `no-pr-needed`), task still open | `baton:finish` |
+| `done` | closed, or finished and flagged `ready-for-worktree-delete` | nothing — a later `baton:cleanup-worktrees` removes it (ball `me` + `needs-finish`: run `baton:finish` to flag it) |
+| `dropped` | closed with unmerged work on the branch | decide whether the branch goes |
+| `reviewing` / `reviewed` | a review of somebody else's PR (`pr-review`): ours is due, or it stands | carry on, or `baton:finish` closes it whenever the reviewer likes |
+| *not a baton worktree* | Step 1 resolved no leaf — reported there | — |
 
-A red check is deliberately still `waiting-on-human`, not a state of its own: it needs a person
-exactly as a green PR awaiting review does. `$STATE_REASON` leads with the failing check names —
-put them in your headline too, don't let "waiting on the human" bury a broken build.
+The ball says who acts (`agent`, `ci`, `me`, `reviewer`, `author`, `dependency`, `external`,
+`date`, `nobody`, or `unknown` when the signals couldn't decide, usually fixed by `baton:doctor`).
+**Show every flag**: `ci-failing` (lead with the failing check names from `$STATE_REASON`, never
+let it be buried), `conflicts`, `needs-finish`, `overdue`, `declared-stale`, `unpushed`.
+
+`$STATE` is the older single token (`unstarted`, `in-progress`, `waiting-on-ci`,
+`waiting-on-human`, `merged-needs-finish`, …), kept for anything that still reads it;
+`$STATE_LABEL` is its phrase. `$STATE_REASON`, `$STATE_NEXT` and `$STATE_NOTES` are the prose
+for both.
 
 ### Step 6 — Assess the acceptance criteria
 
 (Skip this for a review task: it has no acceptance criteria of ours, and the review's judgement is
-the reviewer's. Report `$STATE` and the PR instead.)
+the reviewer's. Report the derived state and the PR instead.)
 
 List the bead's acceptance criteria and mark each one **met / unmet / can't tell** against what's
 actually in the worktree — read the diff (`git diff "$MERGE_BASE"...HEAD --stat`, then the files
@@ -283,7 +316,7 @@ and keep the reason next to it so the answer is never a bare word:
 
 ```
 jbh-sca — Add a read-only baton:status skill for the current worktree's task
-State:  in progress — commits on this branch that the base does not have; no PR yet
+State:  active · me  ⚠ unpushed  (in progress) — commits on this branch that the base does not have; no PR yet
 Bead:   in_progress · labels: baton, repo-maestro · worktree jbh-sca-baton-status-skill (carrier)
 
 Acceptance criteria

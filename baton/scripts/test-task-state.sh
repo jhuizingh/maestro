@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# baton — tests for scripts/task-state.sh, the state vocabulary baton:status renders.
+# baton — tests for scripts/task-state.sh, the old state vocabulary, now rendered by the workflow
+# state derivation that baton:status reports.
 #
 # Nothing acts on this state, so a wrong answer costs a misleading report rather than lost work.
 # It is pinned anyway, because the report's whole job is to be believed without re-deriving it,
@@ -18,8 +19,13 @@
 # shared vocabulary (the four verdict tokens) is verified rather than assumed. A typo there
 # would send every finished task down the evidence ladder and report it as unstarted.
 #
-# Hermetic: the unit blocks need nothing but bash and jq (the script under test is a pure
-# function); the end-to-end block at the bottom builds throwaway git repos under a temp dir and
+# task-state.sh is now the compatibility shim over workflow-state.sh, so these rows run through
+# the real derivation in baton-state (`baton-hook state derive`); the model's own cases are its
+# Rust unit tests (baton-state/src/workflow/tests.rs). The binary is $BATON_HOOK_BIN, else built
+# with cargo from this checkout.
+#
+# Hermetic: the unit blocks need nothing but bash, jq and the binary (the script under test is a
+# pure function); the end-to-end block at the bottom builds throwaway git repos under a temp dir and
 # stubs `gh`, so it touches nothing outside that dir and never reaches the network. It is skipped
 # rather than failed where git is absent. Exit 0 = all passed.
 
@@ -29,6 +35,13 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 TS="$HERE/task-state.sh"
 CV="$HERE/cleanup-verdict.sh"
 for f in "$TS" "$CV"; do [ -r "$f" ] || { echo "not found: $f" >&2; exit 2; }; done
+if [ -z "${BATON_HOOK_BIN:-}" ]; then
+  cargo build -q --manifest-path "$HERE/../../Cargo.toml" -p baton-hook \
+    || { echo "cargo build failed (set BATON_HOOK_BIN to use a built binary)" >&2; exit 2; }
+  BATON_HOOK_BIN="$HERE/../../target/debug/baton-hook"
+fi
+[ -x "$BATON_HOOK_BIN" ] || { echo "not executable: $BATON_HOOK_BIN" >&2; exit 2; }
+export BATON_HOOK_BIN
 
 PASS=0; FAIL=0
 _ok()  { PASS=$((PASS+1)); printf '  ✅ %s\n' "$1"; }
@@ -421,6 +434,46 @@ _eq "an unknown --kind is a usage error" \
     "$(bash "$TS" --kind pr >/dev/null 2>&1 && echo accepted || echo rejected)" "rejected"
 _eq "--kind task is the old ladder exactly" \
     "$(_s --kind task --verdict not-ready --status in_progress --merged no --has-work yes --dirty no --pr-state OPEN)" "waiting-on-human"
+
+# ============================================================================================
+echo
+echo "the shim carries the model's phase, ball and flags"
+_w() { bash "$TS" "$@" | jq -r '.workflow | "\(.phase) · \(.ball) [\(.flags | join(","))]"'; }
+_eq "an open PR with a red check -> in-review · me, ci-failing" \
+    "$(_w --verdict not-ready --status in_progress --merged no --has-work yes --dirty no \
+          --pr-state OPEN --pr-number 42 --failing validate)" \
+    "in-review · me [ci-failing]"
+_eq "checks running -> in-review · ci" \
+    "$(_w --verdict not-ready --status in_progress --merged no --has-work yes --dirty no \
+          --pr-state OPEN --pending validate)" \
+    "in-review · ci []"
+_eq "merged, unfinished -> landed · me, needs-finish" \
+    "$(_w --verdict not-ready --status in_progress --merged yes --has-work no --dirty no --pr-state MERGED)" \
+    "landed · me [needs-finish]"
+_eq "blocked -> active · dependency" \
+    "$(_w --verdict not-ready --status open --merged no --has-work no --dirty no --blockers jbh-du9)" \
+    "active · dependency []"
+_eq "a review that requested changes is not ours to move" \
+    "$(_w --kind review --verdict not-ready --status open --pr-state OPEN --review-state CHANGES_REQUESTED)" \
+    "reviewed · author []"
+_eq "env carries the phase too" \
+    "$(bash "$TS" --verdict not-ready --status open --merged no --has-work no --dirty no --format env \
+       | grep -c '^export WORKFLOW_PHASE=.active.$')" "1"
+
+echo
+echo "without the binary"
+NOHOME="$(mktemp -d)"
+_nobin() { BATON_HOOK_BIN=/nonexistent HOME="$NOHOME" PATH=/usr/bin:/bin bash "$TS" "$@"; }
+_eq "no baton-hook -> unknown, never a guess" \
+    "$(_nobin --verdict not-ready --status open --merged no --has-work yes --dirty no | jq -r .state)" "unknown"
+_eq "...and it says how to fix it" \
+    "$(_nobin --verdict not-ready --status open | jq -r '.next | test("baton:doctor") | tostring')" "true"
+_eq "...still exits 0" \
+    "$(_nobin >/dev/null 2>&1 && echo 0 || echo nonzero)" "0"
+_eq "workflow-state.sh itself fails loudly instead" \
+    "$(BATON_HOOK_BIN=/nonexistent HOME="$NOHOME" PATH=/usr/bin:/bin bash "$HERE/workflow-state.sh" <<<'{}' >/dev/null 2>&1 && echo 0 || echo nonzero)" "nonzero"
+
+rm -rf "$NOHOME"
 
 echo
 echo "$PASS passed, $FAIL failed"
