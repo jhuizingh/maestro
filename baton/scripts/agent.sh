@@ -15,7 +15,8 @@
 # BATON_AGENT_CONFIG (the context's `agent` block as JSON) and BATON_ROOT exported.
 #
 # Handled here, for every backend: launch-argv/resume-argv's --dir (the `env BATON_SESSION_DIR=`
-# prefix) and --format, and checking the launch object's shape before anyone runs it.
+# prefix) and --format, and checking the launch object's shape before anyone runs it; freshness's
+# --format (json, or `export K='V'` lines) and checking the freshness object's shape.
 #
 # EXIT STATUS: 0 ok; 1 usage, unreadable context, missing backend, or a backend that broke the
 # output contract; 4 this backend does not support the verb.
@@ -37,7 +38,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --context) [ $# -ge 2 ] || _die "option '$1' needs a value"; CTX_SRC="$2"; shift 2 ;;
     --type)    [ $# -ge 2 ] || _die "option '$1' needs a value"; TYPE="$2";    shift 2 ;;
-    -h|--help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     --) shift; break ;;
     -*) _die "unknown option '$1'" ;;
     *) break ;;
@@ -91,8 +92,40 @@ VERB="$1"; shift
 
 case "$VERB" in
   launch-argv|resume-argv) ;;
+  freshness) ;;
   *) exec bash "$BACKEND" "$VERB" "$@" ;;
 esac
+
+# --- freshness: strip --format, check the backend's object, render it --------------------------
+if [ "$VERB" = freshness ]; then
+  FORMAT=json; PASS=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --format) [ $# -ge 2 ] || _die "freshness: --format needs a value"; FORMAT="$2"; shift 2 ;;
+      *) PASS+=("$1"); shift ;;
+    esac
+  done
+  case "$FORMAT" in json|env) ;; *) _die "freshness: --format must be json or env, not '$FORMAT'" ;; esac
+  OUT="$(bash "$BACKEND" freshness ${PASS[@]+"${PASS[@]}"})"; RC=$?
+  [ "$RC" -eq 0 ] || exit "$RC"
+  OBJ="$(jq -ce '
+    if type == "object"
+       and all(.running, .installed, .latest, .command; type == "string")
+       and ([.state] | inside(["current","update-available","restart-needed","not-installed","unknown"]))
+       and ([.action] | inside(["none","update","restart","install","investigate"]))
+       and (.warnings | type == "array" and all(.[]; type == "string"))
+    then . else error("bad freshness object") end' 2>/dev/null <<<"$OUT")" \
+    || _die "backend '$TYPE' returned a malformed freshness object"
+  if [ "$FORMAT" = json ]; then printf '%s\n' "$OBJ"; exit 0; fi
+  # One quoting rule, here: single quotes, with each ' written as '\''.
+  jq -r '
+    def q: "\u0027" + gsub("\u0027"; "\u0027\\\u0027\u0027") + "\u0027";
+    [ ["RUNNING_VERSION", .running], ["INSTALLED_VERSION", .installed],
+      ["LATEST_VERSION", .latest], ["PLUGIN_STATE", .state], ["PLUGIN_ACTION", .action],
+      ["PLUGIN_COMMAND", .command], ["PLUGIN_WARNINGS", (.warnings | join("\n"))] ]
+    | .[] | "export \(.[0])=\(.[1] | q)"' <<<"$OBJ"
+  exit 0
+fi
 
 # --- launch-argv / resume-argv: strip our options, check the backend, add the env prefix -------
 DIR=""; FORMAT=json; SEEN_DIR=""

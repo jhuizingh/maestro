@@ -345,7 +345,7 @@ that nobody is working, one whose state is unknown, and backlog untouched for tw
 reads, and a failed read is a line of its own rather than a clean result. Add `sweep` (or
 `sweep 20m`) to a context's `startup_tasks` and the home session runs it at start and then on a
 schedule until the session ends; without that entry nothing is scheduled. The rules, the exit
-codes and the live-session seam (`scripts/sessions.sh`) are in
+codes and the live-session listing (`agent.sh sessions`) are in
 [`references/sweep.md`](./references/sweep.md).
 
 ### The tracker is pushed, not just pulled
@@ -533,10 +533,11 @@ owns the question and the other layers the not-yet-done states underneath it, an
 apart silently.
 
 ### Is the plugin actually current?
-`align` never decides whether to update by comparing versions — it just runs `claude plugins
-update baton@maestro` every time, because the update command already knows. It then calls one
-script ([`scripts/plugin-freshness.sh`](./scripts/plugin-freshness.sh)) to *report* the result,
-never to gate the update. Every way this went wrong came from trying to be clever about whether
+`align` never decides whether to update by comparing versions — it just runs the agent's update
+(`agent.sh update`; for Claude Code, `claude plugins update baton@maestro`) every time, because
+the update command already knows. It then asks `agent.sh freshness` to *report* the result, never
+to gate the update. For Claude Code that is
+[`scripts/freshness/claude-code.sh`](./scripts/freshness/claude-code.sh). Every way this went wrong came from trying to be clever about whether
 an update was needed.
 
 Two things make the report harder than it looks:

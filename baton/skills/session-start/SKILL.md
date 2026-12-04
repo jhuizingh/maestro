@@ -46,10 +46,10 @@ Read `startup_tasks` from the context and execute each, in order. Built-in task 
   - **Plugin freshness.** Run the update *unconditionally*, then report what happened — never
     decide whether an update is needed by comparing versions yourself, and never read a version
     out of a developer clone (`~/code/maestro`) or a listing of the plugin cache directory.
-    Both readings produce confident false passes; see the header of `plugin-freshness.sh` and
-    `jbh-a6w` for how each one failed in practice. (The `$HOME/code/maestro` fallback below only
-    *locates the helper script*, the same way every other baton skill does — no version is ever
-    read from it.)
+    Both readings produce confident false passes; see the header of
+    `scripts/freshness/claude-code.sh` and `jbh-a6w` for how each one failed in practice. (The
+    `$HOME/code/maestro` fallback below only *locates the helper script*, the same way every other
+    baton skill does — no version is ever read from it.)
 
     ```bash
     # Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
@@ -60,20 +60,20 @@ Read `startup_tasks` from the context and execute each, in order. Built-in task 
     [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
     [ -d "$BATON/scripts" ] || { echo "baton: cannot locate plugin scripts (set CLAUDE_PLUGIN_ROOT or install the plugin)" >&2; exit 1; }
     ACTX="$("$BATON/scripts/resolve-context.sh" 2>/dev/null)" || ACTX='{}'
-    AT="$(jq -r '.agent.type // "claude-code"' <<<"$ACTX" 2>/dev/null)"; AT="${AT:-claude-code}"
-    "$BATON/scripts/agent.sh" --context - update <<<"$ACTX" 2>&1 | tail -6   # unconditional — it knows
-    PF="$BATON/scripts/plugin-freshness.sh"
-    F=""; [ "$AT" = claude-code ] && [ -x "$PF" ] && { F="$("$PF" --format env)" || F=""; }   # capture first, as elsewhere
+    AGENT="$BATON/scripts/agent.sh"
+    "$AGENT" --context - update <<<"$ACTX" 2>&1 | tail -6   # unconditional — it knows
+    F="$("$AGENT" --context - freshness --format env <<<"$ACTX")" || F=""   # capture first, as elsewhere
     eval "$F"   # PLUGIN_STATE PLUGIN_ACTION PLUGIN_COMMAND RUNNING_VERSION INSTALLED_VERSION
-                # LATEST_VERSION MARKETPLACE_BRANCH PLUGIN_WARNINGS
-    [ -n "${PLUGIN_STATE:-}" ] || PLUGIN_STATE=unknown   # plugin cache too old to have the helper
+                # LATEST_VERSION PLUGIN_WARNINGS
+    [ -n "${PLUGIN_STATE:-}" ] || PLUGIN_STATE=unknown   # a baton too old to have the verb
     ```
 
-    The update goes through the agent seam (`../../references/agent.md`, `update`). For Claude Code
-    it refreshes the marketplace and updates `baton@maestro`. For kiro (`$AT` is `kiro`) it pulls
-    the maestro clone and reinstalls the power and hooks file; there is no RUNNING version to
-    compare (a kiro session reads each skill from disk when invoked), so report the update's
-    output in a line and skip the rest of this item.
+    Both go through the agent seam (`../../references/agent.md`, `update` and `freshness`), so this
+    is the same for every agent. For Claude Code the update refreshes the marketplace and updates
+    `baton@maestro`, and freshness compares the running, installed and marketplace versions. For
+    kiro the update pulls the maestro clone and reinstalls the power and hooks file, and freshness
+    compares the installed power with the clone's origin default branch. A kiro session reads
+    each skill from disk when it is invoked, so it is never `restart-needed`.
 
     Report on `$PLUGIN_STATE`, and print every line of `$PLUGIN_WARNINGS` regardless of it —
     warnings are independent of the state, so a `current` plugin can still have something worth
