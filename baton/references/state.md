@@ -157,7 +157,7 @@ until `baton:cleanup-worktrees` removes the worktree.
   "repo": "maestro",
   "branch": "jbh-ljp4.1-state-dir-format",
   "worktree": "/Users/jh/code/maestro-worktrees/jbh-ljp4.1-state-dir-format",
-  "change": {"forge": "github", "number": 91, "url": "https://github.com/…/pull/91",
+  "change": {"forge": "github", "repo": "jhuizingh/maestro", "number": 91, "url": "https://github.com/…/pull/91",
              "opened_at": "2026-12-03T20:15:00Z"},
   "last_prompt": "run baton:resume",
   "last_message": "The contract is written; opening the PR next.",
@@ -181,7 +181,7 @@ until `baton:cleanup-worktrees` removes the worktree.
 | `repo` | string \| null | skill | the member repo's name, as in `context.yaml` |
 | `branch` | string \| null | skill | the task's branch |
 | `worktree` | string \| null | skill | absolute path of the task's worktree |
-| `change` | object \| null | skill | the change request baton opened or adopted: `forge`, `number`, `url`, `opened_at`. Its identity only; its observed state is a workflow input |
+| `change` | object \| null | skill | the change request baton opened or adopted: `forge`, `repo`, `number`, `url` (as in the forge seam's change object, `references/forge.md`) and `opened_at`. Its identity only; its observed state is a workflow input |
 | `last_prompt` | string \| null | hook | the last prompt a person (or a reader on their behalf) gave a session on this task |
 | `last_message` | string \| null | hook | the end of the last turn's final message |
 | `last_tool` | string \| null | hook | the agent's name for the last tool called |
@@ -214,8 +214,10 @@ now:
   strings (empty for none), `until` a time or null.
 - `inputs` holds what the derivation was given, one object per source, and `observed_at` when
   each source was last read. A reader shows the age of what it shows from `observed_at`.
-- `inputs.change` holds the observed state of the change request (`state`, `draft`,
-  `review_decision`, `checks`, `mergeable`, reviewers); its identity is the top-level `change`.
+- `inputs.change` holds the observed state of the change request, with the field names and
+  lowercase values of the forge seam's change object (`references/forge.md`): `state`, `draft`,
+  `merged_at`, `mergeable`, `checks`, `review_decision`, `review_requests`. Its identity is the
+  top-level `change`.
 
 ## `sessions/<session>.json`
 

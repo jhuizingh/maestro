@@ -39,6 +39,10 @@ That seam is now `baton/scripts/tracker.sh` + `baton/scripts/tracker/<type>.sh`,
 `baton/references/tracker.md`. **No skill may call `bd`** — the one deliberate exception is
 `baton:beads`, which *is* the beads backend's own audit skill.
 
+The same holds for the forge: PRs are read and written through `baton/scripts/forge.sh` +
+`baton/scripts/forge/<type>.sh` (`baton/references/forge.md`). **No skill or script may call `gh`**
+except `forge/github.sh`; `baton/scripts/test-forge.sh` enforces it.
+
 The coding agent has the same shape: `baton/scripts/agent.sh` + `baton/scripts/agent/<type>.sh`,
 documented in `baton/references/agent.md`. **No skill, script or hook may run `claude` or
 `kiro-cli` directly**; go through `agent.sh` (`launch-argv`, `resume-argv`, `update`,

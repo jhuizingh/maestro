@@ -73,9 +73,16 @@ task_tracking:
   # sync: false
 
 # ---------------------------------------------------------------------------------------
-# GitHub
+# Forge: where PRs live
 # ---------------------------------------------------------------------------------------
 
+integration:
+  # The forge holding this context's PRs. Optional; omit the block for GitHub. Every PR read
+  # and write goes through scripts/forge.sh, which picks scripts/forge/<forge>.sh from this.
+  # See references/forge.md.
+  forge: github
+
+# The github backend's settings.
 github:
   host: github.com
   # User or org that owns this context's repos. `baton:new-repo` creates under it.
