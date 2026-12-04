@@ -295,16 +295,19 @@ contents. They never open an agent's files, and they never call into baton to do
                     ▼
    baton/scripts/state.sh write …        ← the one writer: validates, writes atomically
                     ▼
-   ${XDG_STATE_HOME:-~/.local/state}/baton/<context>/      ← THE INTERFACE (references/state.md)
+   ${XDG_STATE_HOME:-~/.local/state}/baton/contexts/<context>/   ← THE INTERFACE (references/state.md)
      tasks/<leaf>.json          current state of each active task
      sessions/<session>.json    each live session: home (no leaf) or worker (leaf)
-     events/<leaf|home>.jsonl   append-only history: turns, questions, worker reports
+     events/<leaf>.jsonl        append-only history: turns, questions, worker reports
+     events/_home.jsonl         the same for home sessions
                     ▼
    readers: fermata, a statusline, a menu-bar app, anything — watch and render
 ```
 
-**The format is the contract.** It is documented in `references/state.md` the way `tracker.md`
-documents the verb set. Every file carries a `schema` version, and fields are only ever added
+**The format is the contract.** It is documented in
+[`references/state.md`](../baton/references/state.md) (4a, landed) the way `tracker.md` documents
+the verb set; where this section and that file differ, the file wins. Contexts sit under
+`contexts/` because `baton/hook/` already holds the `hooks/run` shim's markers. Every file carries a `schema` version, and fields are only ever added
 within a version, the rule fermata's `/v1` API already follows. Writers write to a temporary
 file and `rename` it, so a watcher never sees a half-written file. The `events/*.jsonl` files are
 append-only, with one complete line per write.

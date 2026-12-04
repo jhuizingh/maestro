@@ -601,6 +601,13 @@ agent's process alone, and the foreign-worktree guard reads the session's task f
 back to Claude Code's `CLAUDE_PROJECT_DIR`. A launcher reads the agent's flags as `{agent_args}` /
 `$AGENT_ARGS`; `{claude_args}` / `$CLAUDE_ARGS` carry the same value for launchers written before.
 
+### The state directory
+Live, machine-local state (which sessions run where, what each is doing, each task's derived
+workflow state, and an append-only history) is to be written by baton's hooks and skills to
+`${XDG_STATE_HOME:-~/.local/state}/baton/contexts/<context>/`, for readers such as fermata to
+watch. The format is the seam, and it is defined before any writer:
+[`references/state.md`](./references/state.md). Nothing writes it yet.
+
 ### How a skill finds the scripts
 A skill's Bash block is a fresh shell, and the harness's `CLAUDE_PLUGIN_ROOT` does not reliably
 reach it. Every skill therefore makes the first hop to baton's scripts through one cascade:
