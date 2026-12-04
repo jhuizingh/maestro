@@ -14,7 +14,9 @@
 #   UPDATE.        git pull only on a clean default branch; a reinstall either way.
 #   HEALTH.        Each thing the install writes is checked against what install would write.
 #   SESSIONS.      Live = the lease's pid is running. Status is never guessed.
-#   SKILL TEXT.    No skill relies on $ARGUMENTS, which kiro leaves literal.
+#   SKILL TEXT.    No skill relies on $ARGUMENTS, which kiro leaves literal, and no description is
+#                  over 1024 characters, past which kiro silently drops the skill (the install
+#                  refuses one).
 #
 # Hermetic: `kiro-cli` is a stub on PATH, HOME is a temp dir, and the baton installed is a copy of
 # this one in a temp git clone. Exit 0 = all passed.
@@ -158,6 +160,12 @@ _eq "from a copy outside git → exit 1" "$RC" 1
 _has "…saying to clone" "$OUT" "git clone"
 OUT="$(PATH=/usr/bin:/bin "$BA" --type kiro install 2>&1)"; RC=$?
 _eq "without kiro-cli → exit 1" "$RC" 1
+LONG="$(printf 'x%.0s' $(seq 1 1100))"
+perl -pi -e 's/^description: .*/description: '"$LONG"'/' "$B/skills/whereami/SKILL.md"
+OUT="$("$BA" --type kiro install 2>&1)"; RC=$?
+_eq "a skill description over 1024 characters → exit 1" "$RC" 1
+_has "…naming the skill and its length" "$OUT" "whereami (1100)"
+git -C "$TMP/maestro" checkout -q -- baton/skills/whereami/SKILL.md
 
 # =============================================================================================
 echo "health"
@@ -230,6 +238,11 @@ echo "skill text"
 
 LEFT="$(grep -rln '\$ARGUMENTS' "$ROOT/skills" | sed "s|$ROOT/||")"
 _eq "no skill relies on \$ARGUMENTS (kiro leaves it literal)" "${LEFT:-none}" none
+LEFT="$(for d in "$ROOT"/skills/*/; do
+  perl -CSD -ne 'if ($.>1 && /^---$/) { exit } if (/^description:\s*(.*)$/) { print length($1), "\n"; exit }' "$d/SKILL.md" \
+    | awk -v s="$(basename "$d")" '$1 > 1024 { print s }'
+done)"
+_eq "every skill description fits kiro's 1024 characters" "${LEFT:-none}" none
 
 echo
 echo "$PASS passed, $FAIL failed"
