@@ -135,7 +135,7 @@ are atomic); the file is bad, and the reader reports it and keeps its last good 
 - **Write order.** A hook appends its event lines *before* it rewrites the snapshots they
   explain. A reader woken by a snapshot change (a dialog closed, a question opened) therefore
   finds the `answer` or `question` lines behind it already in the log. (Writers before baton
-  0.39.0 appended after.)
+  0.40.0 appended after.)
 - A reader that acts on lines once should key what it has read by the file's identity (device
   and inode), not its path: rotation renames `_home.jsonl` to `_home.1.jsonl` without changing
   the file, and a read offset kept by identity carries across the rename.

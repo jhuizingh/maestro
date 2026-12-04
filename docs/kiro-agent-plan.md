@@ -646,7 +646,7 @@ needed if someone wants a mix. Per-task override only if asked for.
 - 4g fermata typing into panes: per-agent delivery rules. For kiro, a reply typed into a busy
   pane steers the current turn (Appendix A), so fermata waits for `idle` before sending.
 
-**Status (4e and 4g, `jbh-ljp4.3`, fermata 0.4.0, baton 0.39.0).** Done. fermata watches the state
+**Status (4e and 4g, `jbh-ljp4.3`, fermata 0.4.0, baton 0.40.0).** Done. fermata watches the state
 directory and reads it through `baton-state` (`fermata/src/state.rs`). `fermata/hooks` is
 deleted: the plugin is an empty shell at 0.4.0 whose description says to uninstall it, and
 `fermata hook` is a no-op. fermata keeps no session records: names live in its own
