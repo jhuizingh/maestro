@@ -23,7 +23,7 @@ binary is missing. Exit 0 allows (stdout, if any, goes to the agent), exit 2 blo
 the model), exit 1 is a usage error. Anything unexpected allows.
 
 ```bash
-cargo install --locked --git https://github.com/<you>/maestro baton-hook   # or --path baton-hook
+cargo install --locked --force --git https://github.com/<you>/maestro --rev <plugin commit> baton-hook   # or --path baton-hook
 cargo test -p baton-hook -p baton-state        # unit tests
 bash baton/scripts/test-baton-hook.sh           # every hook test, as Claude Code and as kiro
 ```

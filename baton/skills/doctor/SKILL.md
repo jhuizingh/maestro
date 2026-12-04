@@ -1,5 +1,5 @@
 ---
-description: Verify this machine has every tool baton needs and that the active context is sound — the baseline (git, yq, jq); the forge backend's tools (GitHub: gh); the task tracker backend's tools and health (for beads, bd_bin at exactly the pinned bd_version); tmux and any handoff.launcher for the worktree-new-session mode; the context's required_tools; the baton-hook binary that runs baton's hooks; the coding agent's own health through the agent seam (for kiro, kiro-cli, its login, the power, the hooks file, the locate pointer and trust-all acceptance); context.yaml against baton's schema; and an unguarded tmux teardown in hooks.home.on_cleanup. Offers to install or fix anything missing. Runs at setup and on every session start.
+description: Verify this machine has every tool baton needs and that the active context is sound — the baseline (git, yq, jq); the forge backend's tools (GitHub: gh); the task tracker backend's tools and health (for beads, bd_bin at exactly the pinned bd_version); tmux and any handoff.launcher for the worktree-new-session mode; the context's required_tools; the baton-hook binary that runs baton's hooks (and, when installed, that fermata is new enough); the coding agent's own health through the agent seam (for kiro, kiro-cli, its login, the power, the hooks file, the locate pointer and trust-all acceptance); context.yaml against baton's schema; and an unguarded tmux teardown in hooks.home.on_cleanup. Offers to install or fix anything missing. Runs at setup and on every session start.
 allowed-tools: Bash(*)
 ---
 
@@ -186,6 +186,24 @@ Print it with the other checks (`✅` ok, `⚠️` warn, `❌` fail). Every agen
 the shim fails open, and baton's guards and session-start orientation are off until it is
 installed.
 
+Then fermata, which is optional. From 0.4.0 it reads its sessions from baton's state directory;
+an older binary still reads the retired fermata plugin's session records and shows nothing:
+
+```bash
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
+BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
+_BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
+[ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
+[ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
+[ -d "$BATON/scripts" ] || { echo "baton: cannot locate plugin scripts (set CLAUDE_PLUGIN_ROOT or install the plugin)" >&2; exit 1; }
+"$BATON/scripts/fermata-check.sh" | jq -r '.checks[] | "\(.status)\t\(.name)\t\(.detail)\t\(.fix // "")"'
+```
+
+No fermata on the machine prints nothing; say nothing about it either. Below 0.4.0 it is a
+warning, never a failure: baton works without fermata. (The retired fermata *plugin*, still
+installed or enabled, is reported by the agent's own `health` in Step 3d.)
+
 ### Step 3d — Check the agent
 
 The coding agent this context runs in (`agent.type`, default `claude-code`) reports its own
@@ -238,8 +256,15 @@ _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 
 **The hook binary** (Step 3c `warn` or `fail`): offer to build and install it with cargo, which
 puts it in `~/.cargo/bin` where the shim looks first. The check's `install` field is the exact
-command. It needs a Rust toolchain (1.91 or newer); if `cargo` is missing, say so and point at
-https://rustup.rs rather than installing Rust unasked.
+command: it builds the commit this plugin was installed from (`--rev`), so the binary matches the
+plugin. When the check's `pin` says no commit is recorded (a dev clone, a kiro install), it builds
+the repo's main HEAD instead, which can be a newer version than the plugin: say so. It needs a Rust
+toolchain (1.91 or newer); if `cargo` is missing, say so and point at https://rustup.rs rather than
+installing Rust unasked.
+
+**Update the plugin first.** The binary is built for the plugin it is installed from, so on an old
+plugin, installing it builds an old binary. Before offering the install, ask the agent whether
+baton itself is current:
 
 ```bash
 # Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
@@ -249,7 +274,24 @@ _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
 [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
 [ -d "$BATON/scripts" ] || { echo "baton: cannot locate plugin scripts (set CLAUDE_PLUGIN_ROOT or install the plugin)" >&2; exit 1; }
-"$BATON/scripts/hook-binary.sh" install     # cargo install --locked --git <this plugin's repo> baton-hook
+"$BATON/scripts/agent.sh" freshness --no-fetch | jq -r '"\(.state)\t\(.action)\t\(.command)"'
+```
+
+On `update-available`, say to update first: run its `command` (for Claude Code, `claude plugins
+update baton@maestro`), restart the session (`restart-needed` asks for the restart alone), and run
+baton:doctor again there. A baton:doctor older than 0.37.0 knows nothing about `baton-hook`, so on
+such a plugin this step never comes up: the README's install steps say to update first for that
+reason. Any other state, offer the install.
+
+```bash
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
+BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
+_BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
+[ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
+[ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
+[ -d "$BATON/scripts" ] || { echo "baton: cannot locate plugin scripts (set CLAUDE_PLUGIN_ROOT or install the plugin)" >&2; exit 1; }
+"$BATON/scripts/hook-binary.sh" install     # cargo install --locked --force --git <this plugin's repo> --rev <its installed commit> baton-hook
 ```
 
 **The agent** (Step 3d): each failing or warning check carries a `fix`. Offer it, and run it only
@@ -263,6 +305,7 @@ on a yes:
 - `kiro-cli settings chat.disableTrustAllConfirmation true` — accepts kiro's `--trust-all-tools`
   warning for this machine, so unattended workers launch without stopping. That is the user's
   risk decision, so explain it and ask; never set it as part of a batch of fixes.
+- `claude plugins uninstall fermata@maestro` (the retired fermata plugin) — offer it; run on a yes.
 - Anything else — show the `fix` and ask.
 
 When to offer the tracker's tool depends on what `health` said:

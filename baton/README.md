@@ -837,8 +837,15 @@ rest is shared.
 - **kiro** fires `SessionStart` only for a new session, and on a resume only `UserPromptSubmit`, so
   for kiro the session-start note is given once per session on whichever comes first. The session's
   launch directory comes from `BATON_SESSION_DIR`.
-- **Installing:** `cargo install --locked --git https://github.com/<you>/maestro baton-hook` (Rust
-  1.91+). `baton:doctor` checks for it and offers that (`scripts/hook-binary.sh`).
+- **Installing:** `baton:doctor` checks for it and offers the install (`scripts/hook-binary.sh`):
+  `cargo install --locked --force --git https://github.com/<you>/maestro --rev <commit> baton-hook`
+  (Rust 1.91+), where `<commit>` is the one the plugin was installed from (its `gitCommitSha` in
+  Claude Code's `installed_plugins.json`). Without `--rev` cargo builds main, which is ahead of the
+  plugin as soon as anything lands, so "reinstall to match" never converged before 0.43.0. With no
+  recorded commit (a dev clone, a kiro install) it falls back to main and says so.
+- **Update the plugin first.** `claude plugins update baton@maestro`, restart, then `baton:doctor`:
+  the binary is built for the plugin you are on, and a baton:doctor older than 0.37.0 knows nothing
+  about `baton-hook` at all. The shim's "not installed" notice and doctor both say so.
 
 Since baton 0.37.0 `hooks.json` runs `hooks/run`, so a Claude Code install needs the binary as
 much as a kiro one: **install it before updating to 0.37.0**, or the guards are off until you do.
@@ -899,9 +906,10 @@ Everything tailorable lives in your workspace repo:
   which is always the latest. See [references/tracker.md](./references/tracker.md#beads-which-bd-and-which-version).
 - `yq` + `jq` — the config resolver.
 - [`baton-hook`](#the-hook-binary), the binary that runs baton's hooks, built with `cargo` (Rust
-  1.91+): `cargo install --locked --git https://github.com/<owner>/maestro baton-hook`. Without it
-  the hooks fail open, so the guards and the session-start orientation are off; `baton:doctor`
-  flags it and offers the install.
+  1.91+) from the plugin's own commit:
+  `cargo install --locked --force --git https://github.com/<owner>/maestro --rev <commit> baton-hook`.
+  Without it the hooks fail open, so the guards and the session-start orientation are off;
+  `baton:doctor` flags it and offers the install.
 - `tmux` — for the default new-session handoff, which uses **plain tmux**: baton opens the
   worker session itself, so there's nothing to configure. Without tmux, use a same-session work
   mode. [`tmuxinator`](https://github.com/tmuxinator/tmuxinator) or any other wrapper is
@@ -928,6 +936,11 @@ default startup task, so environment drift gets caught over time.
 claude plugins marketplace add <you>/maestro
 claude plugins install baton@maestro
 ```
+
+**Upgrading an existing install?** Update the plugin before anything else
+(`claude plugins update baton@maestro`, then restart Claude Code), then run `baton:doctor`. A
+baton:doctor older than 0.37.0 knows nothing about `baton-hook`, so it cannot tell you the hooks
+are off, and the binary must be built for the plugin version you will actually run.
 
 Then, in Claude Code:
 

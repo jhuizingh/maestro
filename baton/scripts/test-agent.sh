@@ -162,8 +162,22 @@ _eq "sessions: BATON_SESSIONS_TYPE=claude-code still reads claude agents --json"
     "$(BATON_SESSIONS_TYPE=claude-code "$AGENT" --context - sessions <<<"$CTX_CC")" \
     '[{"id":"s1","name":"n","cwd":"/w","status":"working","waiting_for":null}]'
 unset STUB_STATE
+export CLAUDE_CONFIG_DIR="$TMP/claude-config"; mkdir -p "$CLAUDE_CONFIG_DIR/plugins"
 _eq "health: the claude binary" "$("$AGENT" --context - health <<<"$CTX_CC" | jq -c '[.checks[] | [.name, .status]]')" \
     '[["claude","ok"]]'
+jq -n '{plugins: {"fermata@maestro": [{scope: "user", installPath: "/x", version: "0.4.0"}]}}' \
+  >"$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json"
+_eq "health: the retired fermata plugin, installed → warn with the uninstall" \
+    "$("$AGENT" --context - health <<<"$CTX_CC" | jq -c '.checks[] | select(.name == "fermata-plugin") | [.status, .fix]')" \
+    '["warn","claude plugins uninstall fermata@maestro"]'
+rm "$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json"
+jq -n '{enabledPlugins: {"fermata@maestro": true}}' >"$CLAUDE_CONFIG_DIR/settings.json"
+_eq "health: …enabled only → warn" \
+    "$("$AGENT" --context - health <<<"$CTX_CC" | jq -r '.checks[] | select(.name == "fermata-plugin") | .status')" warn
+jq -n '{enabledPlugins: {"fermata@maestro": false}}' >"$CLAUDE_CONFIG_DIR/settings.json"
+_eq "health: …disabled and not installed → nothing said" \
+    "$("$AGENT" --context - health <<<"$CTX_CC" | jq -c '[.checks[].name]')" '["claude"]'
+unset CLAUDE_CONFIG_DIR
 "$AGENT" --context - frobnicate <<<"$CTX_CC" >/dev/null 2>&1; _eq "an unknown verb → exit 1" "$?" 1
 
 # =============================================================================================

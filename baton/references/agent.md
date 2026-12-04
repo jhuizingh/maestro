@@ -171,7 +171,7 @@ someone ran `claude plugins update` by hand, then outrank the record that is rig
 | `health` | `{checks: [{name, status, detail, fix?}]}`, the shape of `tracker.sh health`: `status` is `ok`, `warn`, `fail` or `skip`, and `fix` is a command that repairs it. `baton:doctor` prints them. |
 | `sessions` | the live sessions on this machine, the normalised `{id,name,cwd,status,waiting_for}` array of `scripts/sessions.sh` (`references/sweep.md`) |
 
-`health` for `claude-code` checks that `claude` is installed. For `kiro`: `kiro-cli` installed and
+`health` for `claude-code` checks that `claude` is installed, and warns (fix: `claude plugins uninstall fermata@maestro`) while the retired fermata plugin is still installed or enabled; that check is absent once it is gone. For `kiro`: `kiro-cli` installed and
 signed in, the power at this baton's version, the hooks file running this baton's `hooks/run`, the
 locate pointer naming this baton, and `chat.disableTrustAllConfirmation` set (a warning: only
 unattended launches need it, and accepting it is the user's call).

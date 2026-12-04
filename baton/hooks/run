@@ -46,7 +46,13 @@ mkdir -p "$DIR" 2>/dev/null || exit 0
 : >"$DIR/$SID" 2>/dev/null || exit 0
 find "$DIR" -type f -mtime +14 -exec rm -f {} + 2>/dev/null
 
-MSG="baton: the baton-hook binary is not installed, so baton's hooks are off (the guards allow everything). Run baton:doctor to install it."
+# Update the plugin before installing: doctor builds the binary for the plugin's own version, so an
+# old plugin would get an old (or, before 0.43.0, a mismatched) binary.
+MSG="baton: the baton-hook binary is not installed, so baton's hooks are off (the guards allow everything)."
+case "$AGENT" in
+  kiro) MSG="$MSG Update baton first (agent.sh --type kiro update, from your maestro clone), then run baton-doctor to install it." ;;
+  *) MSG="$MSG Update the plugin first (claude plugins update baton@maestro, then restart), then run baton:doctor to install it." ;; # agent-seam: allow (advice text, not a call)
+esac
 case "$AGENT:$SUB" in
   kiro:session-start) printf '%s\n' "$MSG" ;;
   kiro:*) printf '%s\n' "$MSG" >&2 ;;
