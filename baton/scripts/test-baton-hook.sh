@@ -143,9 +143,35 @@ BATON_HOOK_BIN="$TMP/bin/minor" _status "another minor: warn"                war
 BATON_HOOK_BIN="$TMP/bin/major" _status "another major: fail"                fail
 mkdir -p "$HOME/.cargo/bin"; _fake "$HOME/.cargo/bin/baton-hook" "$WANT"
 BATON_HOOK_BIN="" _status "found in ~/.cargo/bin, as the shim finds it"  ok
-OUT="$(BATON_HOOK_REPO=https://example.com/r "$HB" check | jq -r .install)"
-if [ "$OUT" = "cargo install --locked --git https://example.com/r baton-hook" ]; then _ok "install names cargo install --git"
-else _bad "install names cargo install --git" "$OUT"; fi
+export CLAUDE_CONFIG_DIR="$TMP/claude"; mkdir -p "$CLAUDE_CONFIG_DIR/plugins"
+unset BATON_HOOK_REV
+OUT="$(BATON_HOOK_REPO=https://example.com/r "$HB" check)"
+if [ "$(jq -r .install <<<"$OUT")" = "cargo install --locked --force --git https://example.com/r baton-hook" ] \
+  && jq -e '.pin | test("main HEAD")' <<<"$OUT" >/dev/null; then
+  _ok "no install record: builds main HEAD, and pin says so"
+else _bad "no install record: builds main HEAD, and pin says so" "$OUT"; fi
+# The install record: this plugin's entry (matched on installPath, through a symlink) and another's.
+SHA=0123456789abcdef0123456789abcdef01234567; OTHER=fedcba9876543210fedcba9876543210fedcba98
+ln -s "$HERE/.." "$TMP/plugin-link"; mkdir -p "$TMP/other-plugin"
+jq -n --arg mine "$TMP/plugin-link" --arg other "$TMP/other-plugin" --arg s "$SHA" --arg o "$OTHER" \
+  '{plugins:{"baton@maestro":[{scope:"project",installPath:$other,gitCommitSha:$o},
+                              {scope:"user",installPath:$mine,gitCommitSha:$s}]}}' \
+  >"$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json"
+OUT="$(BATON_HOOK_REPO=https://example.com/r "$HB" check)"
+if [ "$(jq -r .install <<<"$OUT")" = "cargo install --locked --force --git https://example.com/r --rev $SHA baton-hook" ] \
+  && jq -e --arg s "$SHA" '.pin | contains($s)' <<<"$OUT" >/dev/null; then
+  _ok "install pins --rev to this plugin's installed commit"
+else _bad "install pins --rev to this plugin's installed commit" "$OUT"; fi
+OUT="$(BATON_HOOK_REV='abc1234;touch x' "$HB" check | jq -r .install)"
+if [[ "$OUT" != *--rev* ]]; then _ok "a non-hex rev is never put in the command"; else _bad "a non-hex rev" "$OUT"; fi
+mkdir -p "$TMP/cargo-bin"; printf '#!/bin/sh\necho "cargo $*" >"%s/cargo-args"\n' "$TMP" >"$TMP/cargo-bin/cargo"
+chmod +x "$TMP/cargo-bin/cargo"
+PATH="$TMP/cargo-bin:/usr/bin:/bin" BATON_HOOK_REPO=https://example.com/r "$HB" install 2>/dev/null
+OUT="$(cat "$TMP/cargo-args" 2>/dev/null)"
+if [ "$OUT" = "cargo install --locked --force --git https://example.com/r --rev $SHA baton-hook" ]; then
+  _ok "install runs the pinned command"
+else _bad "install runs the pinned command" "$OUT"; fi
+unset CLAUDE_CONFIG_DIR
 
 echo
 echo "$PASS passed, $FAIL failed"

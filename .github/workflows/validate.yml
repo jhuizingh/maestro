@@ -249,6 +249,11 @@ jobs:
       - name: git-invocations.sh command parsing
         run: bash baton/scripts/test-git-invocations.sh
 
+      # baton:doctor's fermata check: silent without fermata, a warning (never a failure) below
+      # 0.4.0, which still reads the retired plugin's session records.
+      - name: fermata-check.sh
+        run: bash baton/scripts/test-fermata-check.sh
+
       # baton's hooks are one binary, baton-hook, run through hooks/run. Every hook test runs against
       # it as Claude Code and as kiro: session start must orient a context's home and a task's
       # worktree and stay silent everywhere else; the guards run on every shell call and block, so

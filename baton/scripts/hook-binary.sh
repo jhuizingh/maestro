@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # baton — is the baton-hook binary installed, and the right version? (baton:doctor)
 #
-#   hook-binary.sh check     JSON: {status, path, version, plugin_version, detail, install}
+#   hook-binary.sh check     JSON: {status, path, version, plugin_version, detail, install, pin}
 #   hook-binary.sh install   run the install command `check` names
+#   hook-binary.sh repo      the git repo the install builds from (fermata-check.sh uses it too)
 #
 # The binary is found as hooks/run finds it: $BATON_HOOK_BIN, ~/.cargo/bin/baton-hook, then PATH.
 #
@@ -13,7 +14,12 @@
 #          install's ~/.kiro/hooks/baton.json both run hooks/run, which fails open without it)
 #
 # The install builds from the marketplace this plugin came from (its GitHub repo in Claude Code's
-# install record), or $BATON_HOOK_REPO.
+# install record), or $BATON_HOOK_REPO, at the commit this plugin was installed from: the
+# gitCommitSha of the installed_plugins.json entry whose installPath is this plugin's root (or
+# $BATON_HOOK_REV). Without --rev cargo builds the repo's main HEAD, which is ahead of an installed
+# plugin as soon as anything lands, so "reinstall to match" could never converge. With no recorded
+# commit (a dev clone, a kiro install) it falls back to main HEAD and `check` says so in `pin`.
+# --force makes a reinstall replace a binary of another version, downgrades included.
 
 set -uo pipefail
 
@@ -36,7 +42,31 @@ _repo() {
   printf 'https://github.com/%s\n' "${r:-jhuizingh/maestro}"
 }
 
-_install_cmd() { printf 'cargo install --locked --git %s baton-hook\n' "$(_repo)"; }
+# The commit this plugin was installed from, or nothing. Only a hex sha: it goes into a command.
+_hex() { case "$1" in ''|*[!0-9a-f]*) return 1 ;; esac; [ "${#1}" -ge 7 ] && [ "${#1}" -le 40 ]; }
+_rev() {
+  [ -n "${BATON_HOOK_REV:-}" ] && { _hex "$BATON_HOOK_REV" && printf '%s\n' "$BATON_HOOK_REV"; return 0; }
+  local f="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/installed_plugins.json" p rp sha
+  [ -r "$f" ] || return 0
+  jq -r '.plugins["baton@maestro"] // [] | .[] | [(.installPath // ""), (.gitCommitSha // "")] | @tsv' \
+    "$f" 2>/dev/null | while IFS="$(printf '\t')" read -r p sha; do
+    [ -n "$p" ] && _hex "$sha" && [ -d "$p" ] || continue
+    rp="$(cd -P "$p" 2>/dev/null && pwd)" || continue
+    [ "$rp" = "$BATON" ] && { printf '%s\n' "$sha"; break; }
+  done
+}
+
+_install_cmd() {
+  local rev; rev="$(_rev)"
+  printf 'cargo install --locked --force --git %s%s baton-hook\n' "$(_repo)" "${rev:+ --rev $rev}"
+}
+
+# Where the install pins to, for `check`'s `pin` field.
+_pin() {
+  local rev; rev="$(_rev)"
+  if [ -n "$rev" ]; then printf 'the commit this plugin was installed from (%s)\n' "$rev"
+  else printf 'no installed commit recorded for this plugin: builds the repo'"'"'s main HEAD, which may be a newer version\n'; fi
+}
 
 case "${1:-}" in
   check)
@@ -55,16 +85,18 @@ case "${1:-}" in
       STATUS=fail; DETAIL="baton-hook $HAVE does not support plugin $WANT (another major): baton's hooks are off"
     fi
     jq -cn --arg s "$STATUS" --arg p "$BIN" --arg v "$HAVE" --arg w "$WANT" \
-      --arg d "$DETAIL" --arg i "$(_install_cmd)" \
-      '{status:$s, path:$p, version:$v, plugin_version:$w, detail:$d, install:$i}'
+      --arg d "$DETAIL" --arg i "$(_install_cmd)" --arg pin "$(_pin)" \
+      '{status:$s, path:$p, version:$v, plugin_version:$w, detail:$d, install:$i, pin:$pin}'
     ;;
   install)
     command -v cargo >/dev/null 2>&1 || _die "cargo is not installed (https://rustup.rs); baton-hook needs Rust 1.91+"
     CMD="$(_install_cmd)"
+    [ -n "$(_rev)" ] || echo "hook-binary: $(_pin)" >&2
     echo "+ $CMD" >&2
     # shellcheck disable=SC2086
     $CMD
     ;;
-  -h|--help) sed -n '2,20p' "$0" ;;
-  *) _die "usage: hook-binary.sh check|install" ;;
+  repo) _repo ;;
+  -h|--help) sed -n '2,27p' "$0" ;;
+  *) _die "usage: hook-binary.sh check|install|repo" ;;
 esac

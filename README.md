@@ -130,11 +130,17 @@ fermata reads its sessions from baton's state directory, which `baton-hook` writ
 `fermata` plugin's hooks are retired: `claude plugins uninstall fermata@maestro` removes them.
 
 baton's hooks run in a binary too, `baton-hook` (see
-[The hook binary](./baton/README.md#the-hook-binary)); `baton:doctor` offers to install it:
+[The hook binary](./baton/README.md#the-hook-binary)); `baton:doctor` offers to install it, built
+from the commit the plugin was installed from so the two versions match:
 
 ```sh
-cargo install --locked --git https://github.com/<you>/maestro baton-hook
+cargo install --locked --force --git https://github.com/<you>/maestro --rev <plugin's commit> baton-hook
 ```
+
+**Upgrading an older baton: update the plugin first.** `claude plugins update baton@maestro`, then
+restart Claude Code, then run `baton:doctor`. A baton:doctor older than 0.37.0 knows nothing about
+`baton-hook`, and one older than 0.43.0 builds the binary from main rather than the plugin's commit,
+so installing from an old plugin gets you a missing or mismatched binary.
 
 The Rust crates are one Cargo workspace at the repo root: `fermata`, `baton-hook` and
 `baton-state` (the state library they share: `baton-hook` writes the state directory with it,

@@ -70,12 +70,23 @@ case "$VERB" in
   health)
     [ $# -eq 0 ] || _die "health takes no arguments"
     if command -v claude >/dev/null 2>&1; then
-      jq -cn --arg d "$(claude --version 2>/dev/null | head -1) → $(command -v claude)" \
-        '{checks: [{name: "claude", status: "ok", detail: $d}]}'
+      CHECKS="$(jq -cn --arg d "$(claude --version 2>/dev/null | head -1) → $(command -v claude)" \
+        '[{name: "claude", status: "ok", detail: $d}]')"
     else
-      jq -cn '{checks: [{name: "claude", status: "fail", detail: "not installed",
-                         fix: "https://docs.claude.com/en/docs/claude-code/setup"}]}'
+      CHECKS="$(jq -cn '[{name: "claude", status: "fail", detail: "not installed",
+                          fix: "https://docs.claude.com/en/docs/claude-code/setup"}]')"
     fi
+    # The retired fermata plugin (0.4.0 on, fermata reads baton's state directory; the plugin has
+    # no hooks). Still installed or enabled, it is dead weight: say so. Silent when it is gone.
+    CC="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+    FI="$(jq -r '(.plugins["fermata@maestro"] // []) | length' "$CC/plugins/installed_plugins.json" 2>/dev/null)"
+    FE="$(jq -r '.enabledPlugins["fermata@maestro"] // false' "$CC/settings.json" 2>/dev/null)"
+    if [ "${FI:-0}" != 0 ] || [ "$FE" = true ]; then
+      CHECKS="$(jq -c '. + [{name: "fermata-plugin", status: "warn",
+        detail: "the retired fermata plugin is still installed or enabled (fermata 0.4.0+ reads baton'"'"'s state directory instead)",
+        fix: "claude plugins uninstall fermata@maestro"}]' <<<"$CHECKS")"
+    fi
+    jq -c '{checks: .}' <<<"$CHECKS"
     ;;
 
   freshness)
