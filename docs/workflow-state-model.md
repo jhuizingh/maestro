@@ -256,9 +256,9 @@ The derived workflow state is written into the state directory's `tasks/<leaf>.j
     "flags": ["ci-failing"],
     "inputs": {
       "tracker": {"status": "in_progress", "declared": "waiting-on-review"},
-      "change":  {"mode": "pull-request", "forge": "github", "number": 412, "url": "…",
-                  "state": "open", "draft": false, "review_decision": "REVIEW_REQUIRED",
-                  "checks": "failing"},
+      "change":  {"mode": "pull-request", "state": "open", "draft": false,
+                  "review_decision": "review_required",
+                  "checks": {"state": "failing", "failing": ["test"], "pending": []}},
       "git":     {"commits_ahead": 3, "dirty": false, "unpushed": 0},
       "sessions": [{"id": "…", "agent": "kiro", "status": "idle"}]
     },
@@ -267,6 +267,9 @@ The derived workflow state is written into the state directory's `tasks/<leaf>.j
 }
 ```
 
+- **The envelope is fixed by [`references/state.md`](../baton/references/state.md).** The change
+  request's identity (forge, number, url) is the task file's top-level `change`, written by
+  `baton:pr`; `inputs.change` holds only its observed state, so the number has one home.
 - **Inputs are snapshots, and dated per source.** Session facts are pushed by hooks within
   seconds. Tracker and forge facts change without baton seeing it (a teammate reviews, CI
   finishes), so they are **refreshed**: by baton's own skills when they act, by the home

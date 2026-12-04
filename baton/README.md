@@ -638,6 +638,13 @@ other call. GitHub's vocabulary stops at the backend; callers see the lowercase 
                                               integration.forge)
 ```
 
+### The state directory
+Live, machine-local state (which sessions run where, what each is doing, each task's derived
+workflow state, and an append-only history) is to be written by baton's hooks and skills to
+`${XDG_STATE_HOME:-~/.local/state}/baton/contexts/<context>/`, for readers such as fermata to
+watch. The format is the seam, and it is defined before any writer:
+[`references/state.md`](./references/state.md). Nothing writes it yet.
+
 ### How a skill finds the scripts
 A skill's Bash block is a fresh shell, and the harness's `CLAUDE_PLUGIN_ROOT` does not reliably
 reach it. Every skill therefore makes the first hop to baton's scripts through one cascade:
