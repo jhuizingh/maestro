@@ -604,7 +604,7 @@ clone of maestro (a primary clone; not a worktree, which cleanup deletes):
 ```bash
 git clone https://github.com/<owner>/maestro ~/code/maestro
 ~/code/maestro/baton/scripts/agent.sh --type kiro install
-cargo install --locked --git https://github.com/<owner>/maestro baton-hook   # kiro's hooks need it
+cargo install --locked --git https://github.com/<owner>/maestro baton-hook   # every agent's hooks need it
 ```
 
 The install puts the skills into kiro as a power named `baton`, each skill renamed `baton-<x>`
@@ -778,8 +778,8 @@ exit so unrelated commands never spawn `jq` or touch the resolver.
 
 ### One worktree, one writer (enforced)
 A worktree belongs to one task, so a session working on task A must not write to task B's: the
-change would land on B's branch and in B's PR. A second `PreToolUse` hook
-(`hooks/guard-foreign-worktree.sh`) **blocks** `git commit`, `push`, `merge`, `rebase`, `revert`,
+change would land on B's branch and in B's PR. The same `PreToolUse` hook
+(`baton-hook pre-tool`) also **blocks** `git commit`, `push`, `merge`, `rebase`, `revert`,
 `cherry-pick` and `am` when the session's own leaf differs from the target worktree's.
 
 - **The session's own leaf** is the identity carrier of the directory it was launched in. `cd`
@@ -796,15 +796,15 @@ script, `bash -c`, `eval`, or a directory held in an unknown variable is not see
 `scripts/git-invocations.sh`, which lists its limits.
 
 ### The hook binary
-The hooks above, and the session-start orientation, are being moved into one Rust binary,
-`baton-hook` (`baton-hook <agent> session-start | pre-tool`), so they cost about a process spawn
-instead of bash, jq and git on every call, and so another agent's hooks (kiro's) are read by the
-same code. `<agent>` (`claude-code` or `kiro`) picks the decoder for that agent's payloads; the
+The guards above, and the session-start orientation, run as one Rust binary, `baton-hook`
+(`baton-hook <agent> session-start | pre-tool`), so they cost about a process spawn instead of
+bash, jq and git on every call, and so another agent's hooks (kiro's) are read by the same code. `<agent>` (`claude-code` or `kiro`) picks the decoder for that agent's payloads; the
 rest is shared.
 
-- **Parity first.** The binary says exactly what the shell hooks say: every hook test runs against
-  both, and against the binary as kiro (`scripts/test-hook-parity.sh`). For its slow paths it calls
-  the same scripts (`resolve-context.sh`, `task-identity.sh`, `git-invocations.sh`, `tracker.sh`).
+- **One behaviour for every agent.** Every hook test runs against the binary as Claude Code and as
+  kiro (`scripts/test-baton-hook.sh`). It replaced three shell hooks in baton 0.37.0, after the
+  tests had held both to byte-for-byte parity. For its slow paths it calls the same scripts
+  (`resolve-context.sh`, `task-identity.sh`, `git-invocations.sh`, `tracker.sh`).
 - **`hooks/run` is the entry point** an agent's hook registration calls: `hooks/run <agent>
   <subcommand>`. It finds the binary (`$BATON_HOOK_BIN`, `~/.cargo/bin/baton-hook`, then `PATH`)
   and passes it the plugin's root. **Without the binary it fails open**: the guards allow the call,
@@ -819,9 +819,9 @@ rest is shared.
 - **Installing:** `cargo install --locked --git https://github.com/<you>/maestro baton-hook` (Rust
   1.91+). `baton:doctor` checks for it and offers that (`scripts/hook-binary.sh`).
 
-Until baton 1.0.0, `hooks.json` still runs the shell hooks and the binary is optional; 1.0.0
-switches `hooks.json` to `hooks/run` and deletes the shell hooks. See
-[docs/kiro-agent-plan.md](../docs/kiro-agent-plan.md) §4.2.
+Since baton 0.37.0 `hooks.json` runs `hooks/run`, so a Claude Code install needs the binary as
+much as a kiro one: **install it before updating to 0.37.0**, or the guards are off until you do.
+See [docs/kiro-agent-plan.md](../docs/kiro-agent-plan.md) §4.2.
 
 ### Config-driven customization (no plugin edits)
 Everything tailorable lives in your workspace repo:
@@ -873,6 +873,10 @@ Everything tailorable lives in your workspace repo:
   pin, and doctor installs the pinned release checksum-verified — never `brew install beads`,
   which is always the latest. See [references/tracker.md](./references/tracker.md#beads-which-bd-and-which-version).
 - `yq` + `jq` — the config resolver.
+- [`baton-hook`](#the-hook-binary), the binary that runs baton's hooks, built with `cargo` (Rust
+  1.91+): `cargo install --locked --git https://github.com/<owner>/maestro baton-hook`. Without it
+  the hooks fail open, so the guards and the session-start orientation are off; `baton:doctor`
+  flags it and offers the install.
 - `tmux` — for the default new-session handoff, which uses **plain tmux**: baton opens the
   worker session itself, so there's nothing to configure. Without tmux, use a same-session work
   mode. [`tmuxinator`](https://github.com/tmuxinator/tmuxinator) or any other wrapper is
@@ -881,9 +885,6 @@ Everything tailorable lives in your workspace repo:
   isn't there).
 
 Optional, never required:
-
-- `cargo` (Rust 1.91+) — builds [`baton-hook`](#the-hook-binary), the binary that will run baton's
-  hooks. Optional until baton 1.0.0, which needs it; `baton:doctor` offers the install.
 
 - [`dolt`](https://github.com/dolthub/dolt) — lets the drift check read an *embedded-mode* beads
   tracker's history (`bd sql` does not work in embedded mode). Without it, pushes still happen;

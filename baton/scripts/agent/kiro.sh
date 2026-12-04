@@ -93,10 +93,24 @@ _put() {
   echo "  $what: written ($f)"
 }
 
+# The skills under $1 whose frontmatter description is over 1024 characters, one per line with its
+# length. kiro drops such a skill from its catalogue without a word (the Agent Skills limit), so
+# the install refuses one rather than ship a power missing it.
+_long_descriptions() {
+  local s
+  while IFS= read -r s; do
+    perl -CSD -ne 'if ($.>1 && /^---$/) { exit } if (/^description:\s*(.*)$/) {
+        my $d = $1; $d =~ s/^"(.*)"$/$1/; print length($d), "\n"; exit }' "$1/skills/$s/SKILL.md" \
+      | awk -v s="$s" '$1 > 1024 { print s " (" $1 ")" }'
+  done < <(_skills "$1")
+}
+
 # Build the power from $1 (a baton directory) into $STAGE.
 _build_power() {
-  local src="$1" names alt s
+  local src="$1" names alt s long
   names="$(_skills "$src")"; [ -n "$names" ] || _die "no skills found under $src/skills"
+  long="$(_long_descriptions "$src")"
+  [ -z "$long" ] || _die "kiro drops a skill whose description is over 1024 characters; shorten: $(paste -sd, - <<<"$long" | sed 's/,/, /g')"
   alt="$(tr '\n' '|' <<<"$names" | sed 's/|$//')"
   rm -rf "$STAGE" && mkdir -p "$STAGE/skills" || _die "cannot create $STAGE"
   jq -n --arg schema "$POWER_SCHEMA" --arg v "$(_version "$src")" \

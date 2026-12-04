@@ -2,7 +2,7 @@
 
 How any baton session asks the user something: a task's worker session, the context's home
 (orchestrator) session, or a skill running in either. Baton ships this, so no context repeats it in
-its `guidance.md`: `hooks/session-start-detect.sh` tells every baton session at start, and again
+its `guidance.md`: baton's session-start hook (`baton-hook session-start`) tells every baton session at start, and again
 after a resume or a compaction, and points here.
 
 ## The rule

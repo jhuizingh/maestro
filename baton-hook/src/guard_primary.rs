@@ -107,6 +107,7 @@ fn check(hook: &Hook, cmd: &str, cwd: &str) -> Option<Outcome> {
     let wt_base = field("worktree_base", "{code_root}/{repo}-worktrees")
         .replace("{code_root}", &field("code_root", "~/code"))
         .replace("{repo}", &repo);
+    let start = hook.agent.skill_ref("start");
     Some(Outcome::Block(format!(
         r#"baton: refusing to create a branch in the primary clone of '{repo}' (context: {name}).
 
@@ -120,7 +121,7 @@ Create a worktree instead:
 
   git -C "{top}" worktree add "{wt_base}/<branch>" -b <branch> origin/main
 
-or run baton:start, which does this for you and binds the worktree to a leaf bead.
+or run {start}, which does this for you and binds the worktree to a leaf bead.
 "#
     )))
 }
