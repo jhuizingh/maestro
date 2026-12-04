@@ -204,6 +204,46 @@ _health() {
   printf '%s\n' "${checks[@]}" | jq -cs '{checks: .}'
 }
 
+# The freshness object (references/agent.md). There is no RUNNING version apart from INSTALLED: a
+# kiro session reads each skill from the installed power when it is invoked, so what is installed
+# is what runs. LATEST is read from the clone's ORIGIN default branch, never its working tree,
+# for the reason freshness/claude-code.sh gives: a clone parked on a branch advertises that
+# branch's version as if it were released.
+_freshness() {
+  local fetch="$1" root top prefix def latest="" installed warns=() state action cmd branch
+  root="$(_root)"
+  installed="$(jq -r '.version // empty' "$POWER_DIR/plugin.json" 2>/dev/null)"
+  if top="$(git -C "$root" rev-parse --show-toplevel 2>/dev/null)"; then
+    prefix="$(git -C "$root" rev-parse --show-prefix 2>/dev/null)"
+    [ "$fetch" = no ] || git -C "$top" fetch --quiet origin 2>/dev/null \
+      || warns+=("could not fetch origin in $top; LATEST is as of the last fetch")
+    def="$(git -C "$top" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null)"
+    if [ -n "$def" ]; then
+      latest="$(git -C "$top" show "$def:${prefix}.claude-plugin/plugin.json" 2>/dev/null | jq -r '.version // empty' 2>/dev/null)"
+      branch="$(git -C "$top" symbolic-ref --quiet --short HEAD 2>/dev/null)"
+      [ "$branch" = "${def#origin/}" ] \
+        || warns+=("the clone $top is on '${branch:-a detached HEAD}', not ${def#origin/}: agent.sh update will not pull it, and an install from it installs that branch's skills")
+    else
+      warns+=("$top has no origin default branch (refs/remotes/origin/HEAD), so there is nothing to compare against; git -C $top remote set-head origin --auto")
+    fi
+  else
+    warns+=("$root is not in a git clone, so there is no channel to compare against")
+  fi
+  if [ -z "$installed" ]; then
+    state=not-installed; action=install; cmd="$root/scripts/agent.sh --type kiro install"
+  elif [ -n "$latest" ] && [ "$latest" != "$installed" ]; then
+    state=update-available; action=update; cmd="$root/scripts/agent.sh --type kiro update"
+  elif [ -z "$latest" ]; then
+    state=unknown; action=investigate; cmd=""
+  else
+    state=current; action=none; cmd=""
+  fi
+  jq -cn --arg i "$installed" --arg l "$latest" --arg s "$state" --arg a "$action" --arg c "$cmd" \
+    --arg w "$(printf '%s\n' ${warns[@]+"${warns[@]}"})" '
+    {running: $i, installed: $i, latest: $l, state: $s, action: $a, command: $c,
+     warnings: ($w | split("\n") | map(select(. != "")))}'
+}
+
 VERB="${1:-}"; [ $# -gt 0 ] && shift
 
 case "$VERB" in
@@ -259,10 +299,16 @@ case "$VERB" in
 
   sessions)
     [ $# -eq 0 ] || _die "sessions takes no arguments"
-    BATON_SESSIONS_TYPE=kiro exec "$BATON_ROOT/scripts/sessions.sh" list
+    BATON_SESSIONS_TYPE="${BATON_SESSIONS_TYPE:-kiro}" exec "$BATON_ROOT/scripts/sessions.sh" list
     ;;
 
-  freshness) echo "agent(kiro): '$VERB' is not on the seam yet (references/agent.md, Planned verbs)" >&2; exit 4 ;;
+  freshness)
+    FETCH=yes
+    while [ $# -gt 0 ]; do
+      case "$1" in --no-fetch) FETCH=no; shift ;; *) _die "freshness: unknown argument '$1'" ;; esac
+    done
+    _freshness "$FETCH"
+    ;;
 
   "") _die "no verb given" ;;
   *) _die "unknown verb '$VERB'" ;;

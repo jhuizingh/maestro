@@ -517,6 +517,15 @@ names `baton-resume` on kiro; `baton:doctor` prints the agent's `health`; `baton
 for `agent.type`. maestro has `AGENTS.md` (a symlink to `CLAUDE.md`). A real `kiro-cli powers
 install` accepted the power; skills loading in a live kiro session is for K4.
 
+**Status (Phase 1 remainder, `jbh-ljp4.6`, baton 0.35.0).** 1b: the sweep lists sessions through
+`agent.sh sessions`; `BATON_SESSIONS_TYPE` remains as an override, now honoured inside each
+backend's `sessions` verb. 1f: `freshness` is on the seam for both backends, with `--format env`
+rendered by `agent.sh`. `plugin-freshness.sh` moved to `scripts/freshness/claude-code.sh`; kiro
+compares the installed power with the clone's origin default branch. `align` runs `update` then
+`freshness` for every agent. 1g was done in K3. 1h: the CLAUDE.md rule, enforced by
+`test-agent-calls.sh` (shell files, and fenced code in skills and references, for `claude` and
+`kiro-cli`; fermata excepted until 4e).
+
 **Status (K4, `jbh-loe6.4`, baton 1.0.0).** The release is in: `hooks.json` runs `hooks/run
 claude-code session-start | pre-tool`, and the three shell hooks are deleted. The hook tests run
 against the binary as Claude Code and as kiro (`test-baton-hook.sh`, renamed from

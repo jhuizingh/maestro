@@ -25,11 +25,12 @@ unset CLAUDE_CODE_REMOTE BATON_TRACKER_RELAY BATON_RELAY_SESSION BEADS_DIR BATON
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
-S="$TMP/scripts"; mkdir -p "$S/tracker" "$S/sessions"
+S="$TMP/scripts"; mkdir -p "$S/tracker" "$S/sessions" "$S/agent"
 cp "$HERE/tracker.sh" "$HERE/tracker-relay.sh" "$HERE/task-identity.sh" "$HERE/parked.sh" \
-   "$HERE/sessions.sh" "$HERE/sweep-check.sh" "$S/"
+   "$HERE/sessions.sh" "$HERE/sweep-check.sh" "$HERE/agent.sh" "$S/"
 cp "$HERE"/tracker/lib-*.sh "$S/tracker/"
 cp "$HERE/sessions/claude-code.sh" "$S/sessions/"
+cp "$HERE/agent/claude-code.sh" "$HERE/agent/kiro.sh" "$S/agent/"
 
 # `memo`: task objects in tasks.json, decisions and registries in <id>.decisions / <id>.registry.
 # `fail` lists verbs that exit 1; `whoami` answers from the file of that name, else exits 4.
@@ -217,6 +218,23 @@ echo 'Not logged in' >"$TMP/agents"; OUT="$(L)"; _eq "not JSON fails" "$?$OUT" 1
 rm "$TMP/agents"; OUT="$(L)"; _eq "a failing claude fails" "$?$OUT" 1
 BATON_SESSIONS_TYPE=nope "$S/sessions.sh" list >/dev/null 2>&1; _eq "no such backend" "$?" 4
 BATON_SESSIONS_TYPE=../x "$S/sessions.sh" list >/dev/null 2>&1; _eq "bad backend name" "$?" 1
+
+echo "== the sweep lists sessions through agent.sh"
+# No override: the context's agent.type picks the sessions backend, via agent.sh sessions.
+unset BATON_SESSIONS_TYPE
+cp "$S/sessions/fake.sh" "$S/sessions/kiro.sh"
+tasks '[]'
+echo '[{"id":"k1","cwd":"/nowhere","status":"waiting"}]' >"$TMP/sessions.json"
+jq '. + {agent: {type: "kiro"}}' "$CTXF" >"$TMP/ctx-kiro.json"
+OUT="$("$S/sweep-check.sh" --context "$TMP/ctx-kiro.json" --now "$NOW" --today 2026-06-15 2>&1)"; RC=$?
+_eq "agent.type kiro: sessions read, nothing unreadable" "$RC:$OUT" "0:"
+rm "$TMP/sessions.json"
+OUT="$("$S/sweep-check.sh" --context "$TMP/ctx-kiro.json" --now "$NOW" --today 2026-06-15 2>&1)"; RC=$?
+_has "agent.type kiro: its failing backend is what answered" "$RC:$OUT" "2:unreadable - "
+# The override still wins over agent.type.
+echo '[]' >"$TMP/sessions.json"; rm "$S/sessions/kiro.sh"
+OUT="$(BATON_SESSIONS_TYPE=fake "$S/sweep-check.sh" --context "$TMP/ctx-kiro.json" --now "$NOW" --today 2026-06-15 2>&1)"; RC=$?
+_eq "BATON_SESSIONS_TYPE overrides agent.type" "$RC:$OUT" "0:"
 
 echo
 echo "$PASS passed, $FAIL failed"

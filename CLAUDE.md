@@ -39,6 +39,14 @@ That seam is now `baton/scripts/tracker.sh` + `baton/scripts/tracker/<type>.sh`,
 `baton/references/tracker.md`. **No skill may call `bd`** — the one deliberate exception is
 `baton:beads`, which *is* the beads backend's own audit skill.
 
+The coding agent has the same shape: `baton/scripts/agent.sh` + `baton/scripts/agent/<type>.sh`,
+documented in `baton/references/agent.md`. **No skill, script or hook may run `claude` or
+`kiro-cli` directly**; go through `agent.sh` (`launch-argv`, `resume-argv`, `update`,
+`freshness`, `sessions`, …). Only that agent's own backend files run its CLI
+(`scripts/agent/<type>.sh`, `scripts/sessions/<type>.sh`, `scripts/freshness/<type>.sh`).
+`baton/scripts/test-agent-calls.sh` enforces it. fermata is outside the check until it relaunches
+through `resume-argv` (`docs/kiro-agent-plan.md`, 4e).
+
 ## Conventions
 
 - **Always use a PR. Never push directly to `main`.** Branch, open a PR, merge it — even for a

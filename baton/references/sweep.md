@@ -55,13 +55,14 @@ context, closed ones included, because the session is on this machine.
 sub-agent is working reads as `stalled` once nothing has changed for 4 hours. fermata reads
 worker transcripts and does not have this gap.
 
-## Live sessions: `scripts/sessions.sh`
+## Live sessions: `agent.sh sessions`
 
-The check needs to know which sessions are live and which are stuck at a prompt. That comes
-through a seam of its own, so nothing else knows where it is read from.
+The check needs to know which sessions are live and which are stuck at a prompt. It asks the
+context's agent, through the agent seam (`references/agent.md`), so nothing else knows where it is
+read from.
 
 ```bash
-sessions.sh list
+agent.sh --context <ctx> sessions
 ```
 
 Prints a JSON array, one object per live session on this machine:
@@ -77,12 +78,12 @@ Prints a JSON array, one object per live session on this machine:
 Exit 0 with the array (`[]` means none are live), 1 when it cannot tell, 4 for no such backend. A
 failure is never `[]`.
 
-A backend is an executable `scripts/sessions/<type>.sh` taking the same verb, picked by
-`$BATON_SESSIONS_TYPE` (default `claude-code`). The sweep sets it from the context's `agent.type`
-unless it is already set, and `agent.sh sessions` sets it to its own backend. `claude-code` reads
-`claude agents --json`. `kiro` reads kiro's session lease files and reports every live session as
-`unknown`, since kiro offers no live status (`references/agent.md`). A status a backend does not
-recognise becomes `unknown`, never `idle`.
+Underneath, each agent backend's `sessions` verb runs `scripts/sessions.sh list`, which runs the
+executable `scripts/sessions/<type>.sh` for that agent. `$BATON_SESSIONS_TYPE`, when set,
+overrides which one answers, whatever the context's `agent.type`: a deprecated override, kept for
+tests. `claude-code` reads `claude agents --json`. `kiro` reads kiro's session lease files and
+reports every live session as `unknown`, since kiro offers no live status (`references/agent.md`).
+A status a backend does not recognise becomes `unknown`, never `idle`.
 
 ## The `sweep` startup task
 

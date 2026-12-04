@@ -64,7 +64,7 @@ case "$VERB" in
 
   sessions)
     [ $# -eq 0 ] || _die "sessions takes no arguments"
-    BATON_SESSIONS_TYPE=claude-code exec "$BATON_ROOT/scripts/sessions.sh" list
+    BATON_SESSIONS_TYPE="${BATON_SESSIONS_TYPE:-claude-code}" exec "$BATON_ROOT/scripts/sessions.sh" list
     ;;
 
   health)
@@ -78,7 +78,11 @@ case "$VERB" in
     fi
     ;;
 
-  freshness) echo "agent(claude-code): '$VERB' is not on the seam yet (references/agent.md, Planned verbs)" >&2; exit 4 ;;
+  freshness)
+    # The three-version report (RUNNING/INSTALLED/LATEST) for baton@maestro. Its header says
+    # where each value may and may not be read from; --no-fetch, --plugin and --running pass on.
+    exec bash "$BATON_ROOT/scripts/freshness/claude-code.sh" "$@" --format json
+    ;;
 
   "") _die "no verb given" ;;
   *) _die "unknown verb '$VERB'" ;;
