@@ -523,8 +523,29 @@ against the binary as Claude Code and as kiro (`test-baton-hook.sh`, renamed fro
 `test-hook-parity.sh`; the parity checks went with the shell hooks they compared against).
 `baton:doctor` now fails on a missing binary for every install, not only kiro's. fermata's own
 hooks are **not** retired in 1.0.0: that is 4e, after the deadline, so "Release 1.0.0" below
-covers only the `hooks.json` half. Still to do: the end-to-end run on a scratch kiro context (2d)
-and moving the work context (2e).
+covers only the `hooks.json` half.
+
+**2d passed (2026-12-04, kiro-cli 3.8.1, Free tier).** A scratch context (`agent.type: kiro`,
+beads tracker, a private GitHub member repo), home and worker both kiro, installed from a clone of
+the release branch into an isolated `KIRO_HOME`, in its own tmux server. Each step was run by the
+kiro session through the installed `baton-<x>` skills: `session-start` (doctor and status), `start`
+(worktree, carrier, a worker launched in tmux through `launch-argv`), `resume`, `pr` (PR opened),
+`finish` after the merge (closed, `ready-for-worktree-delete`), and `cleanup-worktrees` from home
+(inline, since kiro has no background agents: worktree and branch removed with no prompt). baton-hook
+answered as kiro throughout: home and worker orientation arrived as hook context, and the
+primary-clone guard blocked `checkout -b` in the member's primary clone. Two defects found and
+fixed in the release:
+- kiro silently drops a skill whose `description` is over 1024 characters (the Agent Skills
+  limit). `baton-doctor`, `baton-finish` and `baton-cleanup-worktrees` were missing, and the
+  doctor startup task fell back to an improvised check. The descriptions are shortened, and the
+  installer refuses an overlong one.
+- the primary-clone block told a kiro session to run `baton:start`; it now names `baton-start`.
+
+Seen but not defects: `tmux switch-client` fails at the end of `start` when no client is attached
+(a human always is); the locate chain's dev-clone rung (`~/code/maestro/baton`) is checked before
+the install pointer, so a machine whose `~/code/maestro` is not the kiro install source runs that
+clone's skills (the README installs from `~/code/maestro`, so the two agree; the test set
+`CLAUDE_PLUGIN_ROOT` to point at the release clone). Still to do: moving the work context (2e).
 
 Check early, on the work machine, by 12-07: `kiro-cli login` with the employer's account, a
 Rust 1.91+ toolchain (or say so, and K2 ships prebuilt binaries instead), and that
