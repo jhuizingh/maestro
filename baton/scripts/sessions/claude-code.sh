@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # baton — sessions backend: Claude Code, read from `claude agents --json`.
 #
+# No longer the default: `agent.sh sessions` reads baton's state directory (sessions/state.sh) for
+# every agent. Kept for BATON_SESSIONS_TYPE=claude-code (references/sweep.md).
+#
 # An interactive session reports `status` (busy | shell | idle | waiting, with waitingFor); a
 # background one reports `state` (working | blocked | …).
 #

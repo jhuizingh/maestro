@@ -9,11 +9,16 @@
 //! baton-hook state remove --context C --leaf L
 //! baton-hook state prune --context C
 //! baton-hook state derive [--now T] < inputs.json
+//! baton-hook state sessions [--context C]
 //! ```
 //!
 //! `derive` is the workflow state model's pure derivation (`baton_state::workflow`): the inputs
 //! object on stdin, the derived phase, ball, flags and compatibility rendering on stdout. It
 //! touches no state directory.
+//!
+//! `sessions` is the one reader here: the live sessions on this machine (every context, or one),
+//! as the `{id, name, cwd, status, waiting_for}` array `agent.sh sessions` promises
+//! (baton/references/sweep.md), plus `leaf`, `context`, `agent` and `role`. It writes nothing.
 //!
 //! Prints one JSON object (`result`, and what was written); exit 0 on success, 1 on a usage or
 //! write error. Callers in skills treat a failure as non-fatal: the state is a view, not a record.
@@ -30,7 +35,8 @@ pub const USAGE: &str =
            [--change JSON] [--workflow JSON --cause C] [--no-create]
        baton-hook state remove --context C --leaf L
        baton-hook state prune --context C
-       baton-hook state derive [--now <RFC 3339>] < inputs.json";
+       baton-hook state derive [--now <RFC 3339>] < inputs.json
+       baton-hook state sessions [--context C]";
 
 const VALUED: &[&str] = &[
     "context", "leaf", "step", "detail", "title", "kind", "driver", "agent", "repo", "branch",
@@ -97,6 +103,18 @@ pub fn main(args: &[String], root: Option<PathBuf>) -> u8 {
             }
             Err(e) => {
                 eprintln!("baton-hook state derive: {e}\n{USAGE}");
+                1
+            }
+        };
+    }
+    if args.first().map(String::as_str) == Some("sessions") {
+        return match sessions(&args[1..], root) {
+            Ok(out) => {
+                println!("{out}");
+                0
+            }
+            Err(e) => {
+                eprintln!("baton-hook state sessions: {e}");
                 1
             }
         };
@@ -227,6 +245,66 @@ fn write(o: &Opts, store: &Store, leaf: &str) -> Result<Value, String> {
     Ok(out)
 }
 
+/// `state sessions`: the live sessions, normalised for `agent.sh sessions`. A file that can't be
+/// read is skipped and named on stderr; the rest are still listed.
+fn sessions(args: &[String], root: Option<PathBuf>) -> Result<String, String> {
+    let mut context = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--context" => {
+                let v = it.next().ok_or("--context needs a value")?;
+                if !baton_state::paths::valid_context(v) {
+                    return Err(format!("--context: not a context name: '{v}'"));
+                }
+                context = Some(v.clone());
+            }
+            o => return Err(format!("unexpected argument '{o}'")),
+        }
+    }
+    let root = root
+        .or_else(baton_state::paths::contexts_root)
+        .ok_or("neither XDG_STATE_HOME nor HOME is set")?;
+    let (live, bad) =
+        baton_state::read::live_sessions(&root, context.as_deref(), baton_state::pid_alive);
+    for (p, e) in bad {
+        eprintln!("baton-hook state sessions: skipped {}: {e}", p.display());
+    }
+    let out: Vec<Value> = live.iter().map(session_line).collect();
+    serde_json::to_string(&out).map_err(|e| e.to_string())
+}
+
+/// One session as `agent.sh sessions` lists it. `needs_input` and `needs_permission` are both
+/// `waiting`; `waiting_for` says which, with the start of what it asked.
+fn session_line(s: &baton_state::Session) -> Value {
+    let status = match s.status.as_str() {
+        "working" => "working",
+        "idle" => "idle",
+        "needs_input" | "needs_permission" => "waiting",
+        _ => "unknown",
+    };
+    let name = s
+        .tmux
+        .as_ref()
+        .map(|t| t.session.clone())
+        .filter(|n| !n.is_empty())
+        .or_else(|| s.leaf.clone());
+    let waiting_for = s.waiting.as_ref().map(|w| {
+        let first = w.text.lines().next().unwrap_or("").trim();
+        let cut: String = first.chars().take(80).collect();
+        match (cut.is_empty(), cut.len() < first.len()) {
+            (true, _) => w.kind.clone(),
+            (false, false) => format!("{}: {cut}", w.kind),
+            (false, true) => format!("{}: {cut}…", w.kind),
+        }
+    });
+    json!({
+        "id": s.session_id, "name": name, "cwd": s.cwd, "status": status,
+        "waiting_for": waiting_for, "leaf": s.leaf, "context": s.context,
+        "agent": s.agent, "role": s.role,
+    })
+}
+
 /// `state derive`: the inputs JSON in, the derived workflow state out.
 fn derive(args: &[String], input: &str) -> Result<String, String> {
     let mut now = chrono::Utc::now();
@@ -274,6 +352,68 @@ mod tests {
         assert!(derive(&[], r#"{"git":{"merged":"maybe"}}"#).is_err());
         assert!(derive(&a(&["--now", "soon"]), "{}").is_err());
         assert!(derive(&a(&["--bogus"]), "{}").is_err());
+    }
+
+    #[test]
+    fn lists_live_sessions() {
+        let dir = std::env::temp_dir().join(format!("baton-hook-sess-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::new(&dir, "jbh").unwrap();
+        store
+            .update_session("w1", true, |s| {
+                s.status = "needs_permission".into();
+                s.role = "worker".into();
+                s.agent = "claude-code".into();
+                s.leaf = Some("jbh-1".into());
+                s.cwd = "/wt/jbh-1".into();
+                s.waiting = Some(baton_state::Waiting::new(
+                    "permission",
+                    "Bash: rm -rf build\nand more",
+                    "t",
+                ));
+            })
+            .unwrap();
+        store
+            .update_session("h1", true, |s| {
+                s.status = "idle".into();
+                s.tmux = Some(baton_state::Tmux {
+                    session: "jbh".into(),
+                    ..Default::default()
+                });
+            })
+            .unwrap();
+        store
+            .update_session("x", true, |s| s.status = "ended".into())
+            .unwrap();
+        let out: Value = serde_json::from_str(&sessions(&[], Some(dir.clone())).unwrap()).unwrap();
+        assert_eq!(
+            out,
+            json!([
+                {"id": "h1", "name": "jbh", "cwd": "", "status": "idle", "waiting_for": null,
+                 "leaf": null, "context": "jbh", "agent": "", "role": "home"},
+                {"id": "w1", "name": "jbh-1", "cwd": "/wt/jbh-1", "status": "waiting",
+                 "waiting_for": "permission: Bash: rm -rf build", "leaf": "jbh-1",
+                 "context": "jbh", "agent": "claude-code", "role": "worker"},
+            ])
+        );
+        assert_eq!(
+            sessions(&a(&["--context", "other"]), Some(dir.clone())).unwrap(),
+            "[]"
+        );
+        assert!(sessions(&a(&["--context", "Bad"]), Some(dir.clone())).is_err());
+        assert!(sessions(&a(&["--context"]), Some(dir.clone())).is_err());
+        assert!(sessions(&a(&["extra"]), Some(dir.clone())).is_err());
+        let long = "q".repeat(100);
+        assert_eq!(
+            session_line(&{
+                let mut s = baton_state::Session::new("s", "jbh", "t");
+                s.status = "mystery".into();
+                s.waiting = Some(baton_state::Waiting::new("question", &long, "t"));
+                s
+            })["waiting_for"],
+            format!("question: {}…", "q".repeat(80))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -298,8 +298,16 @@ case "$VERB" in
     ;;
 
   sessions)
+    # baton's state directory, as for every agent; until kiro's hooks write it (plan §4f), the
+    # live leases it doesn't know are added from kiro's own files, status `unknown`. The state
+    # directory wins for a session both know. Either source alone is enough to answer.
     [ $# -eq 0 ] || _die "sessions takes no arguments"
-    BATON_SESSIONS_TYPE="${BATON_SESSIONS_TYPE:-kiro}" exec "$BATON_ROOT/scripts/sessions.sh" list
+    [ -z "${BATON_SESSIONS_TYPE:-}" ] || exec "$BATON_ROOT/scripts/sessions.sh" list
+    ST="$(BATON_SESSIONS_TYPE=state "$BATON_ROOT/scripts/sessions.sh" list)" || ST=""
+    KL="$(BATON_SESSIONS_TYPE=kiro "$BATON_ROOT/scripts/sessions.sh" list)" || KL=""
+    [ -n "$ST$KL" ] || _die "neither baton's state directory nor kiro's session files could be read"
+    jq -cn --argjson st "${ST:-[]}" --argjson kl "${KL:-[]}" \
+      '$st + [ $kl[] | select(.id as $i | all($st[]; .id != $i)) ]'
     ;;
 
   freshness)

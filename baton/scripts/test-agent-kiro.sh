@@ -62,6 +62,17 @@ esac
 STUB
 chmod +x "$STUBBIN/kiro-cli"
 export PATH="$STUBBIN:$PATH" STUB_LOG="$TMP/kiro.log"
+# The baton-hook binary, stubbed: `state sessions` prints $STUB_STATE, or fails with $STUB_STATE_RC.
+HOOKBIN="$TMP/hookbin"; mkdir -p "$HOOKBIN"
+cat >"$HOOKBIN/baton-hook" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *"state sessions"*) [ "${STUB_STATE_RC:-0}" = 0 ] || exit "$STUB_STATE_RC"; printf '%s\n' "${STUB_STATE:-[]}" ;;
+  *) exit 1 ;;
+esac
+STUB
+chmod +x "$HOOKBIN/baton-hook"
+export BATON_HOOK_BIN="$HOOKBIN/baton-hook"
 
 CTX='{"name":"work","task_tracking":{"dir":"/x"},"agent":{"type":"kiro"}}'
 A="$HERE/agent.sh"
@@ -252,10 +263,21 @@ _eq "sessions → exit 0" "$RC" 0
 _eq "live leases only; title and directory from session.json; status unknown" \
     "$(jq -c 'sort_by(.id)' <<<"$S")" \
     '[{"id":"sess_bare","name":null,"cwd":"","status":"unknown","waiting_for":null},{"id":"sess_live","name":"Fix it","cwd":"/w/x","status":"unknown","waiting_for":null}]'
+export STUB_STATE='[{"id":"sess_live","name":"jbh-2","cwd":"/w/x","status":"waiting","waiting_for":"question: Which?"},{"id":"sess_st","cwd":"/w/y","status":"idle"}]'
+_eq "the state directory wins for a session both know; leases it lacks are added" \
+    "$("$A" --context - sessions <<<"$CTX" | jq -c 'sort_by(.id) | map([.id, .status, .name])')" \
+    '[["sess_bare","unknown",null],["sess_live","waiting","jbh-2"],["sess_st","idle",null]]'
+_eq "the state directory unreadable: the leases alone" \
+    "$(STUB_STATE_RC=1 "$A" --context - sessions <<<"$CTX" 2>/dev/null | jq -c 'map(.id) | sort')" '["sess_bare","sess_live"]'
+_eq "BATON_SESSIONS_TYPE picks one backend" \
+    "$(BATON_SESSIONS_TYPE=state "$A" --context - sessions <<<"$CTX" | jq -c 'map(.id)')" '["sess_live","sess_st"]'
+unset STUB_STATE
 kill "$LIVE" 2>/dev/null; wait "$LIVE" 2>/dev/null
 _eq "no live session → []" "$("$A" --context - sessions <<<"$CTX")" "[]"
 rm -rf "$L"
 _eq "no lease directory → []" "$("$A" --context - sessions <<<"$CTX")" "[]"
+STUB_STATE_RC=1 "$A" --context - sessions <<<"$CTX" >/dev/null 2>&1; RC=$?
+_eq "no lease directory, state unreadable → still [] from the leases" "$RC" 0
 
 # =============================================================================================
 echo "skill text"

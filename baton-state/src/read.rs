@@ -123,6 +123,32 @@ impl Context {
     }
 }
 
+/// The sessions still running on this machine, across every context under `contexts_root` (or
+/// only `context`): neither `ended` nor dead by `alive` (state.md, "Session status"). Sorted by
+/// context, then file name. Files that can't be used are skipped and returned as
+/// `(path, why)`, for the caller to report.
+pub fn live_sessions(
+    contexts_root: &Path,
+    context: Option<&str>,
+    alive: impl Fn(i64) -> bool,
+) -> (Vec<Session>, Vec<(PathBuf, ReadError)>) {
+    let names = match context {
+        Some(c) => vec![c.to_string()],
+        None => contexts(contexts_root),
+    };
+    let (mut live, mut bad) = (Vec::new(), Vec::new());
+    for name in names {
+        for (p, r) in Context::new(contexts_root, &name).sessions() {
+            match r {
+                Ok(s) if s.status != "ended" && !s.dead(&alive) => live.push(s),
+                Ok(_) => {}
+                Err(e) => bad.push((p, e)),
+            }
+        }
+    }
+    (live, bad)
+}
+
 /// Reads an event log incrementally: each call returns only the lines finished since the last.
 pub struct Cursor {
     pub path: PathBuf,
@@ -205,6 +231,42 @@ mod tests {
             snapshot::<Task>(&dir.join("none.json")),
             Err(ReadError::Missing)
         ));
+    }
+
+    #[test]
+    fn live_sessions_skip_ended_dead_and_bad() {
+        let t = scratch("live");
+        let s = Store::new(&t.0, "jbh").unwrap();
+        let o = Store::new(&t.0, "other").unwrap();
+        s.update_session("a", true, |x| x.status = "working".into())
+            .unwrap();
+        s.update_session("b", true, |x| x.status = "ended".into())
+            .unwrap();
+        s.update_session("c", true, |x| {
+            x.status = "idle".into();
+            x.pid = Some(7)
+        })
+        .unwrap();
+        s.update_session("d", true, |x| {
+            x.status = "needs_input".into();
+            x.pid = Some(8)
+        })
+        .unwrap();
+        o.update_session("e", true, |x| x.status = "idle".into())
+            .unwrap();
+        fs::write(s.dir().join("sessions/bad.json"), "{").unwrap();
+        let alive = |p: i64| p == 8;
+        let ids = |v: Vec<Session>| v.into_iter().map(|s| s.session_id).collect::<Vec<_>>();
+        let (live, bad) = live_sessions(&t.0, None, alive);
+        assert_eq!(ids(live), ["a", "d", "e"]);
+        assert_eq!(bad.len(), 1);
+        assert_eq!(ids(live_sessions(&t.0, Some("other"), alive).0), ["e"]);
+        assert!(live_sessions(&t.0, Some("none"), alive).0.is_empty());
+        assert!(
+            live_sessions(&t.0.join("nowhere"), None, alive)
+                .0
+                .is_empty()
+        );
     }
 
     #[test]

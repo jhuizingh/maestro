@@ -2,7 +2,8 @@
 //!
 //! `baton-hook <agent> session-start | pre-tool | event`, with the hook payload on stdin, and
 //! `baton-hook state write | remove | prune` for the lifecycle skills' state writes, and `state
-//! derive` for the workflow state derivation. `<agent>` picks the decoder, so each agent's payload shape is read in one place (`agent.rs`). The hot paths are
+//! derive` for the workflow state derivation, and `state sessions` to read the live sessions.
+//! `<agent>` picks the decoder, so each agent's payload shape is read in one place (`agent.rs`). The hot paths are
 //! native; the slow paths call the same baton scripts the shell hooks did, so the two agree.
 //!
 //! Fails open: a missing script, an unreadable payload or a panic allows the call and says nothing.
@@ -24,7 +25,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: baton-hook [--baton-root DIR] [--plugin-version V] <claude-code|kiro> <session-start|pre-tool|event>
-       baton-hook state <write|remove|prune|derive> … (baton-hook state --help)
+       baton-hook state <write|remove|prune|derive|sessions> … (baton-hook state --help)
        baton-hook --version";
 
 /// Everything a hook needs: who called, where baton's scripts are, and the payload.

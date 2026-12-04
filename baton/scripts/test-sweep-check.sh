@@ -24,6 +24,9 @@ _hasnt() { case "$2" in *"$3"*) _bad "$1" "'$2' contains '$3'" ;; *) _ok "$1" ;;
 unset CLAUDE_CODE_REMOTE BATON_TRACKER_RELAY BATON_RELAY_SESSION BEADS_DIR BATON_SESSIONS_TYPE
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+# PATH with every directory holding <tool> left out (a real baton-hook may be installed).
+_path_without() { local d out=""; local IFS=:
+  for d in $PATH; do [ -x "$d/$1" ] || out="${out:+$out:}$d"; done; printf '%s' "$out"; }
 
 S="$TMP/scripts"; mkdir -p "$S/tracker" "$S/sessions" "$S/agent"
 cp "$HERE/tracker.sh" "$HERE/tracker-relay.sh" "$HERE/task-identity.sh" "$HERE/parked.sh" \
@@ -235,6 +238,42 @@ _has "agent.type kiro: its failing backend is what answered" "$RC:$OUT" "2:unrea
 echo '[]' >"$TMP/sessions.json"; rm "$S/sessions/kiro.sh"
 OUT="$(BATON_SESSIONS_TYPE=fake "$S/sweep-check.sh" --context "$TMP/ctx-kiro.json" --now "$NOW" --today 2026-06-15 2>&1)"; RC=$?
 _eq "BATON_SESSIONS_TYPE overrides agent.type" "$RC:$OUT" "0:"
+
+echo "== the sweep reads baton's state directory (claude-code, the real binary)"
+# The default backend: sessions come from the session files baton's hooks write, read through
+# hooks/run and baton-hook. Built here unless BATON_HOOK_BIN names one.
+if [ -z "${BATON_HOOK_BIN:-}" ]; then
+  cargo build -q --manifest-path "$HERE/../../Cargo.toml" -p baton-hook \
+    || { echo "cargo build failed (set BATON_HOOK_BIN to use a built binary)" >&2; exit 2; }
+  BATON_HOOK_BIN="$HERE/../../target/debug/baton-hook"
+fi
+export BATON_HOOK_BIN
+mkdir -p "$TMP/hooks" "$TMP/.claude-plugin"; cp "$HERE/../hooks/run" "$TMP/hooks/run"
+cp "$HERE/../.claude-plugin/plugin.json" "$TMP/.claude-plugin/"
+cp "$HERE/sessions/state.sh" "$S/sessions/"
+export XDG_STATE_HOME="$TMP/state"
+SD="$XDG_STATE_HOME/baton/contexts/t/sessions"; mkdir -p "$SD"
+# state_sess <id> <cwd> <status> [pid]: a session file as state.md defines it.
+state_sess() { jq -n --arg id "$1" --arg c "$2" --arg s "$3" --argjson pid "${4:-null}" \
+  '{schema:1, session_id:$id, agent:"claude-code", role:"worker", leaf:null, context:"t", pid:$pid,
+    launch_dir:$c, cwd:$c, branch:null, tmux:{session:"tm-1",window:"0",pane:"0",pane_id:"%1"},
+    status:$s, waiting:(if $s == "needs_permission" then {kind:"permission", text:"Bash: make", since:"2026-06-15T11:00:00Z"} else null end),
+    last_prompt:null, last_message:null, last_tool:null, tool_calls:0,
+    started_at:"2026-06-15T10:00:00Z", idle_since:null, ended_at:null, updated_at:"2026-06-15T11:00:00Z"}' >"$SD/$1.json"; }
+reset; tasks '[{"id":"t-1","updated_at":"2026-06-01T11:00:00Z","state":{"state":"working","at":"2026-06-01T11:00:00Z"}}]'
+CC() { "$S/sweep-check.sh" --context "$CTXF" --now "$NOW" --today 2026-06-15 2>&1; }
+state_sess s1 "$TMP/wt-t-1" needs_permission
+_eq "a session waiting on a permission is a prompt" "$(CC)" "prompt t-1 session tm-1 is waiting at a prompt (permission: Bash: make) — Title t-1"
+state_sess s1 "$TMP/wt-t-1" working
+_eq "a working session keeps the task from stalling" "$(CC)" ""
+state_sess s1 "$TMP/wt-t-1" ended
+_has "an ended session is not live: stalled" "$(CC)" "stalled t-1"
+bash -c 'exit 0' & DEADPID=$!; wait "$DEADPID"
+state_sess s1 "$TMP/wt-t-1" idle "$DEADPID"
+_has "a dead session (pid gone) is not live: stalled" "$(CC)" "stalled t-1"
+OUT="$(BATON_HOOK_BIN="$TMP/none" PATH="$(_path_without baton-hook)" HOME="$TMP/nohome" CC)"; RC=$?
+_has "no baton-hook binary: unreadable, not silence" "$RC:$OUT" "2:unreadable - "
+unset XDG_STATE_HOME
 
 echo
 echo "$PASS passed, $FAIL failed"
