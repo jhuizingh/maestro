@@ -55,6 +55,22 @@ exit 0
 STUB
 chmod +x "$STUBBIN/claude"
 export PATH="$STUBBIN:$PATH" STUB_LOG="$TMP/claude.log"
+# The baton-hook binary, stubbed: `state sessions` prints $STUB_STATE (the state directory's
+# sessions), or fails with $STUB_STATE_RC. hooks/run picks it up from BATON_HOOK_BIN.
+HOOKBIN="$TMP/hookbin"; mkdir -p "$HOOKBIN"
+cat >"$HOOKBIN/baton-hook" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *"state sessions"*) [ "${STUB_STATE_RC:-0}" = 0 ] || exit "$STUB_STATE_RC"; printf '%s\n' "${STUB_STATE:-[]}" ;;
+  *) exit 1 ;;
+esac
+STUB
+chmod +x "$HOOKBIN/baton-hook"
+export BATON_HOOK_BIN="$HOOKBIN/baton-hook"
+unset BATON_SESSIONS_TYPE XDG_STATE_HOME
+# PATH with every directory holding <tool> left out (a real baton-hook may be installed).
+_path_without() { local d out=""; local IFS=:
+  for d in $PATH; do [ -x "$d/$1" ] || out="${out:+$out:}$d"; done; printf '%s' "$out"; }
 
 CTX_NONE='{"name":"one","task_tracking":{"dir":"/x"}}'
 CTX_CC='{"name":"one","task_tracking":{"dir":"/x"},"agent":{"type":"claude-code","claude-code":{"k":1}}}'
@@ -132,8 +148,20 @@ _eq "capabilities" "$(jq -c '[.background_agents, .scheduler, .hook_context_form
     '[true,true,"json",["Bash"],["AskUserQuestion"]]'
 _eq "skill-ref" "$("$AGENT" --context - skill-ref finish <<<"$CTX_CC")" "baton:finish"
 "$AGENT" --context - skill-ref 'x; rm' <<<"$CTX_CC" >/dev/null 2>&1; _eq "skill-ref refuses a non-name" "$?" 1
-_eq "sessions: claude agents --json, normalised" "$("$AGENT" --context - sessions <<<"$CTX_CC")" \
+export STUB_STATE='[{"id":"s9","name":"jbh-1","cwd":"/wt","status":"waiting","waiting_for":"permission: Bash","leaf":"jbh-1"}]'
+_eq "sessions: baton's state directory, normalised" "$("$AGENT" --context - sessions <<<"$CTX_CC")" \
+    '[{"id":"s9","name":"jbh-1","cwd":"/wt","status":"waiting","waiting_for":"permission: Bash"}]'
+: >"$STUB_LOG"; "$AGENT" --context - sessions <<<"$CTX_CC" >/dev/null
+_eq "sessions: claude is not asked" "$(cat "$STUB_LOG")" ""
+_eq "sessions: no agent block reads the state directory too" "$("$AGENT" --context - sessions <<<"$CTX_NONE" | jq -c 'map(.id)')" '["s9"]'
+STUB_STATE_RC=1 "$AGENT" --context - sessions <<<"$CTX_CC" >/dev/null 2>&1; _eq "sessions: the reader fails → exit 1" "$?" 1
+OUT="$(BATON_HOOK_BIN="$TMP/none" PATH="$(_path_without baton-hook)" HOME="$TMP/nohome" "$AGENT" --context - sessions <<<"$CTX_CC" 2>&1)"; RC=$?
+_eq "sessions: no baton-hook binary → exit 1, never []" "$RC" 1
+_has "  … and says why" "$OUT" "not installed"
+_eq "sessions: BATON_SESSIONS_TYPE=claude-code still reads claude agents --json" \
+    "$(BATON_SESSIONS_TYPE=claude-code "$AGENT" --context - sessions <<<"$CTX_CC")" \
     '[{"id":"s1","name":"n","cwd":"/w","status":"working","waiting_for":null}]'
+unset STUB_STATE
 _eq "health: the claude binary" "$("$AGENT" --context - health <<<"$CTX_CC" | jq -c '[.checks[] | [.name, .status]]')" \
     '[["claude","ok"]]'
 "$AGENT" --context - frobnicate <<<"$CTX_CC" >/dev/null 2>&1; _eq "an unknown verb → exit 1" "$?" 1

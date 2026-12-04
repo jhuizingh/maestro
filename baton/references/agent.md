@@ -180,9 +180,11 @@ unattended launches need it, and accepting it is the user's call).
 layer underneath, not something to call. `$BATON_SESSIONS_TYPE`, when set, overrides which
 `scripts/sessions/<type>.sh` answers, whatever the agent: a deprecated override kept for tests.
 
-`sessions` for `kiro` reads kiro's lease files: a session is live while the process its lease names
-is running. Its status is always `unknown`, because kiro's own `status` field reads `idle` while a
-session is busy.
+`sessions` reads baton's state directory for every agent (`scripts/sessions/state.sh`, through
+`hooks/run state sessions`), so no agent's own files or CLI are asked. Until kiro's hooks write
+that directory, `kiro` also lists the live leases it doesn't know from kiro's own lease files: a
+session is live while the process its lease names is running, and its status is `unknown`, because
+kiro's own `status` field reads `idle` while a session is busy.
 
 #### Capabilities object
 

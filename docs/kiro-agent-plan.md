@@ -438,8 +438,14 @@ the reader with an incremental cursor, removal and pruning, and `set_workflow`, 
 session handling moved onto neutral events and registered on every Claude hook event; fermata's
 tracker posing (`decide`), turn records and delivery receipts stay in fermata until 4e. `baton-hook
 state write | remove | prune` is called from `start`, `resume`, `pr`, `finish` and
-`cleanup-worktrees`. Still open from 4d: `agent.sh sessions` and the sweep reading the directory,
-and the derivation (`state derive`) itself.
+`cleanup-worktrees`. Still open from 4d: the derivation (`state derive`) itself.
+
+**Status (4d readers, `jbh-ljp4.8`, baton 0.41.0).** `agent.sh sessions`, and so the sweep, read the
+state directory through `baton-hook state sessions` (`baton_state::read::live_sessions`) for every
+agent, instead of `claude agents --json`: a session is live while it isn't `ended` and its pid
+runs. The output contract of `agent.sh sessions` and the sweep's lines are unchanged. kiro also
+adds its live leases the directory doesn't know, until 4f's decoder writes kiro sessions; then
+that merge can go. Without the binary, `sessions` fails rather than answering `[]`.
 
 **Versioning: 1.0.0.** The release that *requires* the binary is the breaking one: new install
 step, hooks re-registered, fermata's own hooks retired, and the state directory replacing

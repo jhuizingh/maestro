@@ -4,7 +4,8 @@
 #   sessions.sh list
 #
 # Prints a JSON array of {id, name, cwd, status, waiting_for}; status is working | idle | waiting |
-# unknown. Dispatches to scripts/sessions/$BATON_SESSIONS_TYPE.sh (default claude-code).
+# unknown. Dispatches to scripts/sessions/$BATON_SESSIONS_TYPE.sh (default claude-code; the agent
+# backends set it, to `state` for baton's state directory).
 # The contract is in references/sweep.md.
 #
 # Not for callers: list sessions with `agent.sh sessions`, which picks the context's agent. This is

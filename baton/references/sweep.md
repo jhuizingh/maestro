@@ -73,7 +73,7 @@ Prints a JSON array, one object per live session on this machine:
 | `name` | its display name, or `null` |
 | `cwd` | its working directory |
 | `status` | `working`, `idle`, `waiting` (at a prompt) or `unknown` |
-| `waiting_for` | what it waits for, when the backend says; else `null` |
+| `waiting_for` | what it waits for (`permission: Bash: make`), when the backend says; else `null` |
 
 Exit 0 with the array (`[]` means none are live), 1 when it cannot tell, 4 for no such backend. A
 failure is never `[]`.
@@ -81,9 +81,20 @@ failure is never `[]`.
 Underneath, each agent backend's `sessions` verb runs `scripts/sessions.sh list`, which runs the
 executable `scripts/sessions/<type>.sh` for that agent. `$BATON_SESSIONS_TYPE`, when set,
 overrides which one answers, whatever the context's `agent.type`: a deprecated override, kept for
-tests. `claude-code` reads `claude agents --json`. `kiro` reads kiro's session lease files and
-reports every live session as `unknown`, since kiro offers no live status (`references/agent.md`).
-A status a backend does not recognise becomes `unknown`, never `idle`.
+tests. A status a backend does not recognise becomes `unknown`, never `idle`.
+
+**Every agent reads baton's state directory** (`references/state.md`) through the `state` backend,
+which runs `hooks/run state sessions`: the session files baton's hooks write, in every context on
+this machine. A session is live while its status isn't `ended` and its `pid` is still running;
+`needs_input` and `needs_permission` are both `waiting`, and `waiting_for` names which, with the
+start of what it asked. Without the `baton-hook` binary nothing is written, so the backend fails
+(`cannot tell`) rather than print `[]`, and the sweep reports an `unreadable` line until
+`baton:doctor` installs it. A session started before the binary was installed has no file and is
+not seen.
+
+`kiro` adds kiro's own lease files to that, until kiro's hooks write the state directory (plan
+§4f): a live lease the directory doesn't know is listed with status `unknown`, and either source
+alone is enough to answer. `claude-code` (`claude agents --json`) remains only as an override.
 
 ## The `sweep` startup task
 

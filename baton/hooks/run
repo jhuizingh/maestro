@@ -4,6 +4,7 @@
 #   hooks/run <claude-code|kiro> <session-start|pre-tool|event>
 #   hooks/run state <write|remove|prune> …     (the lifecycle skills' state writes)
 #   hooks/run state derive                     (the workflow state derivation; prints nothing without the binary)
+#   hooks/run state sessions [--context C]     (the live sessions, for agent.sh sessions; prints nothing without the binary)
 #
 # Passes the binary this plugin's root; it reads the plugin's version there and refuses a major it
 # wasn't built for. The binary is $BATON_HOOK_BIN, else ~/.cargo/bin/baton-hook (where `cargo

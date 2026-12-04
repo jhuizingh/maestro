@@ -64,7 +64,7 @@ case "$VERB" in
 
   sessions)
     [ $# -eq 0 ] || _die "sessions takes no arguments"
-    BATON_SESSIONS_TYPE="${BATON_SESSIONS_TYPE:-claude-code}" exec "$BATON_ROOT/scripts/sessions.sh" list
+    BATON_SESSIONS_TYPE="${BATON_SESSIONS_TYPE:-state}" exec "$BATON_ROOT/scripts/sessions.sh" list
     ;;
 
   health)
