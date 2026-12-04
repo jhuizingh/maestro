@@ -78,8 +78,11 @@ Exit 0 with the array (`[]` means none are live), 1 when it cannot tell, 4 for n
 failure is never `[]`.
 
 A backend is an executable `scripts/sessions/<type>.sh` taking the same verb, picked by
-`$BATON_SESSIONS_TYPE` (default `claude-code`). `claude-code` reads `claude agents --json`. A
-status it does not recognise becomes `unknown`, never `idle`.
+`$BATON_SESSIONS_TYPE` (default `claude-code`). The sweep sets it from the context's `agent.type`
+unless it is already set, and `agent.sh sessions` sets it to its own backend. `claude-code` reads
+`claude agents --json`. `kiro` reads kiro's session lease files and reports every live session as
+`unknown`, since kiro offers no live status (`references/agent.md`). A status a backend does not
+recognise becomes `unknown`, never `idle`.
 
 ## The `sweep` startup task
 

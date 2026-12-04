@@ -104,11 +104,26 @@
       "properties": {
         "type": {
           "description": "Agent backend. This enum lists the backends that actually exist (scripts/test-agent.sh checks), so a typo fails validation instead of silently falling back to claude-code.",
-          "enum": ["claude-code"]
+          "enum": ["claude-code", "kiro"]
         },
         "claude-code": {
           "description": "Settings owned by the claude-code backend, passed through opaquely. It reads none today.",
           "type": "object"
+        },
+        "kiro": {
+          "description": "Settings owned by the kiro backend (scripts/agent/kiro.sh).",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "agent": {
+              "description": "A kiro custom agent for launched sessions (kiro-cli chat --agent <name>). Empty: kiro's default agent. A custom agent sees baton's skills only if its resources include them.",
+              "type": "string"
+            },
+            "model": {
+              "description": "The model for launched sessions (kiro-cli chat --model <id>; kiro-cli chat --list-models). Empty: kiro's default.",
+              "type": "string"
+            }
+          }
         }
       }
     },

@@ -62,7 +62,23 @@ case "$VERB" in
     printf 'baton:%s\n' "$1"
     ;;
 
-  sessions|freshness) echo "agent(claude-code): '$VERB' is not on the seam yet (references/agent.md, Planned verbs)" >&2; exit 4 ;;
+  sessions)
+    [ $# -eq 0 ] || _die "sessions takes no arguments"
+    BATON_SESSIONS_TYPE=claude-code exec "$BATON_ROOT/scripts/sessions.sh" list
+    ;;
+
+  health)
+    [ $# -eq 0 ] || _die "health takes no arguments"
+    if command -v claude >/dev/null 2>&1; then
+      jq -cn --arg d "$(claude --version 2>/dev/null | head -1) → $(command -v claude)" \
+        '{checks: [{name: "claude", status: "ok", detail: $d}]}'
+    else
+      jq -cn '{checks: [{name: "claude", status: "fail", detail: "not installed",
+                         fix: "https://docs.claude.com/en/docs/claude-code/setup"}]}'
+    fi
+    ;;
+
+  freshness) echo "agent(claude-code): '$VERB' is not on the seam yet (references/agent.md, Planned verbs)" >&2; exit 4 ;;
 
   "") _die "no verb given" ;;
   *) _die "unknown verb '$VERB'" ;;
