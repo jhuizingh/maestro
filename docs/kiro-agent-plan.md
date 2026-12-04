@@ -503,6 +503,20 @@ workflow is on the deadline track. Everything else follows it.
 | K4 | End to end on a scratch kiro context (home and worker); **release 1.0.0**; install on the work machine and move the work context | 2d, 2e | 12-09 to 12-10 |
 | — | Buffer | | 12-11 |
 
+**Status (K3, `jbh-loe6.3`, baton 0.34.0).** `agent/kiro.sh` is in: `launch-argv` (`chat --v3
+--trust-workspace`, `--trust-all-tools` when unattended, `agent.kiro.agent`/`.model`, a first
+prompt for both roles), `resume-argv`, `capabilities`, `skill-ref`, `sessions` (live leases, status
+`unknown`), and two verbs added to the seam for both backends, `health` and `sessions`. The
+installer builds the `baton` power from a primary clone (skills as `baton-<x>`, every `baton:<skill>`
+rewritten, `references/` shipped so relative links resolve), writes `~/.kiro/hooks/baton.json`
+running `hooks/run kiro …` and the locate pointer, and reports whether
+`chat.disableTrustAllConfirmation` (the trust-all-tools "don't ask again") is set. `update` pulls a
+clean default-branch clone and reinstalls; `align` runs it through the seam. Skills no longer use
+`$ARGUMENTS`; cleanup-worktrees, requests and sweep read `capabilities`; `baton-hook`'s worker note
+names `baton-resume` on kiro; `baton:doctor` prints the agent's `health`; `baton:configure` asks
+for `agent.type`. maestro has `AGENTS.md` (a symlink to `CLAUDE.md`). A real `kiro-cli powers
+install` accepted the power; skills loading in a live kiro session is for K4.
+
 Check early, on the work machine, by 12-07: `kiro-cli login` with the employer's account, a
 Rust 1.91+ toolchain (or say so, and K2 ships prebuilt binaries instead), and that
 `~/.kiro/hooks` are not disabled by an organisation policy.

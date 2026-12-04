@@ -23,7 +23,7 @@ WS="$(jq -r '._workspace' <<<"$CTX")"
 GUIDE="$WS/$(jq -r '.guidance // "guidance.md"' <<<"$CTX")"
 ```
 
-`LEAF` = `$ARGUMENTS` if given; else ask the identity seam what this worktree is:
+`LEAF` = the skill's argument if one was given; else ask the identity seam what this worktree is:
 
 ```bash
 # Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
@@ -42,7 +42,7 @@ That reads the identity carrier `baton:start` wrote into this worktree, falling 
 legacy `<leaf>-<slug>` directory/branch shape for worktrees created before 0.5.0. **Never read a
 bead id out of the branch name yourself** — `naming.branch` makes the branch free-form, so
 `DOT-1234/some-description` may carry no id at all. If the helper resolves nothing and no
-`$ARGUMENTS` was given, ask.
+argument was given, ask.
 
 `tracker.sh` is the one seam to the task tracker — `task_tracking.type` picks the backend behind
 it, and it pins the tracker location per call, so nothing here needs `BEADS_DIR` and no step

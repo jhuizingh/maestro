@@ -108,7 +108,9 @@ MINE="$(jq -c --arg me "$ME" '
   || _die "could not read the task list"
 
 # --- live sessions ----------------------------------------------------------------------------
-SESS="$("$SESSIONS" list 2>/dev/null </dev/null)" || {
+# The context's agent lists its own sessions; BATON_SESSIONS_TYPE still overrides (tests use it).
+SESS_TYPE="${BATON_SESSIONS_TYPE:-$(jq -r '.agent.type // empty | strings' 2>/dev/null <<<"$CTX")}"
+SESS="$(BATON_SESSIONS_TYPE="${SESS_TYPE:-claude-code}" "$SESSIONS" list 2>/dev/null </dev/null)" || {
   SESS='[]'
   _found unreadable - "" "live sessions could not be listed; prompts not checked, and stalled/unknown judged as if none were live"
 }

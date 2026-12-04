@@ -17,7 +17,7 @@ the tracker seam ([tracker.md](./tracker.md)), on purpose.
   scripts/agent.sh                             ← dispatch: reads agent.type (default claude-code)
           │
           ├─ scripts/agent/claude-code.sh       ← implemented
-          └─ scripts/agent/kiro.sh              ← planned (docs/kiro-agent-plan.md, phase 2)
+          └─ scripts/agent/kiro.sh              ← implemented (docs/kiro-agent-plan.md, phase 2)
 ```
 
 ## Why a seam at all
@@ -85,11 +85,14 @@ JSON on stdout unless noted.
 
 `--role` picks the default first prompt, which belongs to the backend because it names a skill:
 `claude-code` sends `run baton:session-start` to a home session and **nothing** to a worker, which
-is oriented by the SessionStart hook instead. `--prompt` replaces the role's default.
+is oriented by the SessionStart hook instead. `kiro` sends `run baton-session-start` and `run
+baton-resume`: its SessionStart hook orients a worker too, and the prompt is the backup for a
+machine whose hooks file or hook binary is missing. `--prompt` replaces the role's default.
 
 `--unattended` means "run without permission prompts". It is what `handoff.dangerous: true` and
 `baton-start --dangerous` ask for, and each backend maps it onto its own flag (`claude-code`:
-`--dangerously-skip-permissions`).
+`--dangerously-skip-permissions`; `kiro`: `--trust-all-tools`, which kiro confirms on every launch
+until `chat.disableTrustAllConfirmation` is set; `health` checks it).
 
 `--dir` is the directory the session is launched in. When it is given, `agent.sh` puts
 `env BATON_SESSION_DIR=<dir>` at the front of `argv`, so the variable is set in that one process and
@@ -112,7 +115,7 @@ and `tmux send-keys`. Never build that string yourself: one quoting rule, here, 
 | field | meaning |
 |---|---|
 | `argv` | the full command: the `env` prefix when `--dir` was given, the agent's program, its flags, then the first prompt if there is one. Run it as-is, never re-split. |
-| `args` | the agent's **flags** only: no program, no prompt, no `env` prefix. This is what a `handoff.launcher` receives as `{agent_args}` / `AGENT_ARGS` (and `{claude_args}` / `CLAUDE_ARGS`), space-joined. A launcher that runs the agent itself adds the program and any prompt of its own. |
+| `args` | the agent's **flags** only: no program (nor a subcommand such as kiro's `chat`), no prompt, no `env` prefix. This is what a `handoff.launcher` receives as `{agent_args}` / `AGENT_ARGS` (and `{claude_args}` / `CLAUDE_ARGS`), space-joined. A launcher that runs the agent itself adds the program and any prompt of its own. |
 
 `agent.sh` checks the backend's output (`argv` a non-empty array of strings, `args` an array of
 strings) and exits 1 if it is anything else, so a broken backend cannot hand a caller a command to
@@ -131,8 +134,25 @@ split it on whitespace; the tmuxinator launcher in the jbh context looks for the
 
 `claude-code`: `install` adds the `maestro` marketplace if it is missing and installs
 `baton@maestro`; `update` is `claude plugins marketplace update maestro` followed by
-`claude plugins update baton@maestro`, the same two commands `baton:session-start`'s `align` step
-runs today.
+`claude plugins update baton@maestro`. `baton:session-start`'s `align` step runs `update`.
+
+`kiro`: there is no marketplace, so baton installs from a **git clone of maestro**, run as
+`<clone>/baton/scripts/agent.sh --type kiro install`. The clone must be a primary clone, not a
+linked worktree (cleanup deletes those) and not a Claude plugin cache. `install` writes three
+things, all rebuilt from the clone each time:
+
+- a power named `baton`, installed with `kiro-cli powers install`. It holds every skill as
+  `baton-<x>` (kiro has no `plugin:skill` namespace, and a skill's `name` must equal its folder),
+  with each `baton:<skill>` in the text rewritten to `baton-<skill>`, plus `references/` and
+  `README.md` so the skills' relative links resolve;
+- `~/.kiro/hooks/baton.json`, since a power cannot carry hooks: SessionStart and UserPromptSubmit
+  run `hooks/run kiro session-start` (a resumed session fires only the second), and PreToolUse on
+  `execute_bash` runs `hooks/run kiro pre-tool`. These need the `baton-hook` binary;
+- the locate pointer, naming the clone's `baton/`.
+
+`update` runs `git pull --ff-only` in the clone when it is on its default branch with no local
+changes (and says why not otherwise), then `install`. A running kiro session reads a skill from
+disk each time it is invoked, so the new skills apply at once.
 
 **The locate pointer.** An installer whose agent leaves no install record that the locate cascade
 can read **must** write the pointer file `${XDG_CONFIG_HOME:-$HOME/.config}/baton/root`, holding the
@@ -147,7 +167,18 @@ someone ran `claude plugins update` by hand, then outrank the record that is rig
 | verb | returns |
 |---|---|
 | `capabilities` | a **capabilities object** (below) |
-| `skill-ref <name>` | plain text: how to name baton skill `<name>` to this agent (`claude-code`: `baton:<name>`) |
+| `skill-ref <name>` | plain text: how to name baton skill `<name>` to this agent (`claude-code`: `baton:<name>`; `kiro`: `baton-<name>`) |
+| `health` | `{checks: [{name, status, detail, fix?}]}`, the shape of `tracker.sh health`: `status` is `ok`, `warn`, `fail` or `skip`, and `fix` is a command that repairs it. `baton:doctor` prints them. |
+| `sessions` | the live sessions on this machine, the normalised `{id,name,cwd,status,waiting_for}` array of `scripts/sessions.sh` (`references/sweep.md`) |
+
+`health` for `claude-code` checks that `claude` is installed. For `kiro`: `kiro-cli` installed and
+signed in, the power at this baton's version, the hooks file running this baton's `hooks/run`, the
+locate pointer naming this baton, and `chat.disableTrustAllConfirmation` set (a warning: only
+unattended launches need it, and accepting it is the user's call).
+
+`sessions` for `kiro` reads kiro's lease files: a session is live while the process its lease names
+is running. Its status is always `unknown`, because kiro's own `status` field reads `idle` while a
+session is busy.
 
 #### Capabilities object
 
@@ -171,6 +202,9 @@ someone ran `claude plugins update` by hand, then outrank the record that is rig
 | `modal_ask_tools` | modal ask-the-user tools that baton's plain-text question convention bans by name. |
 | `transcripts` | the transcript format a reader would find, or `null`. Informational: transcripts are outside baton's interface. |
 
+`kiro` answers `background_agents: false`, `scheduler: false`, `hook_context_format: "stdout"`,
+`shell_tool_names: ["execute_bash"]`, no modal ask tools, and `transcripts: "kiro-jsonl"`.
+
 A backend may add fields; a caller treats a missing field as false or empty.
 
 ### Planned verbs
@@ -180,7 +214,6 @@ yet. Every backend answers them with exit 4 until they land.
 
 | verb | will return | replaces |
 |---|---|---|
-| `sessions` | the normalised `{id,name,cwd,status,waiting_for}` list | `scripts/sessions.sh` and `BATON_SESSIONS_TYPE` |
 | `freshness` | the RUNNING/INSTALLED/LATEST report | `scripts/plugin-freshness.sh`, which becomes the `claude-code` backend's |
 
 ## BATON_SESSION_DIR
@@ -202,6 +235,9 @@ another task's session.
 agent:
   type: claude-code      # the backend; an enum in context.schema.json of the backends that exist
   claude-code: {}        # backend-owned settings, passed through as BATON_AGENT_CONFIG
+  kiro:
+    agent: ""            # kiro-cli chat --agent <name>; empty: kiro's default agent
+    model: ""            # kiro-cli chat --model <id>; empty: kiro's default
 ```
 
 The whole block is optional. `handoff.dangerous` keeps its name and means "launch workers
@@ -213,7 +249,8 @@ A backend is `scripts/agent/<type>.sh`, run as its own process (never sourced), 
 `BATON_AGENT_TYPE`, `BATON_AGENT_CONFIG` and `BATON_ROOT` in its environment. It gets the verb and
 its arguments, minus anything `agent.sh` handles itself (`--dir`, `--format`).
 
-1. Implement `launch-argv`, `resume-argv`, `install`, `update`, `capabilities` and `skill-ref`.
+1. Implement `launch-argv`, `resume-argv`, `install`, `update`, `capabilities`, `skill-ref`,
+   `health` and `sessions` (`sessions` by adding `scripts/sessions/<type>.sh`).
    Exit 4 for any verb you cannot support, never a silent success.
 2. For `launch-argv`, print `{"argv": [...], "args": [...]}` with no `env` prefix.
 3. If your agent leaves no install record the cascade reads, write the locate pointer in

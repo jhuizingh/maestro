@@ -83,6 +83,15 @@ impl Agent {
         dir.is_dir().then_some(dir)
     }
 
+    /// How to name baton skill `name` to this agent: kiro has no `plugin:skill` namespace, so
+    /// its install renames every skill to `baton-<name>` (scripts/agent/<type>.sh `skill-ref`).
+    pub fn skill_ref(self, name: &str) -> String {
+        match self {
+            Agent::ClaudeCode => format!("baton:{name}"),
+            Agent::Kiro => format!("baton-{name}"),
+        }
+    }
+
     /// Text for the model at session start: Claude Code takes JSON, kiro plain stdout.
     pub fn context(self, msg: &str) -> Outcome {
         match self {
@@ -113,6 +122,12 @@ impl Agent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skill_ref_matches_each_install() {
+        assert_eq!(Agent::ClaudeCode.skill_ref("resume"), "baton:resume");
+        assert_eq!(Agent::Kiro.skill_ref("resume"), "baton-resume");
+    }
     use serde_json::json;
 
     #[test]

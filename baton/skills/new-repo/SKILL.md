@@ -26,7 +26,7 @@ WS="$(jq -r '._workspace' <<<"$CTX")"
 
 ### Step 2 — Propose the name + get signoff
 
-Proposed repo name: `<PREFIX><short-name>` (from `$ARGUMENTS`). Show it and ask for explicit
+Proposed repo name: `<PREFIX><short-name>` (from the skill's arguments). Show it and ask for explicit
 confirmation (the context sets `github.signoff_required: true` by default — **always** confirm the
 final name before creating anything). Let the user amend it.
 
