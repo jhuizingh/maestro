@@ -117,7 +117,7 @@ fn message(hook: &Hook) -> Option<String> {
         Some(&cwd),
         Some(&ctx_raw),
     )?;
-    Some(worker_message(name, leaf, br, baton))
+    Some(worker_message(hook.agent, name, leaf, br, baton))
 }
 
 /// The workspace or `home` itself; a member repo's clone, or another repository cloned inside
@@ -159,11 +159,11 @@ fn home_message(name: &str, baton: &Path) -> String {
     )
 }
 
-fn worker_message(ctx: &str, leaf: &str, br: &str, baton: &Path) -> String {
+fn worker_message(agent: Agent, ctx: &str, leaf: &str, br: &str, baton: &Path) -> String {
     let ask = baton.join("references/asking-questions.md");
     format!(
         "This session is in a baton worktree (context: {ctx}) for bead {leaf} on branch {br}. \
-         Run the baton:resume skill to load the task and continue where it left off. \
+         Run the {resume} skill to load the task and continue where it left off. \
          When you need the user to decide something, never open a modal picker such as \
          AskUserQuestion: ask in plain text (the question, numbered options with the recommendation \
          marked, then `Reply with a number, or your own answer.`) and, in the same turn, pose it with \
@@ -173,6 +173,22 @@ fn worker_message(ctx: &str, leaf: &str, br: &str, baton: &Path) -> String {
          One ending `question]` is a question about the decision: answer it, record your answer with \
          `tracker.sh reply <task-id> <decision-id> --kind response`, and leave the decision open. \
          Details: {}",
-        ask.display()
+        ask.display(),
+        resume = agent.skill_ref("resume"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_note_names_the_resume_skill_as_each_agent_installs_it() {
+        let b = Path::new("/b");
+        let cc = worker_message(Agent::ClaudeCode, "c", "x-1", "br", b);
+        let kiro = worker_message(Agent::Kiro, "c", "x-1", "br", b);
+        assert!(cc.contains("Run the baton:resume skill"));
+        assert!(kiro.contains("Run the baton-resume skill"));
+        assert!(!kiro.contains("baton:resume"));
+    }
 }

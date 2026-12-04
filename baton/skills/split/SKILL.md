@@ -26,7 +26,7 @@ TRK="$BATON/scripts/tracker.sh"
 `tracker.sh` is the one seam to the task tracker — `task_tracking.type` picks the backend behind
 it. Never call `bd` here; the verb set is documented in `../../references/tracker.md`.
 
-`PARENT` = `$ARGUMENTS` if given; else this worktree's leaf id (`task-identity.sh --worktree
+`PARENT` = the skill's argument if one was given; else this worktree's leaf id (`task-identity.sh --worktree
 "$PWD"`, as `baton:resume` does — never parsed out of the branch name); else ask.
 `"$TRK" get "$PARENT"`.
 

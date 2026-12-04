@@ -322,6 +322,12 @@ jobs:
       - name: agent.sh dispatch, launch objects and the claude-code backend
         run: bash baton/scripts/test-agent.sh
 
+      # The kiro backend: launch flags, the installer (power with renamed skills, hooks file,
+      # locate pointer; refused from a worktree), update, health, lease-based sessions, and no
+      # skill relying on $ARGUMENTS. `kiro-cli` is stubbed.
+      - name: the kiro backend and installer
+        run: bash baton/scripts/test-agent-kiro.sh
+
   json-reemit:
     name: JSON re-emit
     runs-on: ubuntu-latest

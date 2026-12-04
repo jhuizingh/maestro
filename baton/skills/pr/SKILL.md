@@ -108,8 +108,8 @@ doc — the PR isn't open yet, so "same PR" is nearly free.
 ### Step 5 — Create the PR
 
 Summarize the branch's commits (`git log main...HEAD --oneline`) and, if this is a baton leaf,
-the bead's title/description, into a PR body. Use `$ARGUMENTS` as the title if given, else derive
-one from the top commit or the bead title. Pass `--draft` through if present in `$ARGUMENTS`.
+the bead's title/description, into a PR body. Use the skill's arguments as the title if any were given, else derive
+one from the top commit or the bead title. Pass `--draft` through if it is among them.
 
 ```bash
 gh pr create --title "<title>" --body "<body>" ${DRAFT:+--draft}

@@ -11,7 +11,7 @@ creates — never in the plugin.
 
 ### Step 0 — Pick a mode
 
-- `$ARGUMENTS` empty or a bare name → **create a new context** (default flow below).
+- No arguments, or a bare name → **create a new context** (default flow below).
 - `register <path>` → the workspace repo already exists; validate it has a `context.yaml`, then
   just add its path to the registry (Step 8) and stop.
 - `edit <name>` → load that context's `context.yaml`, ask which field(s) to change, rewrite the
@@ -95,10 +95,20 @@ subdirectories belong here. Store under `member_repos`.
 
 ### Step 6 — Work mode, tools, startup tasks
 
+- **agent.type** — the coding agent this context's home and worker sessions run in:
+  `claude-code` (default; omit the `agent` block) or `kiro` (kiro-cli). The schema's enum lists the
+  backends that exist; see `../../references/agent.md`. For `kiro`, also ask:
+  - **agent.kiro.agent** / **agent.kiro.model** — optional `--agent` / `--model` for launched
+    sessions. Default empty (kiro's own defaults). A custom kiro agent sees baton's skills only if
+    its `resources` include them, so suggest leaving `agent` empty unless they have one set up.
+  - Then say that kiro needs baton installed into it, from a git clone of maestro (not a
+    worktree): `<clone>/baton/scripts/agent.sh --type kiro install`. It installs the `baton`
+    power (the skills, named `baton-<x>`), `~/.kiro/hooks/baton.json` and the locate pointer.
+    Offer to run it; `baton:doctor` checks the result.
 - **work_mode.default** — `worktree-new-session` (default) | `worktree-same-session` | `in-place`.
   This is about how a **task** starts.
 - **work_mode.home** — `inline` (default) | `tmux-session`: where `<name>-start` opens the
-  **orchestrator**. `inline` runs claude in the shell they typed it in; `tmux-session`
+  **orchestrator**. `inline` runs the agent in the shell they typed it in; `tmux-session`
   gets-or-creates one tmux session per context, and a later `<name>-start` reattaches to it
   instead of starting a second orchestrator. Worth offering once the user has (or plans) more
   than one context — inline mode stacks every context's orchestrator into whichever session they
@@ -116,7 +126,8 @@ subdirectories belong here. Store under `member_repos`.
   equally read `$SESSION_NAME` / `$SESSION_TITLE` from its environment — baton exports the whole
   identity group — so a launcher never has to derive its own session name or title.
 - **handoff.dangerous** — launch worker sessions unattended (Claude Code:
-  `--dangerously-skip-permissions`). Default
+  `--dangerously-skip-permissions`; kiro: `--trust-all-tools`, which kiro confirms on every launch
+  until `chat.disableTrustAllConfirmation` is set — `baton:doctor` checks it). Default
   `true`, since a worker session is expected to run unattended in an isolated worktree; say that
   plainly and let them decline.
 - **required_tools** — extra tools beyond baton's baseline (e.g. `node`, `docker`); may be empty.
@@ -268,9 +279,10 @@ every run. `baton:remember` and the retrospective append here.
 ```
 
 `CLAUDE.md` — a short note that this is a baton workspace repo and that `baton:session-start`
-runs the context's startup tasks.
+runs the context's startup tasks. For `agent.type: kiro`, write it as `AGENTS.md` instead (kiro
+reads `AGENTS.md`, not `CLAUDE.md`) and name the skill `baton-session-start`.
 
-`.claude/settings.json` — pre-approve the session-start script if you add one:
+`.claude/settings.json` (Claude Code only) — pre-approve the session-start script if you add one:
 ```json
 { "permissions": { "allow": [] } }
 ```

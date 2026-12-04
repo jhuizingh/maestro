@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# baton — tests for the agent seam: scripts/agent.sh and scripts/agent/claude-code.sh.
+# baton — tests for the agent seam: scripts/agent.sh and scripts/agent/claude-code.sh. The kiro
+# backend has its own file, test-agent-kiro.sh.
 #
 # What is pinned, and why:
 #
@@ -47,6 +48,8 @@ case "$*" in
   "plugins marketplace update maestro") echo "updated marketplace" ;;
   "plugins install baton@maestro") echo "installed baton@maestro" ;;
   "plugins update baton@maestro") echo "baton@maestro is up to date" ;;
+  "agents --json") echo '[{"sessionId":"s1","name":"n","cwd":"/w","status":"busy"}]' ;;
+  "--version") echo "9.9.9 (Claude Code)" ;;
 esac
 exit 0
 STUB
@@ -129,9 +132,11 @@ _eq "capabilities" "$(jq -c '[.background_agents, .scheduler, .hook_context_form
     '[true,true,"json",["Bash"],["AskUserQuestion"]]'
 _eq "skill-ref" "$("$AGENT" --context - skill-ref finish <<<"$CTX_CC")" "baton:finish"
 "$AGENT" --context - skill-ref 'x; rm' <<<"$CTX_CC" >/dev/null 2>&1; _eq "skill-ref refuses a non-name" "$?" 1
-for v in sessions freshness; do
-  "$AGENT" --context - "$v" <<<"$CTX_CC" >/dev/null 2>&1; _eq "$v is not on the seam yet → exit 4" "$?" 4
-done
+"$AGENT" --context - freshness <<<"$CTX_CC" >/dev/null 2>&1; _eq "freshness is not on the seam yet → exit 4" "$?" 4
+_eq "sessions: claude agents --json, normalised" "$("$AGENT" --context - sessions <<<"$CTX_CC")" \
+    '[{"id":"s1","name":"n","cwd":"/w","status":"working","waiting_for":null}]'
+_eq "health: the claude binary" "$("$AGENT" --context - health <<<"$CTX_CC" | jq -c '[.checks[] | [.name, .status]]')" \
+    '[["claude","ok"]]'
 "$AGENT" --context - frobnicate <<<"$CTX_CC" >/dev/null 2>&1; _eq "an unknown verb → exit 1" "$?" 1
 
 # =============================================================================================

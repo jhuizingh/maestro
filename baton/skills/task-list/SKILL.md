@@ -28,7 +28,7 @@ here. The verb set is documented in `../../references/tracker.md`.
 
 ### Step 2 — List
 
-Map `$ARGUMENTS` to a verb:
+Map the skill's arguments to a verb:
 - `ready` (default) → `"$TRK" ready`
 - `in-progress` → `"$TRK" list --status in_progress`
 - `all` → `"$TRK" list --status all`
