@@ -153,7 +153,8 @@ contract (merge-state.sh's `PR_STATE=MERGED`) maps back at its own edge.
   "base": {"ref": "main"},
   "mergeable": "yes",
 
-  "checks": {"state": "failing", "failing": ["test"], "pending": []},
+  "checks": {"state": "failing", "failing": ["test"], "pending": [],
+             "runs": [{"name": "test", "state": "failing", "url": "https://…"}]},
 
   "review_decision": "review_required",
   "review_requests": ["sam"],
@@ -175,7 +176,8 @@ With `--with checks`:
 | field | values |
 |---|---|
 | `checks.state` | `failing` if any check failed, else `pending` if any is still running, else `passing`; `none` when there are no checks |
-| `checks.failing` / `checks.pending` | check names. Failed means failure, error, cancelled or timed out. |
+| `checks.failing` / `checks.pending` | check names. Failed means failure, error, cancelled, timed out or action required. |
+| `checks.runs` | `[{name, state, url}]`, one per check, oldest first: its latest run, `state` `passing` \| `failing` \| `pending`, `url` its page (`null` if the forge gives none). A re-run or a cancelled duplicate supersedes the earlier run of the same check, so `failing` and `pending` count only latest runs too. |
 
 With `--with reviews`:
 
@@ -223,9 +225,7 @@ diff (`line`, and `start_line` for a range). Anything else in the object is igno
 | `baton:new-repo` | `repo-create` |
 | `baton:session-start` (status) | `change-list --review-requested-me` |
 | `baton:doctor` | `capabilities` |
-
-`fermata` (Rust) still reads GitHub with its own `gh` calls; moving it behind this seam is its own
-task.
+| `fermata` (`src/pr.rs`, `src/review.rs`) | `repo-resolve --owner --name`, `change-get --with checks,reviews`, `whoami` |
 
 ## Writing a backend
 

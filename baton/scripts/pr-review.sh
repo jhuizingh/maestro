@@ -29,8 +29,7 @@
 #       The ONE place the "review waiting on you" rule lives: every listing that ranks tasks
 #       (fermata, baton:task-list, session-start's status) asks it.
 #       --pr-data is an object {<PR url>: <forge.sh change-get --with reviews>} standing in for the
-#       forge (tests, or a caller that already has it); GitHub's own `gh pr view --json
-#       state,reviewRequests,latestReviews` shape is accepted too. An entry {"error": "<why>"}
+#       forge (tests, or a caller that already has it, as fermata does). An entry {"error": "<why>"}
 #       says the caller could not read that PR. Without --pr-data each open review leaf's PR is
 #       read through forge.sh: --timeout seconds per PR (default 10), at most --jobs at once (default 4).
 #       A PR that fails or times out makes only its own tasks unknown, never the whole answer.
@@ -432,11 +431,9 @@ _rank() {
   fi
   jq -c --argjson data "$data" --arg me "$LOGIN" "$_JQ_PR_URL"'
     def lc: ascii_downcase;
-    # A PR as forge.sh change-get --with reviews gives it, or as `gh pr view --json
-    # state,reviewRequests,latestReviews` did (what a --pr-data caller may still hand in).
-    def requested: [ (.review_requests[]?), (.reviewRequests[]? | (.login // .slug // .name)) ] | map(select(. != null));
-    def reviews: [ (.latest_reviews[]? | {login: (.login // ""), state: (.state // "" | ascii_upcase)}),
-                   (.latestReviews[]? | {login: (.author.login // ""), state: (.state // "" | ascii_upcase)}) ];
+    # A PR as forge.sh change-get --with reviews gives it.
+    def requested: [ .review_requests[]? ] | map(select(. != null));
+    def reviews: [ .latest_reviews[]? | {login: (.login // ""), state: (.state // "" | ascii_upcase)} ];
     def verdict:
       if ((.labels // []) | index("pr-review")) == null then null
       elif .status == "closed" then ["no", "leaf closed"]

@@ -167,15 +167,17 @@ impl Loader {
             health: Some(health.clone()),
             ..Default::default()
         };
-        let prs = PrCache {
-            health: Some(health.clone()),
-            ..Default::default()
-        };
+        let forge = baton.as_deref().map(crate::forge::Forge::new);
+        let mut prs = PrCache::default();
+        prs.health = Some(health.clone());
+        prs.forge = forge.clone();
+        let mut reviews = ReviewCache::default();
+        reviews.forge = forge;
         Self {
             baton,
             tickets,
             prs,
-            reviews: ReviewCache::default(),
+            reviews,
             ctx_json: Mutex::new(HashMap::new()),
             factory,
             fetch_prs: true,
@@ -615,7 +617,7 @@ impl Loader {
             (sessions::live_sessions(), w.join().unwrap_or_default())
         });
         if self.fetch_prs {
-            self.health.expect("", Source::Gh);
+            self.health.expect("", Source::Forge);
         }
         let mut tasks: Vec<JoinedTask> = vec![];
         let mut tracker_stale = BTreeMap::new();
@@ -656,7 +658,7 @@ impl Loader {
                                 self.parked_registry(c, &*tr, &st.tasks, me.as_deref(), force);
                             // One rank call for the context runs beside the joins.
                             let mut joined: Vec<JoinedTask> = std::thread::scope(|sc2| {
-                                let r = sc2.spawn(|| self.rank_reviews(&c.name, &st.tasks, force));
+                                let r = sc2.spawn(|| self.rank_reviews(&c.name, &c.ctx_json, &st.tasks, force));
                                 let hs: Vec<_> = st
                                     .tasks
                                     .iter()
@@ -822,20 +824,21 @@ impl Loader {
         let local = crate::worktrees::local_branches(c);
         let branches = branches_for(&t, reg, local.get(id));
         let workers = sessions::scan_workers(&sessions::projects_dir()).into();
-        self.rank_reviews(&c.name, std::slice::from_ref(&t), force);
+        self.rank_reviews(&c.name, &c.ctx_json, std::slice::from_ref(&t), force);
         let mut j = self.join(c, t, branches, live, &workers, Fetch::from(force));
         self.apply_review(&mut j);
         Ok(j)
     }
 
     /// Rank a context's review tasks in one `pr-review.sh rank` call, its PR data read through
-    /// the PR cache (a URL is one cache entry, shared with the task's own PR lookup).
-    pub fn rank_reviews(&self, scope: &str, tasks: &[Task], force: bool) {
+    /// the PR cache (a URL is one cache entry, shared with the task's own PR lookup). `scope`
+    /// and `ctx_json` name the context, whose forge is asked.
+    pub fn rank_reviews(&self, scope: &str, ctx_json: &str, tasks: &[Task], force: bool) {
         if !self.fetch_prs {
             return;
         }
         let pr = |url: &str| -> Result<(serde_json::Value, Option<Stale>), String> {
-            let l = self.prs.get(None, url, force);
+            let l = self.prs.get(ctx_json, None, url, force);
             match l.value {
                 Some(p) => p
                     .review
@@ -844,9 +847,9 @@ impl Loader {
                 None => Err(l.error.unwrap_or_else(|| "no PR data".into())),
             }
         };
-        if let Some(r) = self
-            .reviews
-            .refresh(self.baton.as_deref(), tasks, force, &pr)
+        if let Some(r) =
+            self.reviews
+                .refresh(self.baton.as_deref(), scope, ctx_json, tasks, force, &pr)
         {
             self.health.record(scope, Source::Review, "rank", &r);
         }
@@ -980,25 +983,31 @@ impl Loader {
         branches: &[crate::model::Branch],
         force: Fetch,
     ) -> Lookup<PrInfo, String> {
-        let slug_of = |repo: &str| {
+        let repo_of = |repo: &str| {
             c.github_owner
                 .as_ref()
                 .filter(|_| !repo.is_empty())
-                .map(|o| format!("{o}/{repo}"))
+                .map(|o| self.prs.repo(&c.ctx_json, o, repo))
         };
         for b in branches.iter().rev() {
             if let Some(sel) = b.pr_url.clone().or_else(|| b.pr.clone()) {
-                let slug = slug_of(&b.repo);
-                return self.prs.get(slug.as_deref(), &sel, force);
+                // A bare number needs its repository: from the context, else the branch's own
+                // clone. With neither, any repository asked would be a guess, so none is.
+                let repo =
+                    repo_of(&b.repo).or_else(|| self.prs.repo_of_dir(&c.ctx_json, &b.worktree));
+                if repo.is_none() && !sel.starts_with("http") {
+                    return Lookup::none();
+                }
+                return self.prs.get(&c.ctx_json, repo.as_deref(), &sel, force);
             }
         }
-        // No PR recorded yet: ask gh by branch name; any failure (usually "no pull requests")
-        // is not shown, but a last good PR is, marked stale.
+        // No PR recorded yet: ask the forge by branch name; any failure (usually "no PR for
+        // branch") is not shown, but a last good PR is, marked stale.
         for b in branches.iter().rev().filter(|b| b.status == "open") {
-            if let Some(slug) = slug_of(&b.repo)
+            if let Some(repo) = repo_of(&b.repo)
                 && !b.branch.is_empty()
             {
-                let l = self.prs.get(Some(&slug), &b.branch, force);
+                let l = self.prs.get(&c.ctx_json, Some(&repo), &b.branch, force);
                 if l.value.is_some() {
                     return Lookup { error: None, ..l };
                 }
@@ -1425,6 +1434,38 @@ pub mod tests {
         assert_eq!(at(&j), Badge::StateStale);
     }
 
+    /// A PR recorded as a bare number, with no repo from the context and no clone to read one
+    /// from, is not asked about: any repository the forge picked would be a guess. A URL names
+    /// its own repository, so it is asked.
+    #[test]
+    fn a_bare_pr_number_with_no_repo_is_not_guessed() {
+        let loader = Loader::with_factory(None, Box::new(|_| Arc::new(FakeTracker::default())));
+        let b = |pr: &str| crate::model::Branch {
+            branch: "feat".into(),
+            worktree: "/nonexistent/wt".into(),
+            status: "open".into(),
+            pr: Some(pr.into()),
+            ..Default::default()
+        };
+        let l = loader.pr_for(&plain_ctx(), &[b("355")], Fetch::from(true));
+        assert!(l.value.is_none() && l.error.is_none());
+        assert_eq!(
+            loader
+                .prs
+                .cache
+                .fetches
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+        let l = loader.pr_for(
+            &plain_ctx(),
+            &[b("https://github.com/o/r/pull/355")],
+            Fetch::from(true),
+        );
+        // No baton here, so the lookup fails, but it was made.
+        assert_eq!(l.error.as_deref(), Some("baton not found"));
+    }
+
     fn plain_ctx() -> Context {
         Context {
             name: "c".into(),
@@ -1615,7 +1656,7 @@ pub mod tests {
         let baton = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../baton");
         let loader =
             Loader::with_factory(Some(baton), Box::new(|_| Arc::new(FakeTracker::default())));
-        loader.reviews.set_login(Some("me".into()));
+        loader.reviews.set_login("work", Some("me".into()));
         let tasks: Vec<Task> = (1..=12)
             .map(|i| Task {
                 id: format!("r{i}"),
@@ -1626,13 +1667,9 @@ pub mod tests {
             })
             .collect();
         for i in 1..=12 {
-            let requested = if i == 5 {
-                vec![]
-            } else {
-                vec![serde_json::json!({"login": "me"})]
-            };
+            let requested: Vec<&str> = if i == 5 { vec![] } else { vec!["me"] };
             let reviews = if i == 5 {
-                vec![serde_json::json!({"author": {"login": "me"}, "state": "APPROVED"})]
+                vec![serde_json::json!({"login": "me", "state": "approved", "bot": false})]
             } else {
                 vec![]
             };
@@ -1642,13 +1679,13 @@ pub mod tests {
                 PrInfo {
                     state: "OPEN".into(),
                     review: Some(serde_json::json!({
-                        "state": "OPEN", "reviewRequests": requested, "latestReviews": reviews
+                        "state": "open", "review_requests": requested, "latest_reviews": reviews
                     })),
                     ..Default::default()
                 },
             );
         }
-        loader.rank_reviews("work", &tasks, false);
+        loader.rank_reviews("work", "{}", &tasks, false);
         let rows = loader.health.rows();
         let row = rows.iter().find(|r| r.source == Source::Review).unwrap();
         assert_eq!((row.scope.as_str(), row.degraded), ("work", false));

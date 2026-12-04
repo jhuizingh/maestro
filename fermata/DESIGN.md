@@ -44,7 +44,7 @@ clients, with an optional HTTP server on loopback, 2026-11-24. Local to this mac
 | Task | A tracker leaf: id, title, status, assignee, labels, notes, declared state | baton tracker seam (`tracker.sh list/get`) |
 | Declared state | Where a not-closed task stands, from baton's closed vocabulary (`waiting-on-me`, `working`, `waiting-on-review`, `blocked`, `paused`, `waiting-until`, `done-pending-cleanup`), with its `on`/`until`/`why`/`next`, who set it and when | the task object's `state` field (baton `references/declared-state.md`) |
 | You | The name `claim` assigns tasks to, per context | baton tracker seam (`tracker.sh whoami`) |
-| Links | Ticket, epic, PR, plus any extra URLs | ticket/epic: context adapter; worktree and PR: the identity carriers in the member repos' git dirs, plus `gh`; the branch registry (`tracker.sh list-branches`) only on demand |
+| Links | Ticket, epic, PR, plus any extra URLs | ticket/epic: context adapter; worktree and PR: the identity carriers in the member repos' git dirs, plus baton's forge seam (`forge.sh`); the branch registry (`tracker.sh list-branches`) only on demand |
 | Progress | One-line status, done, next, checklist count | context adapter (files), latest worker report |
 | Prompt | What a session's pane is asking right now: a question dialog, a permission or plan dialog, or a session waiting at its input line. A question in a task worktree is also recorded as a decision | the session record's `prompt`, written by `fermata hook` (see "Prompts") |
 | Decision | A question waiting on you, with an id, options, a recommendation and a status (open, answered, resolved); a task can hold several. Read for tasks labelled `needs-decision`; each unanswered legacy `DECISION` note still counts | baton tracker seam (`tracker.sh decisions`) |
@@ -241,7 +241,7 @@ progress:
   status: '~/notes/tickets/{key}/STATUS.md'      # first line = one-line status
   checklist: '~/notes/tickets/{key}/tasks.md'    # counts "- [x]" vs "- [ ]"
 pr:
-  provider: github                        # PR state and checks via `gh`
+  provider: github                        # unused: the context's integration.forge picks the forge
 priorities:                               # pinned streams, top first; editable from fermata
   - epic: ABC-100
   - ticket: ABC-123
@@ -452,7 +452,7 @@ ordinary client.
 
 ### Reads
 
-All under `/v1`, all JSON, all from the engine's own state: a read never waits on a tracker, `gh` or
+All under `/v1`, all JSON, all from the engine's own state: a read never waits on a tracker, the forge or
 an adapter unless the table says so.
 
 | Verb | Returns |
@@ -598,8 +598,9 @@ Not in this work: a web frontend, remote binding, several users, TUI over HTTP (
   Debounce to at most once every 2s. Never poll the tracker on a timer, except to retry a
   failed read with backoff. A failed or timed-out read keeps the last good task list on
   screen, marked stale; the list is never blanked while there was ever a success.
-- **PRs:** `gh pr view --json …` per visible task, cached 60s, refreshed on focus. A failure is
-  cached for less and backs off; the last good state stays on screen, marked stale.
+- **PRs:** `forge.sh change-get <sel> --with checks,reviews` per visible task (baton's forge
+  seam, so the context's `integration.forge` decides who answers), cached 60s, refreshed on
+  focus. A failure is cached for less and backs off; the last good state stays on screen, marked stale.
 - **Review state:** one `pr-review.sh rank` per context per refresh, over all its review tasks,
   fed from the PR cache (see "Review waiting").
 - **Ticket info:** adapter `ttl`, with the same failure rules.
@@ -613,7 +614,7 @@ Not in this work: a web frontend, remote binding, several users, TUI over HTTP (
 
 - Rust (stable). `ratatui` + `crossterm` (resize and mouse), `tokio` for subprocess fan-out,
   `notify` for file watching, `serde`/`serde_json`/`serde_yaml`, `open` for the browser.
-- All external access is through existing CLIs (`tracker.sh`, `gh`, `tmux`, adapter commands). No
+- All external access is through existing CLIs (`tracker.sh`, `forge.sh`, `tmux`, adapter commands). No
   direct API clients or tokens.
 - Every external command runs under one deadline that covers its output as well as its exit. It
   gets its own process group; at the deadline fermata kills the whole group and stops waiting on
@@ -744,15 +745,21 @@ Refinements made while building M1–M4. These are the current behaviour.
   without the label there is nothing else to say they are still open. Decisions posed with
   `tracker.sh decide` carry the label by construction, so this applies only to legacy notes.
 - **PR:** the newest entry with `pr_url`/`pr` wins (a review carrier's `pr=` takes the task's own
-  PR URL when that URL names the same number, so it shares the PR cache entry). With none
+  PR URL when that URL names the same number, so it shares the PR cache entry). A bare number is
+  looked up in the repo the context names (below), else the one its worktree's clone resolves to
+  (`forge.sh repo-resolve --dir`); with neither it is not looked up at all, since any repo would
+  be a guess. With none
   recorded, an `open` branch (every local worktree is one) is looked up with
-  `gh pr view <branch> --repo <owner>/<repo>`; "no pull requests" is silent. `<repo>` is the member
-  repo's directory name. A task with no local worktree and no registry read has no PR link.
-- **Checks.** Only the latest run per check counts (CheckRuns keyed by workflow + name, status
-  contexts by context; latest by `startedAt`). Runs superseded on the same head, such as
-  concurrency-cancelled duplicates, are ignored. A check is failing when its latest run concluded
-  `FAILURE`, `TIMED_OUT` or `ACTION_REQUIRED`; a latest run that was itself `CANCELLED` is not
-  failing. `c` opens the first failing check, else the most recent one.
+  `forge.sh change-get <branch> --repo <repo>`; "no PR for branch" (the forge's exit 3) is silent.
+  `<repo>` is what `forge.sh repo-resolve --owner <github.owner> --name <member repo's directory
+  name>` answers (the forge's host applied), asked once per repo per process. A task with no
+  local worktree and no registry read has no PR link.
+- **Checks.** The forge's `checks.runs`: one entry per check, its latest run, oldest first
+  (baton's references/forge.md). Runs superseded on the same head, such as
+  concurrency-cancelled duplicates, are left out by the forge. A run is failing, pending or
+  passing as the forge says (on GitHub, failing is a latest run that concluded `FAILURE`,
+  `ERROR`, `CANCELLED`, `TIMED_OUT`, `ACTION_REQUIRED` or `STARTUP_FAILURE`). `c` opens the
+  first failing check, else the most recent one.
 - **Which tasks load.** One `tracker.sh list --status active` per context: every non-closed
   task, blocked and deferred included. A backend that refuses `active` (an older baton) is asked
   for `in_progress` instead, and fermata logs that it fell back. Of the active tasks the list
@@ -803,12 +810,12 @@ Refinements made while building M1–M4. These are the current behaviour.
   - **One call, no GitHub of its own.** Each refresh makes one `rank` call per context, holding
     every review task, run beside that context's joins. fermata reads each review PR (the first
     PR URL in the task's description, then notes, the same rule as `rank`) through its PR cache,
-    whose `gh` fields include `reviewRequests` and `latestReviews`, and passes them as
+    whose change objects carry `review_requests` and `latest_reviews`, and passes them as
     `--pr-data`. A PR URL is one cache entry whatever repo slug the caller has, so the review
-    lookup and the task's own PR line share it. The GitHub login comes from `gh api user` once
-    per process and is passed as `--login`; a failed lookup is retried after 60 s, and it is not
+    lookup and the task's own PR line share it. The login comes from `forge.sh whoami` once per
+    context and is passed as `--login`; a failed lookup is retried after 60 s, and it is not
     asked at all when no PR could be read. With a warm PR cache a refresh starts one `rank`
-    process and makes no GitHub calls.
+    process and makes no forge calls.
   - **Unknown is its own state.** A PR that could not be read (its error goes in `--pr-data` as
     `{"error": …}`), or a `rank` call that failed or timed out, makes the task **review ?**,
     never "not waiting". Only the affected tasks are unknown: one deleted PR leaves the others
@@ -900,7 +907,7 @@ Refinements made while building M1–M4. These are the current behaviour.
   `list-branches` per parked task you see, never one per task: on an embedded-Dolt tracker each
   call takes 1.5–2s and holds an exclusive lock, so per-task calls serialize (82 in-progress
   tasks once cost about 160s against a 20s timeout). The worktree scan is local file reads.
-  Each task's adapter `info` and `gh` calls run side by side (a task without a ticket lookup needs
+  Each task's adapter `info` and forge calls run side by side (a task without a ticket lookup needs
   no second thread), with the context's one review
   `rank` call beside them. On a signature miss the previous
   tracker state is joined in the background while the tracker is read, which warms the ticket
@@ -916,7 +923,7 @@ Refinements made while building M1–M4. These are the current behaviour.
 - **First paint.** On start the engine offers a cache-only view at once, while the real load runs
   beside it: each context's last good task list, registry entries and who you are from disk,
   joined with whatever ticket, PR and review data is cached at any age. It makes no tracker,
-  adapter or `gh` call, so a slow or hung tracker never leaves the screen blank. The header
+  adapter or forge call, so a slow or hung tracker never leaves the screen blank. The header
   reads `loading…` until the real load lands and replaces it; a real snapshot is never
   replaced by a preview. Contexts with nothing cached are simply absent from the preview.
   After that, every refresh already runs in the background with the previous view on screen.
@@ -962,7 +969,7 @@ Every place fermata calls something external reports the outcome to one registry
 | tracker | context | `list`, `list-branches`, `whoami`, `resolve-context` | each live read (`list-branches` only when a parked task was read); a signature-cache hit, or a stale task list served after a failed `list`, records the served data's save time |
 | ticket adapter | context | the ticket key | each `info` run (not cache hits, which `fetch.rs` decides) |
 | review rank | context | `rank` | each `pr-review.sh rank` call |
-| gh | global | the PR cache key | each `gh pr view` |
+| forge | global | the PR cache key | each `forge.sh change-get` |
 | session records | global | `sessions` | each load: is the store's `sessions/` readable (fermata's, else ccmon's; see "Session records and hooks") |
 | tmux | global | `list-panes` | each load in the engine and `--doctor`; never in tests |
 
@@ -972,9 +979,9 @@ Every place fermata calls something external reports the outcome to one registry
   "Failures, staleness and logging").
 - Kinds: a ticket failure keeps the adapter contract's kind (`unavailable`, `timeout`,
   `error`). Elsewhere the message decides: `timeout`, `auth`, `network`, else `error`. A ticket
-  `not_found`, and `gh` saying there is no such PR, are answers, so they count as successes
+  `not_found`, and the forge saying there is no such PR, are answers, so they count as successes
   (the task's own row still shows them).
-- A failing ticket, gh or review key that is not asked again for an hour is dropped: those
+- A failing ticket, forge or review key that is not asked again for an hour is dropped: those
   sources are re-asked on a TTL while the task is visible, so silence means the task went
   away. Tracker, session-record and tmux keys are only re-asked on a load and are never dropped.
 - Rows exist from the first load for every source a context uses (the ticket adapter only when
@@ -995,14 +1002,14 @@ entries follow the stale-on-error rule too (see "Caching and load time"):
 
 - **Single-flight per key.** A request for a key whose fetch is already running waits for that
   fetch and shares its result, so two joins (the background warm-up and the real one) never run
-  the adapter or `gh` twice for the same key. A forced refresh joins a running fetch too.
+  the adapter or the forge twice for the same key. A forced refresh joins a running fetch too.
 - **Stale on error.** Each entry keeps the last good value and the last failure separately. When
   the latest outcome is a failure and there was ever a success, the last good value is served,
   however old, with `*_stale: {as_of, error}` beside it (`ticket_stale`, `pr_stale`,
   `review_stale` in `--dump`). The detail view shows "as of 14:02, refresh failed: …"; the row
   keeps its badge and text. Nothing is shown only when there was never a success.
 - **Negative caching.** A failure is cached for less than a success, by class: `not_found` (the
-  source answered: an adapter `not_found`, or `gh` reporting no such PR) for half the success
+  source answered: an adapter `not_found`, or the forge reporting no such PR) for half the success
   TTL; anything transient (unavailable, timeout, error) for a tenth of it, at least 15 s. Each
   consecutive failure doubles that, up to the success TTL. A success resets it. Ticket: 150 s
   and 30 s with the default `ttl: 300`; PR: 30 s and 15 s.
