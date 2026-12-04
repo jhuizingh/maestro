@@ -122,7 +122,7 @@ fn message(hook: &Hook) -> Option<String> {
 
 /// The workspace or `home` itself; a member repo's clone, or another repository cloned inside
 /// either, is not home.
-fn is_home(cwd: &Path, ctx: &Value) -> bool {
+pub(crate) fn is_home(cwd: &Path, ctx: &Value) -> bool {
     let Ok(here) = std::fs::canonicalize(cwd) else {
         return false;
     };

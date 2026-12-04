@@ -1,0 +1,1232 @@
+//! `baton-hook <agent> event`: what a session is doing, written to the state directory
+//! (baton/references/state.md). This is fermata's `hook.rs` session handling moved into baton,
+//! on neutral events, so every agent writes one format. It prints nothing and never blocks.
+//!
+//! The session file gets every change; the task file (for a worker) gets the hook-owned fields
+//! and `last_activity`; only the event kinds in the contract become log lines.
+
+use crate::agent::{Agent, Decoded, Ev};
+use crate::who::Who;
+use crate::{Hook, Outcome, who};
+use baton_state::model::Body;
+use baton_state::{Event, Session, Store, Tmux, Waiting, read};
+use serde_json::Value;
+use std::io;
+use std::path::PathBuf;
+
+pub fn run(hook: &Hook) -> Outcome {
+    let Some(d) = hook.agent.decode(&hook.payload) else {
+        return Outcome::Allow;
+    };
+    let who = match who::cached(&d.session_id) {
+        Some(w) if !matches!(d.ev, Ev::SessionStart { .. }) => w,
+        _ => {
+            let w = who::resolve(hook.agent, &hook.baton, &hook.payload);
+            who::remember(&d.session_id, w.as_ref());
+            w
+        }
+    };
+    if let Some(who) = who
+        && let Ok(store) = Store::open(&who.context)
+    {
+        let _ = apply(&store, hook.agent, &who, &d, &RealProbe);
+    }
+    Outcome::Allow
+}
+
+/// What a hook learns from its environment rather than its payload.
+pub trait Probe {
+    fn tmux(&self) -> Option<Tmux>;
+    fn branch(&self, dir: &str) -> Option<String>;
+    /// The agent process that ran this hook.
+    fn agent_pid(&self) -> Option<i64>;
+    fn alive(&self, pid: i64) -> bool;
+    /// Where sub-agent descriptions wait for their `WorkerStart`.
+    fn pending_dir(&self) -> Option<PathBuf>;
+}
+
+pub struct RealProbe;
+
+impl Probe for RealProbe {
+    fn tmux(&self) -> Option<Tmux> {
+        std::env::var_os("TMUX")?;
+        let pane_id = std::env::var("TMUX_PANE").unwrap_or_default();
+        let mut args = vec!["display-message", "-p"];
+        if !pane_id.is_empty() {
+            args.extend(["-t", &pane_id]);
+        }
+        args.push("#{session_name}\t#{window_index}\t#{pane_index}\t#{pane_id}");
+        let out = crate::proc::run(std::path::Path::new("tmux"), &args, None, None)?;
+        let mut it = out.trim_end().split('\t').map(str::to_string);
+        Some(Tmux {
+            session: it.next()?,
+            window: it.next()?,
+            pane: it.next()?,
+            pane_id: it.next().filter(|p| !p.is_empty()).unwrap_or(pane_id),
+            extra: Default::default(),
+        })
+    }
+
+    fn branch(&self, dir: &str) -> Option<String> {
+        crate::proc::git(
+            std::path::Path::new(dir),
+            &["rev-parse", "--abbrev-ref", "HEAD"],
+        )
+    }
+
+    fn agent_pid(&self) -> Option<i64> {
+        // Agents run hooks through a shell, and the plugin through `hooks/run`, which execs; so
+        // skip shells that did not exec, at most three hops.
+        let mut pid = std::os::unix::process::parent_id() as i64;
+        for _ in 0..3 {
+            let out = crate::proc::run(
+                std::path::Path::new("ps"),
+                &["-o", "ppid=,comm=", "-p", &pid.to_string()],
+                None,
+                None,
+            )?;
+            let mut it = out.split_whitespace();
+            let (Some(ppid), Some(comm)) = (it.next(), it.next()) else {
+                break;
+            };
+            let name = comm
+                .rsplit('/')
+                .next()
+                .unwrap_or(comm)
+                .trim_start_matches('-');
+            if !matches!(name, "sh" | "bash" | "zsh" | "dash") {
+                break;
+            }
+            match ppid.parse() {
+                Ok(p) if p > 1 => pid = p,
+                _ => break,
+            }
+        }
+        Some(pid)
+    }
+
+    fn alive(&self, pid: i64) -> bool {
+        baton_state::pid_alive(pid)
+    }
+
+    fn pending_dir(&self) -> Option<PathBuf> {
+        Some(
+            baton_state::paths::contexts_root()?
+                .parent()?
+                .join("hook/workers"),
+        )
+    }
+}
+
+/// Claude Code also submits prompts it injects on an agent's or the system's behalf.
+const INJECTED: &[&str] = &[
+    "<agent-message",
+    "<task-notification",
+    "[SYSTEM NOTIFICATION",
+];
+
+fn injected(prompt: &str) -> bool {
+    let p = prompt.trim_start();
+    INJECTED.iter().any(|m| p.starts_with(m))
+}
+
+/// Apply one decoded event to the store.
+pub fn apply(
+    store: &Store,
+    agent: Agent,
+    who: &Who,
+    d: &Decoded,
+    probe: &dyn Probe,
+) -> io::Result<()> {
+    let source = format!("hook:{}", agent.name());
+    let now = store.now();
+    let sid = d.session_id.as_str();
+    let fresh = !store.session_path(sid).exists();
+    let mut events: Vec<Body> = Vec::new();
+    // (what the task's last_activity says; whether this event is task activity at all)
+    let mut activity: Option<String> = None;
+    let mut task_edit: Box<dyn FnOnce(&mut baton_state::Task)> = Box::new(|_| {});
+
+    let start = matches!(d.ev, Ev::SessionStart { .. });
+    let (tmux, pid, branch) = if start || fresh {
+        let dir = d.cwd.clone().unwrap_or_else(|| who.launch_dir.clone());
+        (probe.tmux(), probe.agent_pid(), probe.branch(&dir))
+    } else {
+        (None, None, None)
+    };
+    if start {
+        retire_seat(store, sid, tmux.as_ref(), pid, probe, &source)?;
+    }
+
+    let mut edit_session: Box<dyn FnOnce(&mut Session) + '_> = Box::new(|_| {});
+    match &d.ev {
+        Ev::SessionStart { source: how } => {
+            edit_session = Box::new(|s| {
+                s.status = "idle".into();
+                s.waiting = None;
+                s.idle_since = Some(now.clone());
+                s.ended_at = None;
+            });
+            if how != "compact" {
+                events.push(Body::SessionStart {
+                    role: who.role.clone(),
+                    agent: agent.name().into(),
+                    resumed: (!how.is_empty()).then(|| how == "resume"),
+                });
+            }
+            activity = Some("session start".into());
+        }
+        Ev::Prompt { text } => {
+            let person = !injected(text);
+            let text = text.clone();
+            let t2 = text.clone();
+            edit_session = Box::new(move |s| {
+                s.status = "working".into();
+                s.waiting = None;
+                s.idle_since = None;
+                if person {
+                    s.set_last_prompt(Some(&t2));
+                }
+            });
+            if person {
+                let t3 = text.clone();
+                task_edit = Box::new(move |t| t.set_last_prompt(Some(&t3)));
+            }
+            events.push(Body::Prompt {
+                text,
+                from: if person { "person" } else { "agent" }.into(),
+            });
+            activity = Some(if person { "prompt" } else { "agent message" }.into());
+        }
+        Ev::PreTool { tool, input, .. } => {
+            let dialog = agent.dialog_tool(tool) && d.subagent.is_none();
+            let questions = if dialog {
+                questions(tool, input)
+            } else {
+                vec![]
+            };
+            if agent.worker_tool(tool) {
+                pending_push(probe, sid, input);
+            }
+            let (tool_c, now_c, sub) = (tool.clone(), now.clone(), d.subagent.is_some());
+            let first = questions.first().cloned();
+            edit_session = Box::new(move |s| {
+                s.last_tool = Some(tool_c.clone());
+                s.tool_calls += 1;
+                if s.status == "ended" || sub {
+                    // A sub-agent's call says nothing about whether the session itself is waiting.
+                    return;
+                }
+                if let Some((text, options)) = first {
+                    let kind = if tool_c == "AskUserQuestion" {
+                        "question"
+                    } else {
+                        "dialog"
+                    };
+                    let mut w = Waiting::new(kind, &text, &now_c);
+                    w.options = Some(options);
+                    w.tool = Some(tool_c);
+                    s.waiting = Some(w);
+                    s.status = "needs_input".into();
+                    s.idle_since = None;
+                    return;
+                }
+                // Calls made side by side with a dialog don't close it.
+                if s.waiting
+                    .as_ref()
+                    .is_some_and(|w| w.kind != "permission" && within(&w.since, &now_c, 2))
+                {
+                    return;
+                }
+                s.status = "working".into();
+                s.waiting = None;
+                s.idle_since = None;
+            });
+            for (text, options) in questions {
+                events.push(Body::Question {
+                    text,
+                    options,
+                    decision: None,
+                    tool: Some(tool.clone()),
+                });
+            }
+            let t = tool.clone();
+            task_edit = Box::new(move |task| task.last_tool = Some(t));
+            activity = Some(format!("tool: {tool}"));
+        }
+        Ev::Permission { tool, input } => {
+            if agent.dialog_tool(tool) {
+                return Ok(());
+            }
+            let (text, resource) = describe(tool, input);
+            let (t, n, tool_c) = (text.clone(), now.clone(), tool.clone());
+            edit_session = Box::new(move |s| {
+                let mut w = Waiting::new("permission", &t, &n);
+                w.tool = Some(tool_c);
+                s.waiting = Some(w);
+                s.status = "needs_permission".into();
+                s.idle_since = None;
+            });
+            events.push(Body::Permission {
+                text,
+                tool: Some(tool.clone()),
+                resource,
+            });
+            activity = Some(format!("permission: {tool}"));
+        }
+        Ev::Notification { kind, message } => {
+            let Some((status, wait_kind)) = notification_status(kind, message) else {
+                return Ok(());
+            };
+            let text = if message.is_empty() {
+                kind.clone()
+            } else {
+                message.clone()
+            };
+            let n = now.clone();
+            edit_session = Box::new(move |s| {
+                if s.status == "ended" {
+                    return;
+                }
+                s.status = status.into();
+                if status == "working" {
+                    s.idle_since = None;
+                    return;
+                }
+                // A question's or permission's own notification must not replace what it asks.
+                if s.waiting.is_none() {
+                    s.waiting = Some(Waiting::new(wait_kind, &text, &n));
+                }
+                s.idle_since.get_or_insert(n);
+            });
+        }
+        Ev::PostTool {
+            tool,
+            failed,
+            response,
+            ..
+        } => {
+            if !agent.dialog_tool(tool) || d.subagent.is_some() {
+                return Ok(());
+            }
+            let failed = *failed;
+            let (n, tool_c) = (now.clone(), tool.clone());
+            edit_session = Box::new(move |s| {
+                if s.waiting
+                    .as_ref()
+                    .is_some_and(|w| w.tool.as_deref() != Some(&tool_c))
+                {
+                    return;
+                }
+                s.waiting = None;
+                // A dismissed dialog usually ends the turn, and no Stop follows.
+                if failed {
+                    s.status = "idle".into();
+                    s.idle_since = Some(n);
+                } else {
+                    s.status = "working".into();
+                    s.idle_since = None;
+                }
+            });
+            if !failed {
+                for text in answers(tool, response) {
+                    events.push(Body::Answer {
+                        text,
+                        decision: None,
+                        from: "person".into(),
+                    });
+                }
+            }
+            activity = Some(format!("answered: {tool}"));
+        }
+        Ev::Stop { message } => {
+            if d.subagent.is_some() {
+                return Ok(());
+            }
+            let (m, n) = (message.clone(), now.clone());
+            edit_session = Box::new(move |s| {
+                s.status = "idle".into();
+                s.waiting = None;
+                s.idle_since = Some(n);
+                s.set_last_message(Some(&m));
+            });
+            let m2 = message.clone();
+            task_edit = Box::new(move |t| t.set_last_message(Some(&m2)));
+            let (tail, _) = baton_state::text::tail(message);
+            events.push(Body::TurnEnd {
+                message: tail,
+                tool_calls: None,
+            });
+            activity = Some("turn end".into());
+        }
+        Ev::WorkerStart { id, agent_type } => {
+            let description =
+                pending_take(probe, sid, agent_type).unwrap_or_else(|| agent_type.clone());
+            events.push(Body::WorkerStart {
+                worker_id: id.clone(),
+                description,
+                agent_type: (!agent_type.is_empty()).then(|| agent_type.clone()),
+            });
+            activity = Some(format!("worker start: {agent_type}"));
+        }
+        Ev::WorkerStop {
+            id,
+            agent_type,
+            report,
+        } => {
+            events.push(Body::WorkerStop {
+                worker_id: id.clone(),
+                report: (!report.is_empty()).then(|| report.clone()),
+            });
+            activity = Some(format!("worker stop: {agent_type}"));
+        }
+        Ev::SessionEnd { reason } => {
+            let n = now.clone();
+            edit_session = Box::new(move |s| {
+                s.status = "ended".into();
+                s.ended_at = Some(n);
+                s.waiting = None;
+            });
+            events.push(Body::SessionEnd {
+                reason: (!reason.is_empty()).then(|| reason.clone()),
+            });
+            activity = Some("session end".into());
+        }
+    }
+
+    store.update_session(sid, true, |s| {
+        s.agent = agent.name().into();
+        s.role = who.role.clone();
+        s.leaf = who.leaf.clone();
+        s.context = who.context.clone();
+        s.launch_dir = who.launch_dir.clone();
+        if let Some(c) = &d.cwd {
+            s.cwd = c.clone();
+        } else if s.cwd.is_empty() {
+            s.cwd = who.launch_dir.clone();
+        }
+        if d.transcript.is_some() {
+            s.transcript = d.transcript.clone();
+        }
+        if start || fresh {
+            s.tmux = tmux;
+            s.pid = pid.or(s.pid);
+            s.branch = branch.or_else(|| who.branch.clone());
+        }
+        edit_session(s);
+    })?;
+
+    if let Some(leaf) = who.leaf.as_deref()
+        && let Some(what) = activity
+    {
+        store.update_task(leaf, true, |t| {
+            if t.agent.is_empty() {
+                // Created by the hook, before baton:start wrote it: fill what the worktree says.
+                t.agent = agent.name().into();
+                t.kind = who.kind.clone();
+                t.branch = t.branch.take().or_else(|| who.branch.clone());
+                t.worktree = t.worktree.take().or_else(|| who.worktree.clone());
+            }
+            task_edit(t);
+            t.last_activity = baton_state::Activity {
+                at: now.clone(),
+                what,
+                source: source.clone(),
+                extra: Default::default(),
+            };
+        })?;
+    }
+
+    for body in events {
+        store.append(&Event::new(
+            body,
+            &now,
+            &source,
+            Some(sid),
+            who.leaf.as_deref(),
+        ))?;
+    }
+    if start && who.role == "home" {
+        store.prune(|p| probe.alive(p))?;
+    }
+    Ok(())
+}
+
+/// End older sessions in the seat this one now occupies, in every context: the same agent process
+/// (`/clear` gives it a new id), or the same tmux pane when the old one's process is gone. A pane
+/// whose old process still runs keeps its session: that is a nested agent started from its shell.
+fn retire_seat(
+    store: &Store,
+    sid: &str,
+    tmux: Option<&Tmux>,
+    pid: Option<i64>,
+    probe: &dyn Probe,
+    source: &str,
+) -> io::Result<()> {
+    let root = store.dir().parent().map(PathBuf::from);
+    let names = root.as_deref().map(read::contexts).unwrap_or_default();
+    let pane = tmux.map(|t| t.pane_id.as_str()).filter(|p| !p.is_empty());
+    for name in names {
+        let Ok(other) = Store::new(root.as_deref().unwrap(), &name) else {
+            continue;
+        };
+        for (_, s) in other.sessions() {
+            let Ok(s) = s else { continue };
+            if s.session_id == sid || s.status == "ended" {
+                continue;
+            }
+            let same_pid = pid.is_some() && s.pid == pid;
+            let same_pane = pane.is_some()
+                && s.tmux.as_ref().map(|t| t.pane_id.as_str()) == pane
+                && !s.pid.is_some_and(|p| probe.alive(p));
+            if !(same_pid || same_pane) {
+                continue;
+            }
+            let at = other.now();
+            other.update_session(&s.session_id, false, |o| {
+                o.status = "ended".into();
+                o.ended_at = Some(at.clone());
+                o.waiting = None;
+            })?;
+            let ev = Event::new(
+                Body::SessionEnd {
+                    reason: Some(format!("replaced by {sid}")),
+                },
+                &at,
+                source,
+                Some(&s.session_id),
+                s.leaf.as_deref(),
+            );
+            other.append(&ev)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether `since` is under `secs` seconds before `now`.
+fn within(since: &str, now: &str, secs: i64) -> bool {
+    match (baton_state::parse_time(since), baton_state::parse_time(now)) {
+        (Some(a), Some(b)) => (b - a).num_seconds() < secs,
+        _ => false,
+    }
+}
+
+/// The questions a dialog tool asks: text and option labels.
+fn questions(tool: &str, input: &Value) -> Vec<(String, Vec<String>)> {
+    if tool != "AskUserQuestion" {
+        let plan = input.get("plan").and_then(Value::as_str).unwrap_or("");
+        let text = if plan.is_empty() {
+            "Approve the plan?"
+        } else {
+            plan
+        };
+        return vec![(text.to_string(), vec![])];
+    }
+    let qs = input
+        .get("questions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let out: Vec<_> = qs
+        .iter()
+        .filter_map(|q| {
+            let text = q.get("question").and_then(Value::as_str)?.to_string();
+            let options = q
+                .get("options")
+                .and_then(Value::as_array)
+                .map(|o| {
+                    o.iter()
+                        .filter_map(|o| {
+                            o.get("label")
+                                .and_then(Value::as_str)
+                                .or_else(|| o.as_str())
+                        })
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some((text, options))
+        })
+        .collect();
+    if out.is_empty() {
+        vec![("A question".into(), vec![])]
+    } else {
+        out
+    }
+}
+
+/// The answers a dialog tool returned.
+fn answers(tool: &str, response: &Value) -> Vec<String> {
+    if tool != "AskUserQuestion" {
+        return vec!["approved".into()];
+    }
+    if let Some(m) = response.get("answers").and_then(Value::as_object) {
+        return m
+            .iter()
+            .map(|(q, a)| match a.as_str() {
+                Some(a) => format!("{q} → {a}"),
+                None => format!("{q} → {a}"),
+            })
+            .collect();
+    }
+    match response {
+        Value::String(s) if !s.is_empty() => vec![s.clone()],
+        Value::Null => vec![],
+        v => vec![v.to_string()],
+    }
+}
+
+/// A permission prompt's text, and the resource it is about.
+fn describe(tool: &str, input: &Value) -> (String, Option<String>) {
+    let get = |k: &str| {
+        input
+            .get(k)
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+    };
+    if let Some(c) = get("command") {
+        return (format!("{tool}: {c}"), None);
+    }
+    if let Some(r) = get("file_path")
+        .or_else(|| get("notebook_path"))
+        .or_else(|| get("url"))
+        .or_else(|| get("path"))
+    {
+        return (format!("{tool}: {r}"), Some(r.to_string()));
+    }
+    let mut j = input.to_string();
+    if j.len() > 200 {
+        let mut end = 200;
+        while !j.is_char_boundary(end) {
+            end -= 1;
+        }
+        j.truncate(end);
+        j.push('…');
+    }
+    (
+        if input.is_null() {
+            tool.to_string()
+        } else {
+            format!("{tool}: {j}")
+        },
+        None,
+    )
+}
+
+/// A notification's status and, when it opens a wait, the wait's kind. `None` to ignore it.
+fn notification_status(kind: &str, message: &str) -> Option<(&'static str, &'static str)> {
+    let k: String = kind
+        .chars()
+        .filter(|c| *c != '_')
+        .collect::<String>()
+        .to_lowercase();
+    match k.as_str() {
+        "permissionprompt" => Some(("needs_permission", "permission")),
+        "idleprompt" => Some(("needs_input", "question")),
+        "elicitationdialog" => Some(("needs_input", "dialog")),
+        "authsuccess" => Some(("working", "")),
+        _ => {
+            const ASKS: &[&str] = &[
+                "how should",
+                "what would you like",
+                "which option",
+                "do you want",
+                "should i",
+                "should we",
+                "would you like",
+                "please choose",
+                "please select",
+            ];
+            let m = message.to_lowercase();
+            ASKS.iter()
+                .any(|a| m.contains(a))
+                .then_some(("needs_input", "question"))
+        }
+    }
+}
+
+// Sub-agent descriptions travel from the PreToolUse that starts one to its SubagentStart, which
+// names only the agent's type. Kept beside the who-markers, outside the contract.
+
+fn pending_path(probe: &dyn Probe, sid: &str) -> Option<PathBuf> {
+    let ok = !sid.is_empty()
+        && sid
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    ok.then(|| probe.pending_dir().map(|d| d.join(format!("{sid}.json"))))?
+}
+
+fn with_pending<T>(
+    probe: &dyn Probe,
+    sid: &str,
+    f: impl FnOnce(&mut Vec<Value>) -> T,
+) -> Option<T> {
+    let path = pending_path(probe, sid)?;
+    std::fs::create_dir_all(path.parent()?).ok()?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("lock"))
+        .ok()?;
+    lock.lock().ok()?;
+    let mut list: Vec<Value> = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    let out = f(&mut list);
+    if list.is_empty() {
+        let _ = std::fs::remove_file(&path);
+    } else {
+        let _ = std::fs::write(&path, Value::from(list).to_string());
+    }
+    Some(out)
+}
+
+fn pending_push(probe: &dyn Probe, sid: &str, input: &Value) {
+    let desc = input
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let ty = input
+        .get("subagent_type")
+        .and_then(Value::as_str)
+        .unwrap_or("general-purpose")
+        .to_string();
+    with_pending(probe, sid, |l| {
+        l.push(serde_json::json!({"description": desc, "agent_type": ty}));
+        // A start that never came must not pair with a later one forever.
+        if l.len() > 32 {
+            l.remove(0);
+        }
+    });
+}
+
+/// The oldest waiting description for an agent of this type (or of any type, failing that).
+fn pending_take(probe: &dyn Probe, sid: &str, agent_type: &str) -> Option<String> {
+    with_pending(probe, sid, |l| {
+        let i = l
+            .iter()
+            .position(|p| p["agent_type"].as_str() == Some(agent_type))
+            .or_else(|| (!l.is_empty()).then_some(0))?;
+        let p = l.remove(i);
+        p["description"]
+            .as_str()
+            .filter(|d| !d.is_empty())
+            .map(str::to_string)
+    })
+    .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct Fake {
+        pane: Option<&'static str>,
+        pid: i64,
+        alive: Vec<i64>,
+        pending: PathBuf,
+    }
+    impl Probe for Fake {
+        fn tmux(&self) -> Option<Tmux> {
+            self.pane.map(|p| Tmux {
+                session: "w".into(),
+                window: "1".into(),
+                pane: "0".into(),
+                pane_id: p.into(),
+                extra: Default::default(),
+            })
+        }
+        fn branch(&self, _: &str) -> Option<String> {
+            Some("feature".into())
+        }
+        fn agent_pid(&self) -> Option<i64> {
+            Some(self.pid)
+        }
+        fn alive(&self, pid: i64) -> bool {
+            self.alive.contains(&pid)
+        }
+        fn pending_dir(&self) -> Option<PathBuf> {
+            Some(self.pending.clone())
+        }
+    }
+
+    struct World {
+        _t: Scratch,
+        root: PathBuf,
+        clock: Arc<Mutex<chrono::DateTime<chrono::Utc>>>,
+        fake: Fake,
+    }
+
+    fn world(tag: &str) -> World {
+        let dir =
+            std::env::temp_dir().join(format!("baton-hook-event-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        World {
+            root: dir.join("contexts"),
+            fake: Fake {
+                pane: Some("%3"),
+                pid: 100,
+                alive: vec![100],
+                pending: dir.join("workers"),
+            },
+            _t: Scratch(dir),
+            clock: Arc::new(Mutex::new(
+                baton_state::parse_time("2026-12-03T18:00:00Z").unwrap(),
+            )),
+        }
+    }
+
+    impl World {
+        fn store(&self, ctx: &str) -> Store {
+            let c = self.clock.clone();
+            Store::new(&self.root, ctx)
+                .unwrap()
+                .with_clock(move || *c.lock().unwrap())
+        }
+        fn tick(&self, secs: i64) {
+            *self.clock.lock().unwrap() += chrono::Duration::seconds(secs);
+        }
+        fn fire(&self, who: &Who, payload: Value) {
+            let d = Agent::ClaudeCode.decode(&payload).expect("decodes");
+            apply(
+                &self.store(&who.context),
+                Agent::ClaudeCode,
+                who,
+                &d,
+                &self.fake,
+            )
+            .unwrap();
+        }
+        fn session(&self, ctx: &str, id: &str) -> Session {
+            read::snapshot(&self.store(ctx).session_path(id)).unwrap()
+        }
+        fn task(&self, leaf: &str) -> baton_state::Task {
+            read::snapshot(&self.store("jbh").task_path(leaf)).unwrap()
+        }
+        fn events(&self, ctx: &str, leaf: Option<&str>) -> Vec<Event> {
+            read::Cursor::new(self.store(ctx).log_path(leaf))
+                .read_new()
+                .into_iter()
+                .map(Result::unwrap)
+                .collect()
+        }
+    }
+
+    fn worker() -> Who {
+        Who {
+            context: "jbh".into(),
+            role: "worker".into(),
+            leaf: Some("jbh-1".into()),
+            kind: "task".into(),
+            branch: Some("jbh-1-x".into()),
+            worktree: Some("/wt/jbh-1".into()),
+            launch_dir: "/wt/jbh-1".into(),
+        }
+    }
+
+    fn home() -> Who {
+        Who {
+            context: "jbh".into(),
+            role: "home".into(),
+            leaf: None,
+            kind: "task".into(),
+            branch: None,
+            worktree: None,
+            launch_dir: "/ws".into(),
+        }
+    }
+
+    fn ev(name: &str, extra: Value) -> Value {
+        let mut v = json!({"session_id": "s1", "hook_event_name": name, "cwd": "/wt/jbh-1",
+                           "transcript_path": "/t/s1.jsonl"});
+        v.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        v
+    }
+
+    #[test]
+    fn a_worker_turn_end_to_end() {
+        let w = world("turn");
+        let who = worker();
+        w.fire(&who, ev("SessionStart", json!({"source": "startup"})));
+        let s = w.session("jbh", "s1");
+        assert_eq!(
+            (s.status.as_str(), s.role.as_str(), s.leaf.as_deref()),
+            ("idle", "worker", Some("jbh-1"))
+        );
+        assert_eq!((s.pid, s.branch.as_deref()), (Some(100), Some("feature")));
+        assert_eq!(s.tmux.unwrap().pane_id, "%3");
+        assert_eq!(s.transcript.unwrap()["path"], "/t/s1.jsonl");
+        let t = w.task("jbh-1");
+        assert_eq!(
+            (t.agent.as_str(), t.branch.as_deref(), t.worktree.as_deref()),
+            ("claude-code", Some("jbh-1-x"), Some("/wt/jbh-1"))
+        );
+        assert_eq!(t.last_activity.what, "session start");
+
+        w.tick(5);
+        w.fire(
+            &who,
+            ev("UserPromptSubmit", json!({"prompt": "run baton:resume"})),
+        );
+        w.fire(
+            &who,
+            ev(
+                "PreToolUse",
+                json!({"tool_name": "Bash", "tool_use_id": "t1"}),
+            ),
+        );
+        let s = w.session("jbh", "s1");
+        assert_eq!(
+            (s.status.as_str(), s.tool_calls, s.last_tool.as_deref()),
+            ("working", 1, Some("Bash"))
+        );
+        assert_eq!(s.last_prompt.as_deref(), Some("run baton:resume"));
+        let t = w.task("jbh-1");
+        assert_eq!(
+            (t.last_prompt.as_deref(), t.last_tool.as_deref()),
+            (Some("run baton:resume"), Some("Bash"))
+        );
+
+        w.fire(
+            &who,
+            ev(
+                "UserPromptSubmit",
+                json!({"prompt": "<task-notification>done</task-notification>"}),
+            ),
+        );
+        assert_eq!(
+            w.session("jbh", "s1").last_prompt.as_deref(),
+            Some("run baton:resume"),
+            "injected prompts are not the person's"
+        );
+
+        w.fire(
+            &who,
+            ev("Stop", json!({"last_assistant_message": "All done."})),
+        );
+        let s = w.session("jbh", "s1");
+        assert_eq!(
+            (s.status.as_str(), s.last_message.as_deref()),
+            ("idle", Some("All done."))
+        );
+        assert_eq!(w.task("jbh-1").last_message.as_deref(), Some("All done."));
+
+        w.fire(&who, ev("SessionEnd", json!({"reason": "logout"})));
+        let s = w.session("jbh", "s1");
+        assert_eq!((s.status.as_str(), s.ended_at.is_some()), ("ended", true));
+
+        let kinds: Vec<_> = w
+            .events("jbh", Some("jbh-1"))
+            .iter()
+            .map(|e| e.kind.clone())
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "session-start",
+                "prompt",
+                "prompt",
+                "turn-end",
+                "session-end"
+            ]
+        );
+        let evs = w.events("jbh", Some("jbh-1"));
+        assert_eq!(evs[2].fields["from"], "agent");
+        assert_eq!(evs[0].fields["resumed"], false);
+        assert!(
+            evs.iter()
+                .all(|e| e.source == "hook:claude-code" && e.session_id.as_deref() == Some("s1"))
+        );
+        assert!(w.events("jbh", None).is_empty(), "nothing in the home log");
+    }
+
+    #[test]
+    fn questions_permissions_and_answers() {
+        let w = world("ask");
+        let who = worker();
+        w.fire(&who, ev("SessionStart", json!({})));
+        let ask = json!({"questions": [{"question": "Which layout?", "options": [{"label": "A"}, {"label": "B"}]}]});
+        w.fire(
+            &who,
+            ev(
+                "PreToolUse",
+                json!({"tool_name": "AskUserQuestion", "tool_use_id": "q1", "tool_input": ask}),
+            ),
+        );
+        let s = w.session("jbh", "s1");
+        assert_eq!(s.status, "needs_input");
+        let wt = s.waiting.unwrap();
+        assert_eq!(
+            (wt.kind.as_str(), wt.text.as_str(), wt.options.unwrap()),
+            (
+                "question",
+                "Which layout?",
+                vec!["A".to_string(), "B".into()]
+            )
+        );
+
+        // A call side by side with the dialog leaves it open; the idle notification doesn't replace it.
+        w.fire(&who, ev("PreToolUse", json!({"tool_name": "Read"})));
+        w.fire(
+            &who,
+            ev(
+                "Notification",
+                json!({"notification_type": "idle_prompt", "message": "waiting"}),
+            ),
+        );
+        let s = w.session("jbh", "s1");
+        assert_eq!(
+            (s.status.as_str(), s.waiting.unwrap().text.as_str()),
+            ("needs_input", "Which layout?")
+        );
+
+        w.fire(
+            &who,
+            ev(
+                "PostToolUse",
+                json!({"tool_name": "AskUserQuestion", "tool_use_id": "q1",
+            "tool_response": {"answers": {"Which layout?": "B"}}}),
+            ),
+        );
+        let s = w.session("jbh", "s1");
+        assert_eq!((s.status.as_str(), s.waiting.is_none()), ("working", true));
+
+        w.fire(
+            &who,
+            ev(
+                "PermissionRequest",
+                json!({"tool_name": "Write", "tool_input": {"file_path": "/x/y.rs"}}),
+            ),
+        );
+        let s = w.session("jbh", "s1");
+        assert_eq!(s.status, "needs_permission");
+        assert_eq!(s.waiting.unwrap().text, "Write: /x/y.rs");
+        w.tick(3);
+        w.fire(&who, ev("PreToolUse", json!({"tool_name": "Write"})));
+        assert_eq!(
+            w.session("jbh", "s1").status,
+            "working",
+            "the permission was granted"
+        );
+
+        let evs = w.events("jbh", Some("jbh-1"));
+        let kinds: Vec<_> = evs.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(kinds, ["session-start", "question", "answer", "permission"]);
+        assert_eq!(evs[1].fields["options"], json!(["A", "B"]));
+        assert_eq!(evs[2].fields["text"], "Which layout? → B");
+        assert_eq!(evs[3].fields["resource"], "/x/y.rs");
+    }
+
+    #[test]
+    fn a_dismissed_dialog_goes_idle() {
+        let w = world("dismiss");
+        let who = worker();
+        w.fire(
+            &who,
+            ev(
+                "PreToolUse",
+                json!({"tool_name": "ExitPlanMode", "tool_input": {"plan": "Do it"}}),
+            ),
+        );
+        let s = w.session("jbh", "s1");
+        assert_eq!(
+            (s.status.as_str(), s.waiting.as_ref().unwrap().kind.as_str()),
+            ("needs_input", "dialog")
+        );
+        assert_eq!(
+            s.pid,
+            Some(100),
+            "a session first seen mid-way still gets its seat"
+        );
+        w.fire(
+            &who,
+            ev("PostToolUseFailure", json!({"tool_name": "ExitPlanMode"})),
+        );
+        let s = w.session("jbh", "s1");
+        assert_eq!(
+            (
+                s.status.as_str(),
+                s.waiting.is_none(),
+                s.idle_since.is_some()
+            ),
+            ("idle", true, true)
+        );
+    }
+
+    #[test]
+    fn sub_agents_become_worker_events_and_leave_status_alone() {
+        let w = world("workers");
+        let who = home();
+        w.fire(&who, ev("SessionStart", json!({})));
+        w.fire(
+            &who,
+            ev(
+                "PreToolUse",
+                json!({"tool_name": "Agent", "tool_use_id": "c1",
+            "tool_input": {"description": "jbh-9: survey", "subagent_type": "Explore"}}),
+            ),
+        );
+        w.fire(
+            &who,
+            ev(
+                "SubagentStart",
+                json!({"agent_id": "a1", "agent_type": "Explore"}),
+            ),
+        );
+        w.fire(
+            &who,
+            ev("Stop", json!({"last_assistant_message": "started"})),
+        );
+        w.fire(
+            &who,
+            ev("PreToolUse", json!({"tool_name": "Read", "agent_id": "a1"})),
+        );
+        w.fire(
+            &who,
+            ev(
+                "Stop",
+                json!({"agent_id": "a1", "last_assistant_message": "inner"}),
+            ),
+        );
+        let s = w.session("jbh", "s1");
+        assert_eq!(
+            (s.status.as_str(), s.last_message.as_deref()),
+            ("idle", Some("started"))
+        );
+        w.fire(&who, ev("SubagentStop", json!({"agent_id": "a1", "agent_type": "Explore", "last_assistant_message": "report"})));
+        let evs = w.events("jbh", None);
+        let kinds: Vec<_> = evs.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(
+            kinds,
+            ["session-start", "worker-start", "turn-end", "worker-stop"]
+        );
+        assert_eq!(evs[1].fields["description"], "jbh-9: survey");
+        assert_eq!(evs[1].fields["worker_id"], "a1");
+        assert_eq!(evs[3].fields["report"], "report");
+        assert!(
+            std::fs::read_dir(&w.fake.pending).unwrap().all(|e| !e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".json"))
+        );
+        assert!(
+            !w.store("jbh").dir().join("tasks").exists(),
+            "a home session has no task"
+        );
+    }
+
+    #[test]
+    fn a_new_session_in_the_same_seat_retires_the_old() {
+        let mut w = world("seat");
+        let who = worker();
+        w.fire(&who, ev("SessionStart", json!({})));
+        // /clear: same process, new id.
+        w.fire(
+            &who,
+            ev(
+                "SessionStart",
+                json!({"session_id": "s2", "source": "clear"}),
+            ),
+        );
+        assert_eq!(w.session("jbh", "s1").status, "ended");
+        assert_eq!(w.session("jbh", "s2").status, "idle");
+        // Same pane, the old process gone: replaced, in another context too.
+        let mut other = home();
+        other.context = "work".into();
+        w.fake.pid = 200;
+        w.fake.alive = vec![200];
+        w.fire(&other, ev("SessionStart", json!({"session_id": "s3"})));
+        assert_eq!(w.session("jbh", "s2").status, "ended");
+        // Same pane, the old process alive: a nested session, kept.
+        w.fake.pid = 300;
+        w.fake.alive = vec![200, 300];
+        w.fire(&who, ev("SessionStart", json!({"session_id": "s4"})));
+        assert_eq!(w.session("work", "s3").status, "idle");
+        let ends: Vec<_> = w
+            .events("jbh", Some("jbh-1"))
+            .into_iter()
+            .filter(|e| e.kind == "session-end")
+            .collect();
+        assert_eq!(ends.len(), 2);
+        assert_eq!(ends[0].session_id.as_deref(), Some("s1"));
+    }
+
+    #[test]
+    fn activity_is_coalesced_but_changes_are_not() {
+        let w = world("coalesce");
+        let who = worker();
+        w.fire(&who, ev("SessionStart", json!({})));
+        w.fire(&who, ev("PreToolUse", json!({"tool_name": "Bash"})));
+        let path = w.store("jbh").task_path("jbh-1");
+        let before = std::fs::read_to_string(&path).unwrap();
+        w.tick(10);
+        w.fire(&who, ev("PreToolUse", json!({"tool_name": "Bash"})));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            before,
+            "same tool within the minute"
+        );
+        w.tick(60);
+        w.fire(&who, ev("PreToolUse", json!({"tool_name": "Bash"})));
+        assert_eq!(w.task("jbh-1").last_activity.at, "2026-12-03T18:01:10Z");
+    }
+
+    #[test]
+    fn home_start_prunes() {
+        let w = world("prune");
+        let s = w.store("jbh");
+        s.update_session("old", true, |x| {
+            x.status = "ended".into();
+            x.ended_at = Some("2026-11-01T00:00:00Z".into());
+        })
+        .unwrap();
+        w.fire(&home(), ev("SessionStart", json!({})));
+        assert!(!s.session_path("old").exists());
+    }
+
+    #[test]
+    fn helpers() {
+        assert_eq!(
+            notification_status("permission_prompt", ""),
+            Some(("needs_permission", "permission"))
+        );
+        assert_eq!(
+            notification_status("other", "Should I go on?"),
+            Some(("needs_input", "question"))
+        );
+        assert_eq!(notification_status("other", "fyi"), None);
+        assert_eq!(
+            describe("Bash", &json!({"command": "ls"})),
+            ("Bash: ls".into(), None)
+        );
+        assert_eq!(describe("Mystery", &Value::Null).0, "Mystery");
+        assert!(
+            describe("X", &json!({"k": "v".repeat(500)}))
+                .0
+                .ends_with('…')
+        );
+        assert_eq!(
+            questions("AskUserQuestion", &json!({})),
+            vec![("A question".to_string(), vec![])]
+        );
+        assert!(within("2026-12-03T18:00:00Z", "2026-12-03T18:00:01Z", 2));
+        assert!(!within("2026-12-03T18:00:00Z", "2026-12-03T18:00:02Z", 2));
+        assert!(injected("  [SYSTEM NOTIFICATION x"));
+    }
+}

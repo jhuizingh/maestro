@@ -640,10 +640,14 @@ other call. GitHub's vocabulary stops at the backend; callers see the lowercase 
 
 ### The state directory
 Live, machine-local state (which sessions run where, what each is doing, each task's derived
-workflow state, and an append-only history) is to be written by baton's hooks and skills to
+workflow state, and an append-only history) is written by baton's hooks and skills to
 `${XDG_STATE_HOME:-~/.local/state}/baton/contexts/<context>/`, for readers such as fermata to
-watch. The format is the seam, and it is defined before any writer:
-[`references/state.md`](./references/state.md). Nothing writes it yet.
+watch. The format is the seam: [`references/state.md`](./references/state.md). Since 0.38.0 the
+`baton-hook` binary writes it, through the `baton-state` library that readers can use too:
+`baton-hook claude-code event` on every session hook, and `baton-hook state …` from `baton:start`,
+`resume`, `pr`, `finish` and `cleanup-worktrees`. Snapshots are rewritten atomically and only when
+something changed, and a task's `last_activity` at most once a minute. kiro sessions write nothing
+until their decoder lands (phase 4f).
 
 ### How a skill finds the scripts
 A skill's Bash block is a fresh shell, and the harness's `CLAUDE_PLUGIN_ROOT` does not reliably
@@ -803,8 +807,9 @@ script, `bash -c`, `eval`, or a directory held in an unknown variable is not see
 `scripts/git-invocations.sh`, which lists its limits.
 
 ### The hook binary
-The guards above, and the session-start orientation, run as one Rust binary, `baton-hook`
-(`baton-hook <agent> session-start | pre-tool`), so they cost about a process spawn instead of
+The guards above, the session-start orientation and the state directory's writes run as one Rust
+binary, `baton-hook` (`baton-hook <agent> session-start | pre-tool | event`, and `baton-hook
+state …` for the skills), so they cost about a process spawn instead of
 bash, jq and git on every call, and so another agent's hooks (kiro's) are read by the same code. `<agent>` (`claude-code` or `kiro`) picks the decoder for that agent's payloads; the
 rest is shared.
 
@@ -813,7 +818,7 @@ rest is shared.
   tests had held both to byte-for-byte parity. For its slow paths it calls the same scripts
   (`resolve-context.sh`, `task-identity.sh`, `git-invocations.sh`, `tracker.sh`).
 - **`hooks/run` is the entry point** an agent's hook registration calls: `hooks/run <agent>
-  <subcommand>`. It finds the binary (`$BATON_HOOK_BIN`, `~/.cargo/bin/baton-hook`, then `PATH`)
+  <subcommand>`, and the skills' `hooks/run state …`, which without the binary does nothing. It finds the binary (`$BATON_HOOK_BIN`, `~/.cargo/bin/baton-hook`, then `PATH`)
   and passes it the plugin's root. **Without the binary it fails open**: the guards allow the call,
   and it says so once per session, pointing at `baton:doctor`. Failing closed would block every
   shell command the moment a plugin update lands ahead of the binary.

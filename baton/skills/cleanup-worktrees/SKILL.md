@@ -451,7 +451,13 @@ git -C <repo> worktree remove "$WT" --force
 # The guard is the verdict's (Step 3), never chosen here; the delete is pinned to $BR_SHA.
 "$BATON/scripts/branch-prune.sh" delete --repo <repo> --branch "$BR" \
   --guard "$BRANCH_GUARD" --expect "$BR_SHA" --no-fetch
+# The task's files in the state directory go with it (references/state.md, "Removal").
+"$BATON/hooks/run" state remove --context "$(jq -r .name <<<"$CTX_JSON")" --leaf "$LEAF" >/dev/null \
+  || echo "cleanup: could not remove $LEAF from the state directory (carrying on)"
 ```
+
+The state-directory removal is never fatal, and silent without the `baton-hook` binary. Readers
+treat the vanished task file as finished.
 
 The branch goes through `branch-prune.sh delete`, not `git branch -d`. `-d` judges "merged"
 against the branch's upstream or the primary clone's **current HEAD** — local `main`, routinely
@@ -761,6 +767,7 @@ and offer `--inline` — never proceed on a guessed report.
    git -C "$(jq -r .repo <<<"$ROW")" worktree remove "$WT" --force
    "$BATON/scripts/branch-prune.sh" delete --repo "$(jq -r .repo <<<"$ROW")" --branch "$BR" --require-merged
    CTX_JSON="$(BATON_CONTEXT="$(jq -r .context <<<"$ROW")" "$RESOLVER")"
+   "$BATON/hooks/run" state remove --context "$(jq -r .name <<<"$CTX_JSON")" --leaf "$LEAF" >/dev/null || true
    # then hooks.home.on_cleanup from $CTX_JSON, with the identity group exported (Step 4)
    ```
 

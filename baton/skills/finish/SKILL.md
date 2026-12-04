@@ -147,6 +147,23 @@ Step 7 below reads the same conclusion to decide whether to apply `no-pr-needed`
 If a `parent` exists and this was its last open child, note that the parent is now unblocked /
 can close (respect any `all-children` gate).
 
+Then record the step in the state directory (`../../references/state.md`), whether the bead was
+closed or left open. Never fatal, and silent without the `baton-hook` binary:
+
+```bash
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
+BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
+_BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
+[ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
+[ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
+[ -d "$BATON/scripts" ] || { echo "baton: cannot locate plugin scripts (set CLAUDE_PLUGIN_ROOT or install the plugin)" >&2; exit 1; }
+CNAME="$(jq -r .name <<<"$CTX")"
+"$BATON/hooks/run" state write --context "$CNAME" --leaf "$LEAF" --no-create \
+  --step finish --detail "<closed | left open>: <the one-line summary>" >/dev/null \
+  || echo "baton:finish: could not write the state directory (carrying on)"
+```
+
 ### Step 6 — Run post_finish hooks
 
 Run each action in `hooks.worker.post_finish` (from `$CTX`).

@@ -1,13 +1,15 @@
 [package]
 name = "baton-hook"
-version = "0.37.1"
+version = "0.38.0"
 edition = "2024"
 rust-version = "1.91"
 build = "build.rs"
-description = "baton's agent hooks (session-start, pre-tool) as one binary, for Claude Code and kiro"
+description = "baton's agent hooks (session-start, pre-tool, event) and state writes as one binary, for Claude Code and kiro"
 publish = false
 
 [dependencies]
+baton-state = { path = "../baton-state" }
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 regex = "1.13.1"
 serde_json = "1.0.154"
 

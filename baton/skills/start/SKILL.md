@@ -236,6 +236,30 @@ to say (no remote configured, or the push failed). Relay that line. A skipped pu
 the context sets `task_tracking.sync: false`. See "Keeping a tracker in step with its remote" in
 `../../references/tracker.md`.
 
+**Then record the task in the state directory** (`../../references/state.md`), the machine-local
+view that readers such as fermata watch:
+
+```bash
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
+BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
+_BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
+[ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
+[ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
+[ -d "$BATON/scripts" ] || { echo "baton: cannot locate plugin scripts (set CLAUDE_PLUGIN_ROOT or install the plugin)" >&2; exit 1; }
+T="$("$TRK" get "$LEAF")" || T='{}'
+CNAME="$(jq -r .name <<<"$CTX")"
+AGENT_TYPE="$(jq -r '.agent.type // "claude-code"' <<<"$CTX")"
+"$BATON/hooks/run" state write --context "$CNAME" --leaf "$LEAF" \
+  --step start --detail "worktree $WT" --kind task --title "$(jq -r '.title // ""' <<<"$T")" \
+  --driver "$(jq -r '.assignee // ""' <<<"$T")" --agent "$AGENT_TYPE" \
+  --repo "<repo-name>" --branch "$BR" --worktree "$WT" >/dev/null \
+  || echo "baton:start: could not write the state directory (carrying on)"
+```
+
+Never fatal, and silent when the `baton-hook` binary isn't installed: the directory is a view of
+what is happening here, not a record. An empty value leaves its field as it was.
+
 If the repo has a `package.json` (or other obvious deps), install them in the worktree.
 
 ### Review mode — `baton:start --review <PR>`
@@ -351,8 +375,9 @@ about the PR by number later.
 The registry entry carries `kind`, `pr` and `pr_url`, and every later step reads the PR from
 there (or from the carrier's `REVIEW_PR`) — **never from the branch name**. As in Step 6, a failed
 registry write is not fatal: say so and carry on. Then push the tracker with
-`tracker-sync.sh push`, exactly as Step 6 does. Skip dependency installs unless the user wants to
-run the code.
+`tracker-sync.sh push`, exactly as Step 6 does, and write the state directory as Step 6 does with
+`--kind review` and `--detail "review of PR $REVIEW_PR"`. Skip dependency installs unless the user
+wants to run the code.
 
 Rejoin at **Step 7** (`on_dispatch` hooks see `TASK_KIND=review`, so a context's ticket glue can
 skip it) and **Step 8** (hand-off). In Step 9, say it is a review: read-only by default, and

@@ -1,5 +1,65 @@
-//! baton's state directory (docs/kiro-agent-plan.md §4.1): the types, reader, atomic writer and
-//! derivation shared by `baton-hook` and fermata.
+//! baton's state directory: the types, the writer and the reader shared by `baton-hook` (which
+//! writes it) and fermata (which reads it).
 //!
-//! A stub. The format is defined in `baton/references/state.md` (phase 4a, landed); the types land
-//! here in 4b. Until then nothing depends on this crate.
+//! The contract is `baton/references/state.md`; this crate is its Rust form. Where the two
+//! differ, the file wins, and a change to either is made to both in one change.
+//!
+//! - [`model`]: the task, session and event shapes, keeping fields this version doesn't know.
+//! - [`Store`]: the writer for one context. Snapshots are rewritten under a lock, atomically, and
+//!   only when something a reader shows changed; events are appended one line per write.
+//! - [`read`]: the reader: snapshots, and event logs read incrementally from an offset.
+
+pub mod model;
+pub mod paths;
+pub mod read;
+mod store;
+pub mod text;
+
+pub use model::{Activity, Change, Event, Session, Task, Tmux, Waiting, Workflow};
+pub use store::{Store, Written};
+
+/// The schema version this crate reads and writes. Fields are only ever added within it.
+pub const SCHEMA: u32 = 1;
+
+/// A time as the contract writes it: RFC 3339, UTC, second precision, with a `Z`.
+pub fn stamp(t: chrono::DateTime<chrono::Utc>) -> String {
+    t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+/// Parse a contract time; `None` for anything else.
+pub fn parse_time(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(|t| t.with_timezone(&chrono::Utc))
+}
+
+/// Whether a process with this pid exists on this machine. A session whose `pid` is set, isn't
+/// alive and isn't `ended` is dead (state.md, "Session status").
+pub fn pid_alive(pid: i64) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: kill(2) with signal 0 only checks existence; EPERM still means it exists.
+    pid > 0
+        && (unsafe { libc::kill(pid, 0) } == 0
+            || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stamps_round_trip() {
+        let t = parse_time("2026-12-03T18:08:05Z").unwrap();
+        assert_eq!(stamp(t), "2026-12-03T18:08:05Z");
+        assert!(parse_time("yesterday").is_none());
+    }
+
+    #[test]
+    fn our_own_pid_is_alive() {
+        assert!(pid_alive(std::process::id() as i64));
+        assert!(!pid_alive(0));
+        assert!(!pid_alive(-4));
+    }
+}

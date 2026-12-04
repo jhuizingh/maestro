@@ -1,25 +1,30 @@
 //! `baton-hook`: baton's agent hooks as one binary (docs/kiro-agent-plan.md §4.2).
 //!
-//! `baton-hook <agent> session-start | pre-tool`, with the hook payload on stdin. `<agent>` picks
+//! `baton-hook <agent> session-start | pre-tool | event`, with the hook payload on stdin, and
+//! `baton-hook state write | remove | prune` for the lifecycle skills' state writes. `<agent>` picks
 //! the decoder, so each agent's payload shape is read in one place (`agent.rs`). The hot paths are
 //! native; the slow paths call the same baton scripts the shell hooks did, so the two agree.
 //!
 //! Fails open: a missing script, an unreadable payload or a panic allows the call and says nothing.
 
 mod agent;
+mod event;
 mod glob;
 mod guard_foreign;
 mod guard_primary;
 mod once;
 mod proc;
 mod session_start;
+mod state_cmd;
+mod who;
 
 use agent::Agent;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: baton-hook [--baton-root DIR] [--plugin-version V] <claude-code|kiro> <session-start|pre-tool>
+const USAGE: &str = "usage: baton-hook [--baton-root DIR] [--plugin-version V] <claude-code|kiro> <session-start|pre-tool|event>
+       baton-hook state <write|remove|prune> … (baton-hook state --help)
        baton-hook --version";
 
 /// Everything a hook needs: who called, where baton's scripts are, and the payload.
@@ -60,7 +65,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         return Err("expected <agent> <subcommand>".into());
     };
     let agent = Agent::parse(agent).ok_or_else(|| format!("unknown agent '{agent}'"))?;
-    if !matches!(sub.as_str(), "session-start" | "pre-tool") {
+    if !matches!(sub.as_str(), "session-start" | "pre-tool" | "event") {
         return Err(format!("unknown subcommand '{sub}'"));
     }
     let baton = baton.or_else(|| std::env::var_os("BATON_ROOT").map(PathBuf::from));
@@ -70,6 +75,15 @@ fn parse(args: &[String]) -> Result<Args, String> {
         agent,
         sub: sub.clone(),
     })
+}
+
+/// The arguments after `state`, when this is a `state` command (the shim's options may precede it).
+fn state_args(argv: &[String]) -> Option<&[String]> {
+    let mut i = 0;
+    while i < argv.len() && matches!(argv[i].as_str(), "--baton-root" | "--plugin-version") {
+        i += 2;
+    }
+    (argv.get(i).map(String::as_str) == Some("state")).then(|| &argv[i + 1..])
 }
 
 /// The major version of `x.y.z`; `None` when it doesn't parse.
@@ -104,6 +118,9 @@ fn run(args: Args, payload: serde_json::Value) -> Outcome {
     if let Some(pv) = &plugin_version
         && major(pv) != major(ours)
     {
+        if args.sub == "event" {
+            return Outcome::Allow;
+        }
         // Refuse a plugin major this binary was not built for, and say so once per session.
         let msg = format!(
             "baton: baton-hook {ours} does not support baton plugin {pv}, so baton's hooks are off \
@@ -117,6 +134,7 @@ fn run(args: Args, payload: serde_json::Value) -> Outcome {
     }
     match args.sub.as_str() {
         "session-start" => session_start::run(&hook),
+        "event" => event::run(&hook),
         _ => match guard_primary::run(&hook) {
             Outcome::Allow => guard_foreign::run(&hook),
             other => other,
@@ -129,6 +147,13 @@ fn main() -> ExitCode {
     if argv.iter().any(|a| a == "--version" || a == "-V") {
         println!("baton-hook {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
+    }
+    if let Some(rest) = state_args(&argv) {
+        if rest.iter().any(|a| a == "--help" || a == "-h") {
+            println!("{}", state_cmd::USAGE);
+            return ExitCode::SUCCESS;
+        }
+        return ExitCode::from(state_cmd::main(rest, None));
     }
     if argv.iter().any(|a| a == "--help" || a == "-h") {
         println!("{USAGE}");
@@ -186,9 +211,20 @@ mod tests {
     #[test]
     fn rejects_unknown_input() {
         assert!(args(&["codex", "pre-tool"]).is_err());
-        assert!(args(&["kiro", "event"]).is_err());
+        assert!(args(&["kiro", "evnt"]).is_err());
         assert!(args(&["kiro"]).is_err());
         assert!(args(&["--nope", "kiro", "pre-tool"]).is_err());
+    }
+
+    #[test]
+    fn finds_state_commands() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            state_args(&v(&["--baton-root", "/b", "state", "prune"])).unwrap(),
+            &v(&["prune"])[..]
+        );
+        assert!(state_args(&v(&["claude-code", "event"])).is_none());
+        assert!(args(&["claude-code", "event"]).is_ok());
     }
 
     #[test]

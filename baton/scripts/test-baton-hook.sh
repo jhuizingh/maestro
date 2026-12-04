@@ -105,6 +105,28 @@ if [ "$RC" = 1 ]; then _ok "an unknown agent is a usage error, not a block"; els
 OUT="$("$BATON_HOOK_BIN" claude-code pre-tool <<<'{"tool_name":"Bash","tool_input":{"command":"git checkout -b x"}}' 2>&1)"; RC=$?
 if [ "$RC" = 0 ] && [ -z "$OUT" ]; then _ok "no baton root: allows"; else _bad "no baton root: allows" "rc $RC: $OUT"; fi
 
+echo "the state directory (event and state)"
+SD="$XDG_STATE_HOME/baton/contexts/one"
+OUT="$(cd "$TMP/ws" && "$SHIM" claude-code event <<<"{\"hook_event_name\":\"SessionStart\",\"session_id\":\"ev1\",\"cwd\":\"$TMP/ws\"}" 2>&1)"; RC=$?
+if [ "$RC" = 0 ] && [ -z "$OUT" ] && [ "$(jq -r '.role + " " + .status' "$SD/sessions/ev1.json" 2>/dev/null)" = "home idle" ]
+then _ok "event: a home session start writes its session file, silently"; else _bad "event: home session start" "rc $RC: $OUT"; fi
+OUT="$(cd "$TMP/ws" && "$SHIM" claude-code event <<<'{"hook_event_name":"Stop","session_id":"ev1","last_assistant_message":"done"}' 2>&1)"
+if [ -z "$OUT" ] && [ "$(jq -r .kind "$SD/events/_home.jsonl" | paste -sd, -)" = "session-start,turn-end" ]
+then _ok "event: lines go to the home log"; else _bad "event: lines go to the home log" "$OUT"; fi
+OUT="$(cd "$TMP" && "$SHIM" claude-code event <<<"{\"hook_event_name\":\"SessionStart\",\"session_id\":\"ev2\",\"cwd\":\"$TMP\"}" 2>&1)"
+if [ -z "$OUT" ] && [ ! -e "$SD/sessions/ev2.json" ]; then _ok "event: outside every context (only the default matches), nothing is written"
+else _bad "event: outside every context" "$OUT"; fi
+OUT="$(BATON_HOOK_BIN=/usr/bin/false "$SHIM" claude-code event <<<'{}' 2>&1)"; RC=$?
+if [ "$RC" = 0 ] && [ -z "$OUT" ]; then _ok "event: a failing binary never surfaces as a hook error"; else _bad "event: a failing binary" "rc $RC: $OUT"; fi
+OUT="$("$SHIM" state write --context one --leaf t-1 --step start --title "A task")"; RC=$?
+if [ "$RC" = 0 ] && [ "$(jq -r .result <<<"$OUT")" = created ] && [ "$(jq -r .title "$SD/tasks/t-1.json")" = "A task" ]
+then _ok "state write: creates the task file"; else _bad "state write" "rc $RC: $OUT"; fi
+OUT="$("$SHIM" state remove --context one --leaf t-1)"; RC=$?
+if [ "$RC" = 0 ] && [ ! -e "$SD/tasks/t-1.json" ] && [ ! -e "$SD/events/t-1.jsonl" ]; then _ok "state remove: the task's files go"
+else _bad "state remove" "rc $RC: $OUT"; fi
+OUT="$(BATON_HOOK_BIN="$TMP/none" PATH=/usr/bin:/bin "$SHIM" state write --context one --leaf t-2 2>&1)"; RC=$?
+if [ "$RC" = 0 ] && [ -z "$OUT" ]; then _ok "state with no binary: skipped silently"; else _bad "state with no binary" "rc $RC: $OUT"; fi
+
 echo "hook-binary.sh (baton:doctor's check)"
 HB="$HERE/hook-binary.sh"
 WANT="$(jq -r .version "$HERE/../.claude-plugin/plugin.json")"

@@ -1,7 +1,8 @@
 #!/bin/sh
 # baton hook shim: run `baton-hook <agent> <subcommand>` with the hook payload on stdin.
 #
-#   hooks/run <claude-code|kiro> <session-start|pre-tool>
+#   hooks/run <claude-code|kiro> <session-start|pre-tool|event>
+#   hooks/run state <write|remove|prune> …     (the lifecycle skills' state writes)
 #
 # Passes the binary this plugin's root; it reads the plugin's version there and refuses a major it
 # wasn't built for. The binary is $BATON_HOOK_BIN, else ~/.cargo/bin/baton-hook (where `cargo
@@ -16,10 +17,21 @@
 AGENT="${1:-}"; SUB="${2:-}"
 case "$0" in */*) ROOT="${0%/*}/.." ;; *) ROOT=.. ;; esac
 
-for bin in "${BATON_HOOK_BIN:-}" "$HOME/.cargo/bin/baton-hook"; do
-  [ -n "$bin" ] && [ -x "$bin" ] && exec "$bin" --baton-root "$ROOT" "$AGENT" "$SUB"
+# `event` only records state and must never surface as a hook error, even from a binary older than
+# the plugin that doesn't know the subcommand yet; so it is run, not exec'd, and always exits 0.
+for bin in "${BATON_HOOK_BIN:-}" "$HOME/.cargo/bin/baton-hook" ""; do
+  [ -n "$bin" ] && [ -x "$bin" ] && break
 done
-bin="$(command -v baton-hook 2>/dev/null)" && [ -x "$bin" ] && exec "$bin" --baton-root "$ROOT" "$AGENT" "$SUB"
+[ -n "$bin" ] || { bin="$(command -v baton-hook 2>/dev/null)" && [ -x "$bin" ]; } || bin=""
+if [ -n "$bin" ]; then
+  [ "$SUB" = event ] || exec "$bin" --baton-root "$ROOT" "$@"
+  "$bin" --baton-root "$ROOT" "$@" >/dev/null 2>&1
+  exit 0
+fi
+
+# A state write without the binary is skipped: the state directory is a view, and the skill
+# carries on. baton:doctor reports the missing binary.
+[ "$AGENT" = state ] && exit 0
 
 # No binary. Say so once per session, keyed by the payload's session id.
 PAYLOAD="$(cat 2>/dev/null)"
