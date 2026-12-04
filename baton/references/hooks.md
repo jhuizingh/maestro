@@ -45,7 +45,7 @@ typo'd hook name is an error, not a silent no-op.
 | `home.on_dispatch` | home | `baton:start` (Step 7) | after the worktree + branch exist, before the worker session is launched | not a gate |
 | `home.on_cleanup` | home (or its background scan agent) | `baton:cleanup-worktrees` (Step 4) | once **per worktree removed** — auto-removed or confirmed | not a gate |
 | `worker.on_resume` | worker | `baton:resume` (Step 5) | after the bead loads and the branch is confirmed unmerged, before work begins | not a gate |
-| `worker.pre_pr` | worker | `baton:pr` (Step 3) | before the doc pass and `gh pr create` — **skipped if a PR is already open** | **gate** — stops the PR |
+| `worker.pre_pr` | worker | `baton:pr` (Step 3) | before the doc pass and the PR is opened (`forge.sh change-create`) — **skipped if a PR is already open** | **gate** — stops the PR |
 | `worker.pre_finish` | worker | `baton:finish` (Step 2) | before acceptance criteria are even checked | **gate** — stops the finish |
 | `worker.post_finish` | worker | `baton:finish` (Step 6) | after the bead is closed, before cleanup is signalled | not a gate |
 | `worker.on_review_notes` | worker (a review task's) | `baton:resume` (Step 3b) | after a review is posted, when it carried non-blocking notes the user confirmed | not a gate |
@@ -310,7 +310,7 @@ a dev server, re-installing deps that drift, printing a context-specific reminde
 ### `worker.pre_pr`
 
 **Fires:** in `baton:pr` Step 3 — after the "is there already an open PR?" check, before the
-documentation pass and before `gh pr create`.
+documentation pass and before the PR is opened (`forge.sh change-create`).
 **cwd:** the worktree.
 **Gets:** `LEAF` and `BR` reliably; recompute the rest if you need it.
 

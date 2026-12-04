@@ -112,7 +112,7 @@ flowchart LR
         IMPL["implement the acceptance criteria"]
         PR1["<b>baton:pr</b>"]
         WP(["hooks.worker.pre_pr"])
-        PR2["doc pass → <code>gh pr create</code>"]
+        PR2["doc pass → <code>forge.sh change-create</code>"]
         FI1["<b>baton:finish</b>"]
         WF(["hooks.worker.pre_finish"])
         FI2["verify criteria → doc pass → close bead"]
@@ -452,16 +452,16 @@ The check is subtler than it looks, in two ways:
 
 - **`git branch --merged` can't see a squash or rebase merge.** Both put a *new* commit on the
   base that isn't an ancestor of the feature branch, so an ancestry test says "not merged"
-  forever. GitHub knows, so `gh pr view` is the first rung; ancestry is the fallback for branches
-  with no PR (`in-place` work mode, a direct push) and for machines where `gh` is missing or
-  logged out. That fallback is never fatal, and the answer carries which rung produced it.
+  forever. The forge knows, so the PR (`forge.sh change-get`) is the first rung; ancestry is the
+  fallback for branches with no PR (`in-place` work mode, a direct push) and for machines where
+  the forge can't be asked (`gh` missing or logged out). That fallback is never fatal, and the answer carries which rung produced it.
 - **An empty `base..branch` range means "merged" and "nothing done yet" equally** — opposite
   situations wanting opposite responses. It's the trap that makes a resumed session rediscover
   its own merge state by hand. The script separates them by *where* the branch tip sits: a branch
   merged by a merge commit has its tip off the base's first-parent chain, while a branch nobody
   has committed to yet sits right on it.
 - **Neither the repo nor the base can be guessed.** In a fork with an `upstream` remote, a bare
-  `gh pr view` asks *upstream*, where the fork's own PRs are invisible; and a fork's default branch
+  `gh pr view` (with no `--repo`) asks *upstream*, where the fork's own PRs are invisible; and a fork's default branch
   is often not `main`. Either guess alone left merged branches unremovable forever. So the PR is
   asked of the remote `gh repo set-default` chose, else `origin`, and the base is the PR's own
   base, else origin's real default branch (asked of the remote if `origin/HEAD` isn't set). Both
@@ -621,6 +621,22 @@ Every launch path sets `BATON_SESSION_DIR` to the directory the session was laun
 agent's process alone, and the foreign-worktree guard reads the session's task from it, falling
 back to Claude Code's `CLAUDE_PROJECT_DIR`. A launcher reads the agent's flags as `{agent_args}` /
 `$AGENT_ARGS`; `{claude_args}` / `$CLAUDE_ARGS` carry the same value for launchers written before.
+
+### So is the forge
+PRs live on a forge, and which forge is a per-context setting too: `integration.forge` selects a
+backend under [`scripts/forge/`](./scripts/forge/), reached only through
+[`scripts/forge.sh`](./scripts/forge.sh). Today there is one backend, `github`, and a context with
+no `integration` block gets it. Every PR read and write (merge state, checks, reviews, opening,
+merging, posting a review) goes through it, and **no skill or script calls `gh` directly**: only
+`scripts/forge/github.sh` does, and [`scripts/test-forge.sh`](./scripts/test-forge.sh) fails on any
+other call. GitHub's vocabulary stops at the backend; callers see the lowercase change object of
+[`references/forge.md`](./references/forge.md), which also sketches GitLab against the same verbs.
+
+```
+  merge-state, review-state, pr-review,   →  forge.sh  →  forge/github.sh   ← implemented (gh)
+  home-requests, baton:pr/finish/…           (reads       forge/gitlab.sh   ← planned (glab)
+                                              integration.forge)
+```
 
 ### How a skill finds the scripts
 A skill's Bash block is a fresh shell, and the harness's `CLAUDE_PLUGIN_ROOT` does not reliably

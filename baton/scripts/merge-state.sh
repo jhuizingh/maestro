@@ -6,7 +6,7 @@
 # gets the same answer from the same evidence, and a fix to the ladder lands once.
 #
 # THE LADDER, in order:
-#   1. `gh pr view <branch>` — GitHub is the authority. `git branch --merged` false-negatives
+#   1. the branch's PR, through the forge seam (`forge.sh change-get`) — the forge is the authority. `git branch --merged` false-negatives
 #      on squash and rebase merges (both put a NEW commit on the base that is not an ancestor
 #      of the feature branch), so a squash-merged branch looks unmerged to ancestry forever.
 #   2. git ancestry against the base — the fallback when there is no PR at all (in-place work
@@ -34,7 +34,7 @@
 #
 # Usage:
 #   merge-state.sh [--branch <br>] [--pr <number>] [--repo <dir>] [--base <ref>] [--no-fetch]
-#                  [--checks] [--format json|env]
+#                  [--checks] [--format json|env] [--context <file|->]
 #
 # Options:
 #   --branch <br>   branch to ask about; default = current branch of --repo
@@ -49,6 +49,8 @@
 #   --checks        also report the PR's failing/pending check runs (costs nothing extra —
 #                   same gh call). Meaningless without an open PR; empty otherwise.
 #   --format        json (default), or `export K='V'` lines for `eval`
+#   --context <f>   the resolved context, handed to forge.sh (it selects the forge); default:
+#                   resolved once here. A caller asking about many branches passes it.
 #
 # JSON fields / env vars:
 #   merged      MERGED         yes | no
@@ -73,12 +75,12 @@
 # evidence was weak — gh being absent or logged out is a fallback, not a failure. Non-zero
 # only for a usage error or a non-git directory.
 #
-# Requires: git, jq. Uses gh when present.
+# Requires: git, jq. Reads the forge through scripts/forge.sh (GitHub: gh) when it can.
 
 set -uo pipefail   # deliberately NOT -e: probing gh/git for absence is normal control flow
 
 FORMAT=json
-BR=""; REPO="."; BASE=""; FETCH=yes; WANT_CHECKS=no; PR_ARG=
+BR=""; REPO="."; BASE=""; FETCH=yes; WANT_CHECKS=no; PR_ARG=; CONTEXT_SRC=
 
 _die() { echo "merge-state: $*" >&2; exit 1; }
 
@@ -91,7 +93,8 @@ while [ $# -gt 0 ]; do
     --no-fetch) FETCH=no;        shift ;;
     --checks)   WANT_CHECKS=yes; shift ;;
     --format)   FORMAT="${2:-json}"; shift 2 || _die "option '$1' needs a value" ;;
-    -h|--help)  sed -n '2,77p' "$0"; exit 0 ;;
+    --context)  CONTEXT_SRC="${2:-}"; shift 2 || _die "option '$1' needs a value" ;;
+    -h|--help)  sed -n '2,80p' "$0"; exit 0 ;;
     *) _die "unknown argument '$1'" ;;
   esac
 done
@@ -110,90 +113,65 @@ fi
 
 [ "$FETCH" = yes ] && _git fetch origin --quiet 2>/dev/null
 
-# --- which GitHub repo holds this branch's PR ---------------------------------------------
-# Never let gh guess. In a fork with an `upstream` remote and no `gh repo set-default`, gh picks
-# upstream, where the fork's own PRs are invisible — so a merged branch read as "no PR" and fell
-# through to ancestry (observed on two qmk_firmware worktrees, jbh-2sg). The rule, in order:
-#   1. the remote `gh repo set-default` chose (`remote.<r>.gh-resolved`) — an explicit choice,
-#      and the same place an unqualified `gh pr create` sends the PR
-#   2. origin — where the branch was pushed, so where baton's own PRs live
-# The URL is read raw from config (not `git remote get-url`) so an insteadOf rewrite can't hide
-# the GitHub coordinates. A remote that isn't GitHub-shaped leaves PR_REPO empty and gh falls back
-# to its own resolution — the old behaviour, no worse.
-_gh_slug() { # remote URL -> OWNER/REPO (github.com) or HOST/OWNER/REPO (Enterprise); "" if not one
-  local u="${1%/}" host path
-  u="${u%.git}"
-  case "$u" in
-    *://*) u="${u#*://}"; u="${u#*@}"; host="${u%%/*}"; path="${u#*/}"; host="${host%%:*}" ;;
-    *@*:*) u="${u#*@}";   host="${u%%:*}"; path="${u#*:}" ;;
-    *) return 0 ;;
-  esac
-  case "$path" in */*/*|/*|*/|'') return 0 ;; */*) ;; *) return 0 ;; esac
-  if [ "$host" = github.com ]; then printf '%s' "$path"; else printf '%s/%s' "$host" "$path"; fi
-}
-PR_REMOTE=""; PR_REPO=""
-RESOLVED="$(_git config --get-regexp '^remote\..*\.gh-resolved$' 2>/dev/null | head -n1 || true)"
-if [ -n "$RESOLVED" ]; then
-  R_KEY="${RESOLVED%% *}"; R_VAL="${RESOLVED#* }"
-  PR_REMOTE="${R_KEY#remote.}"; PR_REMOTE="${PR_REMOTE%.gh-resolved}"
-  # Current gh writes `base`; older versions wrote the OWNER/REPO itself.
-  case "$R_VAL" in base|'') PR_REPO="$(_gh_slug "$(_git config --get "remote.$PR_REMOTE.url" 2>/dev/null)")" ;;
-                   *)        PR_REPO="$R_VAL" ;; esac
+# --- which repo holds this branch's PR, and ask it ------------------------------------------
+# Both through the forge seam (references/forge.md): `repo-resolve` never lets the forge's tool
+# guess the repo (a fork with an `upstream` remote and no `gh repo set-default` once read every
+# merged branch as "no PR", jbh-2sg), and `change-get` answers in the seam's lowercase shapes.
+FORGE="$(cd "$(dirname "$0")" && pwd)/forge.sh"
+FORGE_ARGS=()
+[ -n "$CONTEXT_SRC" ] && FORGE_ARGS=(--context "$CONTEXT_SRC")
+_forge() { "$FORGE" ${FORGE_ARGS[@]+"${FORGE_ARGS[@]}"} "$@"; }
+# Resolve the context once for both calls (each would otherwise resolve it itself).
+if [ -z "$CONTEXT_SRC" ] && [ -x "$(dirname "$FORGE")/resolve-context.sh" ]; then
+  CTXF="$(mktemp "${TMPDIR:-/tmp}/baton-merge-state.XXXXXX")"
+  trap 'rm -f "$CTXF"' EXIT
+  if "$(dirname "$FORGE")/resolve-context.sh" >"$CTXF" 2>/dev/null && jq -e 'type == "object"' "$CTXF" >/dev/null 2>&1; then
+    FORGE_ARGS=(--context "$CTXF")
+  else
+    echo '{}' >"$CTXF"; FORGE_ARGS=(--context "$CTXF")
+  fi
 fi
-if [ -z "$PR_REPO" ]; then
-  PR_REMOTE=origin
-  PR_REPO="$(_gh_slug "$(_git config --get remote.origin.url 2>/dev/null)")"
-fi
-[ -n "$PR_REPO" ] || PR_REMOTE=""
+
+RES="$(_forge repo-resolve --dir "$REPO" 2>/dev/null)" || RES='{}'
+PR_REPO="$(jq -r '.repo // ""' <<<"$RES")"
+PR_REMOTE="$(jq -r '.remote // ""' <<<"$RES")"
 # A PR into another repo (a fork's branch PR'd upstream) is headed `<fork-owner>:<branch>` there;
 # asking by bare branch name could match someone else's same-named branch in that repo.
 PR_SELECTOR="$BR"
-ORIGIN_REPO="$(_gh_slug "$(_git config --get remote.origin.url 2>/dev/null)")"
-if [ -n "$PR_REPO" ] && [ -n "$ORIGIN_REPO" ] && [ "$PR_REPO" != "$ORIGIN_REPO" ]; then
-  O_OWNER="${ORIGIN_REPO%/*}"; O_OWNER="${O_OWNER##*/}"
-  PR_SELECTOR="$O_OWNER:$BR"
-fi
+HEAD_OWNER="$(jq -r '.head_owner // ""' <<<"$RES")"
+[ -n "$HEAD_OWNER" ] && PR_SELECTOR="$HEAD_OWNER:$BR"
 # A number names exactly one PR in PR_REPO, with no head-name or fork-owner guessing at all.
 [ -n "$PR_ARG" ] && PR_SELECTOR="$PR_ARG"
 
-# --- rung 1: ask GitHub -------------------------------------------------------------------
+# --- rung 1: ask the forge ------------------------------------------------------------------
 GH_STATUS=unavailable
 PR_JSON=""; PR_STATE=""; PR_NUMBER=""; PR_BASE=""
 FAILING=""; PENDING=""
 
-if command -v gh >/dev/null 2>&1; then
-  FIELDS=state,number,baseRefName
-  [ "$WANT_CHECKS" = yes ] && FIELDS="$FIELDS,statusCheckRollup"
-  GH_ARGS=(pr view "$PR_SELECTOR" --json "$FIELDS")
-  [ -n "$PR_REPO" ] && GH_ARGS+=(--repo "$PR_REPO")
-  # Spelled out rather than `mktemp -t`: BSD mktemp treats -t's argument as a prefix, GNU
-  # treats it as a template and rejects one with no X's — this form works on both.
-  ERRF="$(mktemp "${TMPDIR:-/tmp}/baton-merge-state.XXXXXX")"
-  PR_JSON="$( (cd "$REPO" && gh "${GH_ARGS[@]}") 2>"$ERRF" )" || PR_JSON=""
-  GH_ERR="$(cat "$ERRF" 2>/dev/null || true)"; rm -f "$ERRF"
-  # Herestrings, not pipes, throughout: under `pipefail` a reader that exits early (grep -q)
-  # SIGPIPEs its writer and the pipeline reports failure — see the note at the ancestry rung.
-  if [ -n "$PR_JSON" ] && jq -e . >/dev/null 2>&1 <<<"$PR_JSON"; then
-    GH_STATUS=ok
-    PR_STATE="$(jq -r '.state // empty'       <<<"$PR_JSON")"
-    PR_NUMBER="$(jq -r '.number // empty'     <<<"$PR_JSON")"
-    PR_BASE="$(jq -r '.baseRefName // empty'  <<<"$PR_JSON")"
-  elif grep -qi 'no pull requests found' <<<"$GH_ERR"; then
-    # A real answer, not a failure: this branch has no PR. Ancestry is the only rung left.
-    GH_STATUS=no-pr
-  else
-    # Logged out, no network, not a GitHub remote, rate-limited — all the same to us.
-    GH_STATUS=error
-  fi
-fi
+GET_ARGS=(change-get "$PR_SELECTOR" --dir "$REPO")
+[ -n "$PR_REPO" ] && GET_ARGS+=(--repo "$PR_REPO")
+[ "$WANT_CHECKS" = yes ] && GET_ARGS+=(--with checks)
+PR_JSON="$(_forge "${GET_ARGS[@]}" 2>/dev/null)"; RC=$?
+# Herestrings, not pipes, throughout: under `pipefail` a reader that exits early (grep -q)
+# SIGPIPEs its writer and the pipeline reports failure — see the note at the ancestry rung.
+case "$RC" in
+  0) if jq -e 'type == "object"' >/dev/null 2>&1 <<<"$PR_JSON"; then
+       GH_STATUS=ok
+       # The output contract predates the seam: PR_STATE stays GitHub's uppercase spelling.
+       PR_STATE="$(jq -r '.state // "" | ascii_upcase' <<<"$PR_JSON")"
+       PR_NUMBER="$(jq -r '.number // empty'    <<<"$PR_JSON")"
+       PR_BASE="$(jq -r '.base.ref // empty'    <<<"$PR_JSON")"
+     else
+       GH_STATUS=error
+     fi ;;
+  3) GH_STATUS=no-pr ;;       # a real answer, not a failure: ancestry is the only rung left
+  6) GH_STATUS=unavailable ;; # the forge's tool is not installed
+  *) GH_STATUS=error ;;       # logged out, no network, rate-limited: all the same to us
+esac
 
 if [ "$WANT_CHECKS" = yes ] && [ "$GH_STATUS" = ok ]; then
-  FAILING="$(jq -r '
-    .statusCheckRollup[]? | select(.conclusion=="FAILURE" or .conclusion=="ERROR"
-      or .conclusion=="CANCELLED" or .conclusion=="TIMED_OUT") | .name' <<<"$PR_JSON")"
-  PENDING="$(jq -r '
-    .statusCheckRollup[]? | select(.status=="IN_PROGRESS" or .status=="QUEUED"
-      or .status=="PENDING") | .name' <<<"$PR_JSON")"
+  FAILING="$(jq -r '.checks.failing[]?' <<<"$PR_JSON")"
+  PENDING="$(jq -r '.checks.pending[]?' <<<"$PR_JSON")"
 fi
 
 # --- resolve the base ---------------------------------------------------------------------

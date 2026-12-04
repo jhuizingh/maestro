@@ -26,10 +26,11 @@ unset CLAUDE_CODE_REMOTE BATON_TRACKER_RELAY BATON_RELAY_SESSION BEADS_DIR GH_HO
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
-S="$TMP/scripts"; mkdir -p "$S/tracker"
+S="$TMP/scripts"; mkdir -p "$S/tracker" "$S/forge"
 cp "$HERE/tracker.sh" "$HERE/tracker-relay.sh" "$HERE/tracker-sync.sh" "$HERE/task-identity.sh" \
-   "$HERE/merge-state.sh" "$HERE/rename-branch.sh" "$S/"
+   "$HERE/merge-state.sh" "$HERE/rename-branch.sh" "$HERE/forge.sh" "$S/"
 cp "$HERE/tracker/lib-registry.sh" "$S/tracker/"
+cp "$HERE/forge/github.sh" "$S/forge/"
 
 # `memo`: tasks are files; comments are a JSON array per task. The registry verbs are the real
 # lib-registry.sh, exactly as the beads backend uses it.

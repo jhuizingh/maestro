@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# baton — the git and GitHub half of a REVIEW task: a worktree on somebody else's PR.
+# baton — the git and forge half of a REVIEW task: a worktree on somebody else's PR.
 #
 # A review task (`pr-review` label, kind=review in the identity carrier and the branch registry)
 # breaks the "one leaf ⇔ one worktree ⇔ one PR I will merge" model in one place: the branch is
@@ -9,7 +9,7 @@
 #
 # VERBS
 #   resolve <url|number> [--repo <dir>] [--context <file|->]
-#       Ask GitHub about the PR and work out which member repo it belongs to. A URL names its own
+#       Ask the forge about the PR and work out which member repo it belongs to. A URL names its own
 #       repo; it is matched against the context's member_repos by origin's OWNER/REPO, and a repo
 #       that is not a member is an error. A bare number needs --repo. Emits the PR object below.
 #   checkout --worktree <path> --branch <b> [--repo <dir>] [--pr-json <file|->]
@@ -21,17 +21,18 @@
 #       Emits the sync result below.
 #   match-leaves --url <url>
 #       Read a tracker `list` array on stdin and say which review tasks are for this PR:
-#       {open:[ids], closed_latest:id|""}. Pure — no git, no gh, no tracker.
+#       {open:[ids], closed_latest:id|""}. Pure — no git, no forge, no tracker.
 #   rank [--login <user>] [--pr-data <file>] [--timeout <s>] [--jobs <n>]
 #       Read a tracker task array on stdin and re-emit it with the review tasks that are waiting
 #       on the user first, then those whose state is unknown, then the rest (stable within each),
 #       every task carrying review_pending yes|unknown|no and each pr-review task a review_why.
 #       The ONE place the "review waiting on you" rule lives: every listing that ranks tasks
 #       (fermata, baton:task-list, session-start's status) asks it.
-#       --pr-data is an object {<PR url>: <gh pr view --json state,reviewRequests,latestReviews>}
-#       standing in for gh (tests, or a caller that already has it). An entry {"error": "<why>"}
+#       --pr-data is an object {<PR url>: <forge.sh change-get --with reviews>} standing in for the
+#       forge (tests, or a caller that already has it); GitHub's own `gh pr view --json
+#       state,reviewRequests,latestReviews` shape is accepted too. An entry {"error": "<why>"}
 #       says the caller could not read that PR. Without --pr-data each open review leaf's PR is
-#       read with gh: --timeout seconds per PR (default 10), at most --jobs at once (default 4).
+#       read through forge.sh: --timeout seconds per PR (default 10), at most --jobs at once (default 4).
 #       A PR that fails or times out makes only its own tasks unknown, never the whole answer.
 #       See REVIEW WAITING ON YOU.
 #   post [--worktree <dir> | --url <PR url>] [--payload <file|->] [--since <ISO-8601>]
@@ -92,9 +93,10 @@
 #              draft (the author changed it after the user decided: re-queue the decision).
 #   activity   nobody but bots and the reviewer commented or reviewed since the draft: issue
 #              comments, inline comments and submitted reviews whose time is after --since (or
-#              the payload's drafted_at; one of them is required). A bot is a GitHub Bot
-#              account, a login ending in [bot], github-actions or Copilot. The reviewer is
-#              --login, else `gh api user`.
+#              the payload's drafted_at; one of them is required). A bot is whatever the forge
+#              marks `bot` (references/forge.md: on GitHub a Bot account, a login ending in
+#              [bot], github-actions or Copilot). The reviewer is
+#              --login, else `forge.sh whoami`.
 #   A refusal means: show the user what changed and draft again. Never retry the same payload.
 #
 # REVIEW WAITING ON YOU (rank). A task's review_pending is yes when, in order:
@@ -107,7 +109,7 @@
 #   the user has a submitted review on the PR      → no  ("review submitted (<STATE>)")
 #   otherwise                                      → yes ("no review submitted yet")
 #   An open leaf the user started is itself the instruction to review, so a missing URL counts as
-#   yes. A PR that cannot be read (gh missing, offline, timed out, deleted) is unknown: it may be
+#   yes. A PR that cannot be read (no gh, offline, timed out, deleted) is unknown: it may be
 #   waiting, so it must never read as no, and it is not confirmed either. Callers show it as
 #   "review status unknown" and keep it beside the waiting ones. A re-request puts the user back in reviewRequests, which wins over an
 #   earlier submitted review. Team requests are not resolved to members. An unknown login skips
@@ -117,7 +119,8 @@
 # errors and for anything that could not be done (no such PR, not a member repo, fetch failed,
 # a failed POST). 2 when post refused: nothing was sent.
 #
-# Requires: git, jq; gh for resolve.
+# Requires: git, jq. Every forge read and write goes through scripts/forge.sh (references/forge.md);
+# no gh here.
 
 set -uo pipefail
 
@@ -154,34 +157,22 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# remote URL -> OWNER/REPO (github.com) or HOST/OWNER/REPO; "" if not GitHub-shaped. The same
-# reduction merge-state.sh applies, so a repo is named the same way by both.
-_gh_slug() {
-  local u="${1%/}" host path
-  u="${u%.git}"
-  case "$u" in
-    *://*) u="${u#*://}"; u="${u#*@}"; host="${u%%/*}"; path="${u#*/}"; host="${host%%:*}" ;;
-    *@*:*) u="${u#*@}";   host="${u%%:*}"; path="${u#*:}" ;;
-    *) return 0 ;;
-  esac
-  case "$path" in */*/*|/*|*/|'') return 0 ;; */*) ;; *) return 0 ;; esac
-  if [ "$host" = github.com ]; then printf '%s' "$path"; else printf '%s/%s' "$host" "$path"; fi
-}
+# The forge, through its seam (references/forge.md). No gh here: forge.sh picks the backend.
+FORGE="$(cd "$(dirname "$0")" && pwd)/forge.sh"
+FORGE_ARGS=()
+_forge() { "$FORGE" ${FORGE_ARGS[@]+"${FORGE_ARGS[@]}"} "$@"; }
+# The reason a forge call failed: its last stderr line, without the backend's "forge(x): " prefix.
+_why() { grep . "$1" 2>/dev/null | tail -1 | sed -E 's/^forge(\([a-z0-9-]+\))?: //'; }
 
-# A PR URL -> "<gh_repo> <number>", or non-zero. Accepts trailing /files, /commits, #anchors.
+# The forge repo a clone's origin is ("" if origin is not on a forge).
+_origin_repo() { _forge repo-resolve --dir "$1" 2>/dev/null | jq -r '.origin_repo // ""' 2>/dev/null; }
+
+# A PR URL -> "<repo> <number>", or non-zero. Accepts trailing /files, /commits, #anchors.
 _parse_url() {
-  local u="$1" host rest owner name num
-  u="${u%%#*}"; u="${u%%\?*}"
-  case "$u" in https://*|http://*) u="${u#*://}" ;; *) return 1 ;; esac
-  host="${u%%/*}"; rest="${u#*/}"
-  owner="${rest%%/*}"; rest="${rest#*/}"
-  name="${rest%%/*}";  rest="${rest#*/}"
-  case "$rest" in pull/*) rest="${rest#pull/}" ;; *) return 1 ;; esac
-  num="${rest%%/*}"
-  case "$num" in ''|*[!0-9]*) return 1 ;; esac
-  [ -n "$owner" ] && [ -n "$name" ] || return 1
-  if [ "$host" = github.com ]; then printf '%s/%s %s' "$owner" "$name" "$num"
-  else printf '%s/%s/%s %s' "$host" "$owner" "$name" "$num"; fi
+  local u="${1%%#*}" j
+  u="${u%%\?*}"
+  j="$(_forge url-parse "$u" 2>/dev/null)" || return 1
+  jq -r '"\(.repo) \(.number)"' <<<"$j"
 }
 
 _context_json() {
@@ -190,6 +181,17 @@ _context_json() {
   else "$(dirname "$0")/resolve-context.sh" 2>/dev/null
   fi
 }
+
+# The context, read once (stdin can only be read once, and _forge runs in subshells) into a file
+# every forge call is handed. One that does not resolve is left to forge.sh's own default.
+CTX_FILE=""
+if [ "$VERB" != match-leaves ]; then
+  CTX_FILE="$(mktemp "${TMPDIR:-/tmp}/baton-pr-review.XXXXXX")" || _die "cannot make a temporary file"
+  trap 'rm -f "$CTX_FILE"' EXIT
+  _context_json >"$CTX_FILE"
+  if jq -e 'type == "object"' "$CTX_FILE" >/dev/null 2>&1; then FORGE_ARGS=(--context "$CTX_FILE")
+  else : >"$CTX_FILE"; fi
+fi
 
 # Every member repo directory (globs expanded), one per line.
 _member_dirs() {
@@ -216,19 +218,18 @@ _resolve() {
 
   if [ -n "$REPO" ]; then
     [ -d "$REPO" ] || _die "--repo '$REPO' is not a directory"
-    slug="$(_gh_slug "$(_git config --get remote.origin.url 2>/dev/null)")"
-    if [ -n "$gh_repo" ] && [ "$slug" != "$gh_repo" ]; then
-      _die "the PR is in $gh_repo but $REPO's origin is ${slug:-not a GitHub repo}"
+    slug="$(_origin_repo "$REPO")"
+    if [ -n "$gh_repo" ] && [ "$(tr 'A-Z' 'a-z' <<<"$slug")" != "$(tr 'A-Z' 'a-z' <<<"$gh_repo")" ]; then
+      _die "the PR is in $gh_repo but $REPO's origin is ${slug:-not on the forge}"
     fi
     [ -n "$gh_repo" ] || gh_repo="$slug"
-    [ -n "$gh_repo" ] || _die "$REPO's origin is not a GitHub repo, so PR #$num cannot be looked up"
+    [ -n "$gh_repo" ] || _die "$REPO's origin is not on the forge, so PR #$num cannot be looked up"
   elif [ -n "$gh_repo" ]; then
-    ctx="$(_context_json)"
+    ctx="$(cat "$CTX_FILE" 2>/dev/null)"
     jq -e . >/dev/null 2>&1 <<<"$ctx" || _die "no context resolves, so $gh_repo cannot be matched to a member repo"
     while IFS= read -r d; do
-      slug="$(git -C "$d" config --get remote.origin.url 2>/dev/null)" || continue
-      slug="$(_gh_slug "$slug")"
-      # GitHub names are case-insensitive.
+      slug="$(_origin_repo "$d")"; [ -n "$slug" ] || continue
+      # Forge repo names are case-insensitive.
       if [ "$(tr 'A-Z' 'a-z' <<<"$slug")" = "$(tr 'A-Z' 'a-z' <<<"$gh_repo")" ]; then REPO="$d"; break; fi
     done < <(_member_dirs "$ctx")
     [ -n "$REPO" ] || _die "$gh_repo is not a member repo of this context (no member repo's origin is it)"
@@ -236,15 +237,15 @@ _resolve() {
     _die "PR #$num: a bare number needs --repo (from the task's repo-<name> label, or ask)"
   fi
 
-  command -v gh >/dev/null 2>&1 || _die "gh is not installed"
-  local out
-  out="$( (cd "$REPO" && gh pr view "$num" --repo "$gh_repo" \
-            --json number,url,title,state,headRefName,headRepositoryOwner,isCrossRepository,baseRefName) 2>&1 )" \
-    || _die "gh could not read PR #$num in $gh_repo: $(head -1 <<<"$out")"
-  jq -e . >/dev/null 2>&1 <<<"$out" || _die "gh returned something that is not JSON for PR #$num"
+  local out err
+  err="$(mktemp "${TMPDIR:-/tmp}/baton-pr-review.XXXXXX")"
+  out="$(_forge change-get "$num" --repo "$gh_repo" --dir "$REPO" 2>"$err")" \
+    || { local why; why="$(_why "$err")"; rm -f "$err"; _die "could not read PR #$num in $gh_repo: $why"; }
+  rm -f "$err"
+  # The PR object's `state` keeps the uppercase spelling it had before the seam.
   jq -c --arg gh_repo "$gh_repo" --arg repo_dir "$REPO" --arg repo_name "$(basename "$REPO")" '
-    {number: .number, url: .url, title: (.title // ""), state: .state, head: .headRefName, base: .baseRefName,
-     head_owner: (.headRepositoryOwner.login // ""), cross_repo: (.isCrossRepository == true),
+    {number: .number, url: .url, title: (.title // ""), state: (.state // "" | ascii_upcase),
+     head: .head.ref, base: .base.ref, head_owner: (.head.owner // ""), cross_repo: (.head.cross_repo == true),
      gh_repo: $gh_repo, repo_dir: $repo_dir, repo_name: $repo_name}' <<<"$out"
 }
 
@@ -253,8 +254,9 @@ _resolve() {
 _fetch_head() { # $1 = number, $2 = head, $3 = cross_repo (true|false)
   local n="$1" head="$2" cross="$3"
   if [ "$cross" = true ]; then
-    _git fetch --quiet origin "+refs/pull/$n/head:refs/baton/review/$n" 2>/dev/null \
-      || _die "could not fetch refs/pull/$n/head from origin"
+    local src; src="$(_forge head-ref "$n" 2>/dev/null)" || _die "the forge names no head ref for PR #$n"
+    _git fetch --quiet origin "+$src:refs/baton/review/$n" 2>/dev/null \
+      || _die "could not fetch $src from origin"
     printf 'refs/baton/review/%s' "$n"
   else
     _git fetch --quiet origin "+refs/heads/$head:refs/remotes/origin/$head" 2>/dev/null \
@@ -385,11 +387,11 @@ _timed() {
 
 # Read one PR into $2.json, or say why not in $2.why.
 _rank_fetch() { # $1 = url, $2 = path prefix
-  if _timed "$TIMEOUT" "$2.to" gh pr view "$1" --json state,reviewRequests,latestReviews >"$2.json" 2>"$2.err" \
+  if _timed "$TIMEOUT" "$2.to" _forge change-get "$1" --with reviews >"$2.json" 2>"$2.err" \
      && jq -e 'type == "object"' >/dev/null 2>&1 <"$2.json"; then return 0; fi
   if [ -e "$2.to" ]; then echo "timed out after ${TIMEOUT}s" >"$2.why"
-  elif [ -s "$2.err" ]; then head -1 "$2.err" >"$2.why"
-  else echo "gh returned no PR" >"$2.why"; fi
+  elif [ -s "$2.err" ]; then _why "$2.err" >"$2.why"
+  else echo "the forge returned no PR" >"$2.why"; fi
 }
 
 _rank() {
@@ -402,14 +404,12 @@ _rank() {
     if [ "$PR_DATA_SRC" = "-" ]; then data="$(cat)"; else data="$(cat "$PR_DATA_SRC" 2>/dev/null)"; fi
     jq -e 'type == "object"' >/dev/null 2>&1 <<<"$data" || _die "--pr-data must be a JSON object keyed by PR URL"
   else
-    # Only open review leaves need GitHub; each PR is read once.
+    # Only open review leaves need the forge; each PR is read once.
     while IFS= read -r url; do [ -n "$url" ] && urls+=("$url"); done < <(jq -r "$_JQ_PR_URL"'
       [ .[] | select((.labels // []) | index("pr-review")) | select(.status != "closed") | pr_url ]
       | unique | .[]' <<<"$tasks")
     data='{}'
-    if [ "${#urls[@]}" -gt 0 ] && ! command -v gh >/dev/null 2>&1; then
-      data="$(printf '%s\n' "${urls[@]}" | jq -Rn '[inputs | {(.): {error: "gh not installed"}}] | add')"
-    elif [ "${#urls[@]}" -gt 0 ]; then
+    if [ "${#urls[@]}" -gt 0 ]; then
       dir="$(mktemp -d)" || _die "cannot make a temporary directory"
       # In batches of --jobs: `wait -n` is not in the bash 3.2 macOS ships.
       for i in "${!urls[@]}"; do
@@ -426,12 +426,17 @@ _rank() {
       done
       rm -rf "$dir"
       if [ -z "$LOGIN" ] && jq -e 'any(.[]; has("error") | not)' >/dev/null <<<"$data"; then
-        LOGIN="$(_timed "$TIMEOUT" /dev/null gh api user --jq .login 2>/dev/null || true)"
+        LOGIN="$(_timed "$TIMEOUT" /dev/null _forge whoami 2>/dev/null | jq -r '.login // empty' 2>/dev/null || true)"
       fi
     fi
   fi
   jq -c --argjson data "$data" --arg me "$LOGIN" "$_JQ_PR_URL"'
     def lc: ascii_downcase;
+    # A PR as forge.sh change-get --with reviews gives it, or as `gh pr view --json
+    # state,reviewRequests,latestReviews` did (what a --pr-data caller may still hand in).
+    def requested: [ (.review_requests[]?), (.reviewRequests[]? | (.login // .slug // .name)) ] | map(select(. != null));
+    def reviews: [ (.latest_reviews[]? | {login: (.login // ""), state: (.state // "" | ascii_upcase)}),
+                   (.latestReviews[]? | {login: (.author.login // ""), state: (.state // "" | ascii_upcase)}) ];
     def verdict:
       if ((.labels // []) | index("pr-review")) == null then null
       elif .status == "closed" then ["no", "leaf closed"]
@@ -440,13 +445,12 @@ _rank() {
           else $data[$u] as $p
           | if $p == null then ["unknown", "PR unreadable (no data for it)"]
             elif ($p | has("error")) then ["unknown", "PR unreadable (\($p.error))"]
-            elif ($p.state // "") != "OPEN" then ["no", "PR \(($p.state // "unknown") | lc)"]
-            elif $me != "" and any($p.reviewRequests[]?; (.login // "" | lc) == ($me | lc))
+            elif ($p.state // "" | lc) != "open" then ["no", "PR \(($p.state // "unknown") | lc)"]
+            elif $me != "" and any($p | requested[]; lc == ($me | lc))
               then ["yes", "review requested"]
-            elif $me != "" and any($p.latestReviews[]?;
-                   (.author.login // "" | lc) == ($me | lc) and (.state // "") != "PENDING")
-              then ["no", "review submitted (\([ $p.latestReviews[]
-                     | select((.author.login // "" | lc) == ($me | lc)) | .state ] | last))"]
+            elif $me != "" and any($p | reviews[]; (.login | lc) == ($me | lc) and .state != "PENDING")
+              then ["no", "review submitted (\([ $p | reviews[]
+                     | select((.login | lc) == ($me | lc)) | .state ] | last))"]
             else ["yes", "no review submitted yet"]
             end
           end
@@ -487,8 +491,7 @@ _JQ_CLEAN='{commit_id, event, body,
 
 _post() {
   local payload since gh_repo="" n="" parsed slug br wt_head reasons warnings clean stripped login
-  local q pr out files since_items resp
-  command -v gh >/dev/null 2>&1 || _die "gh is not installed"
+  local pr out files resp err
   if [ "$PAYLOAD_SRC" = "-" ]; then payload="$(cat)"; else payload="$(cat "$PAYLOAD_SRC" 2>/dev/null)"; fi
   jq -e 'type == "object"' >/dev/null 2>&1 <<<"$payload" || _die "post needs a JSON payload object on stdin or --payload"
 
@@ -505,18 +508,17 @@ _post() {
   if [ -z "$URL" ] || [ "$WT_GIVEN" = yes ]; then
     WT="${WT:-.}"; REPO="$WT"
     br="$(_git rev-parse --abbrev-ref HEAD 2>/dev/null)" || _die "'$WT' is not a git worktree"
-    slug="$(_gh_slug "$(_git config --get remote.origin.url 2>/dev/null)")"
+    slug="$(_origin_repo "$WT")"
     local wn; wn="$(_git config --get "branch.$br.baton-pr" 2>/dev/null || true)"
     if [ -z "$URL" ]; then
       [ -n "$wn" ] || _die "$br is not a review branch (no branch.$br.baton-pr); pass --url"
-      [ -n "$slug" ] || _die "$WT's origin is not a GitHub repo"
+      [ -n "$slug" ] || _die "$WT's origin is not on the forge"
       gh_repo="$slug"; n="$wn"
     elif [ -n "$wn" ] && { [ "$wn" != "$n" ] || [ "$(tr 'A-Z' 'a-z' <<<"$slug")" != "$(tr 'A-Z' 'a-z' <<<"$gh_repo")" ]; }; then
       _die "--url names $gh_repo#$n but $WT reviews ${slug:-?}#$wn"
     fi
     wt_head="$(_git rev-parse HEAD)"
   fi
-  case "$gh_repo" in */*/*) _die "post supports github.com PRs only (got $gh_repo)" ;; esac
 
   reasons="$(jq -c "$_JQ_PAYLOAD_CHECKS" <<<"$payload")"
   _reason() { reasons="$(jq -c --arg r "$1" '. + [$r]' <<<"$reasons")"; }
@@ -527,59 +529,43 @@ _post() {
   stripped="$(jq -c '[keys[] | select(IN("commit_id", "event", "body", "comments") | not)]' <<<"$payload")"
 
   # The PR as it is now: state, head, and when its body was last edited.
-  q='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){url state headRefOid lastEditedAt editor{login}}}}'
-  out="$(gh api graphql -f query="$q" -F owner="${gh_repo%/*}" -F name="${gh_repo#*/}" -F number="$n" 2>&1)" \
-    || _die "gh could not read PR #$n in $gh_repo: $(head -1 <<<"$out")"
-  pr="$(jq -c '.data.repository.pullRequest // empty' <<<"$out" 2>/dev/null)"
-  [ -n "$pr" ] || _die "no PR #$n in $gh_repo"
+  err="$(mktemp "${TMPDIR:-/tmp}/baton-pr-review.XXXXXX")"
+  _fail() { local why; why="$(_why "$err")"; rm -f "$err"; _die "$1${why:+: $why}"; }
+  pr="$(_forge change-get "$n" --repo "$gh_repo" --with edits 2>"$err")" || _fail "could not read PR #$n in $gh_repo"
+  jq -e 'type == "object"' >/dev/null 2>&1 <<<"$pr" || _fail "no PR #$n in $gh_repo"
 
   login="$LOGIN"
-  [ -n "$login" ] || login="$(gh api user --jq .login 2>/dev/null || true)"
-  [ -n "$login" ] || warnings="$(jq -c '. + ["could not learn your GitHub login: your own comments count as activity"]' <<<"$warnings")"
+  [ -n "$login" ] || login="$(_forge whoami 2>/dev/null | jq -r '.login // empty' 2>/dev/null || true)"
+  [ -n "$login" ] || warnings="$(jq -c '. + ["could not learn your forge login: your own comments count as activity"]' <<<"$warnings")"
 
-  # Activity since the draft. `since` filters issue/inline comments by update time; reviews by
-  # submission time, filtered here.
-  _ghlist() { # $1 = path; prints one merged array, or fails
-    local o; o="$(gh api --paginate "$1" 2>/dev/null)" || return 1
-    jq -sc 'add // []' <<<"$o" 2>/dev/null
-  }
-  local ic rc rv
-  ic="$(_ghlist "repos/$gh_repo/issues/$n/comments?per_page=100&since=$since")" || _die "gh could not list PR #$n's comments"
-  rc="$(_ghlist "repos/$gh_repo/pulls/$n/comments?per_page=100&since=$since")" || _die "gh could not list PR #$n's inline comments"
-  rv="$(_ghlist "repos/$gh_repo/pulls/$n/reviews?per_page=100")" || _die "gh could not list PR #$n's reviews"
-  files="$(_ghlist "repos/$gh_repo/pulls/$n/files?per_page=100")" || _die "gh could not list PR #$n's files"
+  # Activity since the draft (comments by their last edit, reviews by submission), and the files.
+  local act
+  act="$(_forge change-activity "$n" --repo "$gh_repo" --since "$since" 2>"$err")" || _fail "could not list PR #$n's activity"
+  files="$(_forge change-files "$n" --repo "$gh_repo" 2>"$err")" || _fail "could not list PR #$n's files"
+  rm -f "$err"
 
   reasons="$(jq -c --argjson pr "$pr" --arg since "$since" --arg me "$login" \
-      --argjson ic "$ic" --argjson rc "$rc" --argjson rv "$rv" --argjson p "$payload" "$_JQ_TIME"'
+      --argjson act "$act" --argjson p "$payload" "$_JQ_TIME"'
     def lc: ascii_downcase;
-    def bot: (.user.type // "") == "Bot" or ((.user.login // "") | lc | (endswith("[bot]") or IN("github-actions", "copilot")));
-    def mine: $me != "" and ((.user.login // "") | lc) == ($me | lc);
-    def after($k): (.[$k] // "") as $v | $v != "" and ($v | t) > ($since | t);
-    . + [ (if $pr.state != "OPEN" then "the PR is \($pr.state | lc), not open" else empty end),
-          (if ($p.commit_id // "") != $pr.headRefOid
-             then "the PR head moved: it is \($pr.headRefOid[0:9]) now, the payload reviewed \(($p.commit_id // "?")[0:9])" else empty end),
-          (if ($pr.lastEditedAt // "") != "" and ($pr.lastEditedAt | t) > ($since | t)
-             then "the PR description was edited at \($pr.lastEditedAt) by \($pr.editor.login // "someone"), after the draft" else empty end),
-          ( [ ($ic[] | select(after("updated_at")) | {who: .user.login, what: "commented", at: .updated_at, o: .}),
-              ($rc[] | select(after("updated_at")) | {who: .user.login, what: "commented inline", at: .updated_at, o: .}),
-              ($rv[] | select((.state // "") != "PENDING" and after("submitted_at"))
-                     | {who: .user.login, what: "reviewed (\(.state))", at: .submitted_at, o: .}) ]
-            | map(select(.o | (bot or mine) | not)) | sort_by(.at)[]
-            | "\(.who // "someone") \(.what) at \(.at), after the draft" ) ]' <<<"$reasons")"
+    def mine: $me != "" and ((.login // "") | lc) == ($me | lc);
+    . + [ (if $pr.state != "open" then "the PR is \($pr.state), not open" else empty end),
+          (if ($p.commit_id // "") != ($pr.head.sha // "")
+             then "the PR head moved: it is \(($pr.head.sha // "?")[0:9]) now, the payload reviewed \(($p.commit_id // "?")[0:9])" else empty end),
+          (if ($pr.body_edited_at // "") != "" and ($pr.body_edited_at | t) > ($since | t)
+             then "the PR description was edited at \($pr.body_edited_at) by \($pr.body_edited_by // "someone"), after the draft" else empty end),
+          ( $act[] | select((.bot or mine) | not)
+            | ({comment: "commented", "inline-comment": "commented inline"}[.kind]
+               // "reviewed (\(.state // "" | ascii_upcase))") as $what
+            | "\(.login // "someone") \($what) at \(.at), after the draft" ) ]' <<<"$reasons")"
 
   # Inline comments against the diff at the head.
   local lines
   lines="$(jq -c --argjson files "$files" '
-    def right_lines:
-      reduce (split("\n")[]) as $l ({n: null, s: []};
-        if ($l | startswith("@@")) then .n = ($l | capture("\\+(?<c>[0-9]+)") | .c | tonumber)
-        elif .n == null or ($l | startswith("-")) or ($l | startswith("\\")) then .
-        else .s += [.n] | .n += 1 end) | .s;
-    ($files | map({key: .filename, value: (if .patch then (.patch | right_lines) else null end)}) | from_entries) as $d
+    ($files | map({key: .path, value: .right_lines}) | from_entries) as $d
     | [ (.comments // []) | if type == "array" then . else [] end | to_entries[] | .key as $i | .value
         | select((.line | type) == "number" and (.path | type) == "string") | .path as $f
         | if ($d | has($f)) | not then {r: "comment \($i + 1): \(.path) is not in the PR diff"}
-          elif $d[$f] == null then {w: "comment \($i + 1): GitHub gave no diff for \(.path), so its line \(.line) is unchecked"}
+          elif $d[$f] == null then {w: "comment \($i + 1): the forge gave no diff for \(.path), so its line \(.line) is unchecked"}
           else ([.line, (.start_line // empty)] - $d[$f]) as $miss
             | if $miss == [] then empty
               else {r: "comment \($i + 1): \(.path):\($miss | map(tostring) | join(",")) is not a RIGHT-side diff line at the head"} end
@@ -603,11 +589,18 @@ _post() {
   if ! jq -e 'length == 0' >/dev/null <<<"$reasons"; then _emit refused; exit 2; fi
   if [ "$DRY" = yes ]; then _emit ready; return 0; fi
 
-  if resp="$(gh api --method POST "repos/$gh_repo/pulls/$n/reviews" --input - <<<"$clean" 2>&1)" \
+  # The forge's review payload: lowercase event, comments on the new side (the backend's own
+  # spelling, GitHub's RIGHT, is its business).
+  local fp; fp="$(jq -c '{commit_id, event: (.event | ascii_downcase), body,
+                         comments: [ .comments[] | {path, line, body} + (if .start_line != null then {start_line} else {} end) ]}' <<<"$clean")"
+  err="$(mktemp "${TMPDIR:-/tmp}/baton-pr-review.XXXXXX")"
+  if resp="$(_forge review-post "$n" --repo "$gh_repo" --payload - <<<"$fp" 2>"$err")" \
      && jq -e '.id' >/dev/null 2>&1 <<<"$resp"; then
-    _emit posted "$(jq -r '.html_url // ""' <<<"$resp")"
+    rm -f "$err"
+    _emit posted "$(jq -r '.url // ""' <<<"$resp")"
   else
-    reasons="$(jq -c --arg r "GitHub rejected the review: $(head -c 400 <<<"$resp" | tr '\n' ' ')" '. + [$r]' <<<"$reasons")"
+    reasons="$(jq -c --arg r "$(_why "$err" | head -c 400)" '. + [$r]' <<<"$reasons")"
+    rm -f "$err"
     _emit failed; exit 1
   fi
 }

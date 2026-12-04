@@ -27,7 +27,8 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 S="$TMP/scripts"; mkdir -p "$S/tracker"
-cp "$HERE/tracker.sh" "$HERE/tracker-relay.sh" "$HERE/home-requests.sh" "$HERE/task-identity.sh" "$S/"
+cp "$HERE/tracker.sh" "$HERE/tracker-relay.sh" "$HERE/home-requests.sh" "$HERE/task-identity.sh" "$HERE/forge.sh" "$S/"
+mkdir -p "$S/forge"; cp "$HERE/forge/github.sh" "$S/forge/"
 cp "$HERE/tracker/lib-registry.sh" "$HERE/tracker/lib-state.sh" "$S/tracker/"
 
 # =============================================================================================

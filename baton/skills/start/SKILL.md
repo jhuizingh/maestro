@@ -245,7 +245,7 @@ but the branch is the author's, so it is never minted from `naming.branch`, neve
 never merged by us. It is marked by the reserved **`pr-review`** label (in
 `../../references/tracker.md`, "Labels baton reads") and by `kind=review` in the identity carrier
 and the branch registry. `scripts/pr-review.sh` is the one place that knows how the PR is
-fetched and tracked; never hand-roll `gh pr checkout` or `git fetch` here.
+fetched and tracked; never hand-roll a PR checkout (`gh pr checkout`) or `git fetch` here.
 
 **R1 — Resolve the PR.** `<PR>` is a URL or a number:
 

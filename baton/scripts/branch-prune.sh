@@ -15,7 +15,7 @@
 # THE SAFETY RULE — "upstream is gone" IS NOT PROOF THE WORK LANDED. A remote branch can be
 # deleted without ever being merged; pruning on that alone would be silent data loss. So a branch
 # is deleted automatically only when its upstream is gone AND a positive merge signal agrees —
-# scripts/merge-state.sh's `merged=yes`, which prefers `gh pr view` (MERGED) over ancestry against
+# scripts/merge-state.sh's `merged=yes`, which prefers the forge's PR state (merged) over ancestry against
 # origin's default branch. Never re-derived here: merge-state.sh is the one ladder every skill
 # asks, including its first-parent test that stops a never-committed branch reading as merged.
 #
@@ -98,7 +98,7 @@
 # Non-zero for a usage error or a non-git directory. An `apply` whose deletes partly failed still
 # exits 0; the failures are rows (`deleted: failed`), never a truncated report.
 #
-# Requires: git, jq. Uses gh through merge-state.sh when present.
+# Requires: git, jq. Reads the forge through merge-state.sh when it can.
 
 set -uo pipefail
 
@@ -141,6 +141,16 @@ CTX='{}'
 if [ -n "$CTX_SRC" ]; then
   if [ "$CTX_SRC" = - ]; then CTX="$(cat)"; else CTX="$(cat "$CTX_SRC")" || _die "cannot read --context '$CTX_SRC'"; fi
   jq -e 'type == "object"' >/dev/null 2>&1 <<<"$CTX" || _die "--context is not a JSON object"
+fi
+# The context merge-state.sh hands the forge seam, written once rather than resolved per branch.
+# Without --context the cleanup policy keeps its defaults, but the forge still gets the context
+# this directory resolves to (it selects the forge and carries its settings).
+FORGE_CTXF="$(mktemp "${TMPDIR:-/tmp}/baton-branch-prune.XXXXXX")"
+trap 'rm -f "$FORGE_CTXF"' EXIT
+if [ -n "$CTX_SRC" ]; then printf '%s' "$CTX" >"$FORGE_CTXF"
+else
+  ( cd "$REPO" 2>/dev/null && "$HERE/resolve-context.sh" ) >"$FORGE_CTXF" 2>/dev/null || true
+  jq -e 'type == "object"' "$FORGE_CTXF" >/dev/null 2>&1 || echo '{}' >"$FORGE_CTXF"
 fi
 # `false` must survive: jq's `//` treats false as absent, so test for null explicitly.
 POLICY="$(jq -c '
@@ -185,7 +195,8 @@ _merge_state() {
   MERGED=""; MERGE_SIGNAL=""; GH_STATUS=""; HAS_WORK=""; PR_NUMBER=""
   pr="$(git -C "$REPO" config --get "branch.$1.baton-pr" 2>/dev/null || true)"
   case "$pr" in ''|*[!0-9]*) pr="" ;; esac
-  out="$(bash "$MS" --repo "$REPO" --branch "$1" ${pr:+--pr "$pr"} --no-fetch --format env 2>/dev/null)" || out=""
+  out="$(bash "$MS" --repo "$REPO" --branch "$1" ${pr:+--pr "$pr"} --no-fetch --format env \
+          --context "$FORGE_CTXF" 2>/dev/null)" || out=""
   eval "$out"
   # A missing answer must never read as "merged".
   [ -n "$MERGED" ]       || MERGED=unknown

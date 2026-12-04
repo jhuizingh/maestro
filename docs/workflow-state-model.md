@@ -333,7 +333,8 @@ call, and the state directory's writer avoids that by writing only on change.
   with tests built from today's `test-task-state.sh` cases plus the new ones (review balls, modes,
   back-edges). `baton:status` renders it, and `task-state.sh` becomes a compatibility shim.
 - **W2: the forge seam.** `references/forge.md`, `forge.sh` + `forge/github.sh`. Move every `gh`
-  call behind it, and add a test that no skill calls `gh`. No GitLab yet.
+  call behind it, and add a test that no skill calls `gh`. No GitLab yet. *Landed in baton
+  0.36.0 (`jbh-ljp4.5`); fermata's own `gh` calls are a follow-up.*
 - **W3: integration modes.** The `integration:` config block and schema; `direct` mode in
   `baton:finish`; `none` mode replacing the `no-pr-needed` special cases (the label kept as an
   alias); `merge: auto-when-green` subsuming `autonomous-safe` (the label kept as an alias).

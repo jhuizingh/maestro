@@ -245,7 +245,7 @@ KIND="${TASK_KIND:-task}"
 jq -e '(.labels // []) | index("pr-review")' >/dev/null 2>&1 <<<"$BEAD" && KIND=review
 UNPUSHED=unknown; REVIEW_STATE=""
 if [ "$KIND" = review ]; then
-  RS="$("$BATON/scripts/review-state.sh" --repo "<wt>" --format env)" || RS=""   # no PR: no gh call
+  RS="$("$BATON/scripts/review-state.sh" --repo "<wt>" --format env)" || RS=""   # no PR: no forge call
   eval "$RS"                        # UNPUSHED UNPUSHED_COUNT UPSTREAM REVIEW_DIRTY
   [ -n "${UNPUSHED:-}" ] || UNPUSHED=unknown
   REVIEW_STATE="$(jq -r '.review_state // empty' <<<"${REG_ENTRY:-null}" 2>/dev/null)"   # recorded by baton:finish
@@ -317,12 +317,12 @@ answer for a worktree that predates the registry.
 
 `merge-state.sh` is the shared merge-state ladder — `baton:finish` (Step 7) and `baton:resume`
 (Step 4) ask it the same question, so a worktree's merged status can't be judged one way here and
-another way there. It fetches, prefers `gh pr view` over git ancestry (`git branch --merged`
+another way there. It fetches, prefers the forge's PR state (through `forge.sh`) over git ancestry (`git branch --merged`
 false-negatives on squash and rebase merges, since a new commit lands on the target that isn't an
-ancestor of the feature branch), falls back to ancestry when there's no PR or `gh` is unusable,
+ancestor of the feature branch), falls back to ancestry when there's no PR or the forge is unusable,
 and reports which rung answered in `$MERGE_SIGNAL`. Surface `$MERGE_SIGNAL`/`$GH_STATUS` in the
 Step 5 report whenever the signal wasn't `pr`, so "not merged" from a machine with no `gh` is
-never mistaken for a checked fact. It never lets `gh` guess the repo (a fork with an `upstream`
+never mistaken for a checked fact. It never lets the forge's tool guess the repo (a fork with an `upstream`
 remote would otherwise be asked about upstream's PRs) or assumes the base is `main`: `$PR_REPO`
 and `$MERGE_BASE`/`$MERGE_BASE_FROM` say what it actually asked and compared against.
 

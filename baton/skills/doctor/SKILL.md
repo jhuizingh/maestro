@@ -1,5 +1,5 @@
 ---
-description: Verify this machine has every tool baton needs — its baseline (git, gh, yq, jq), the tools the context's task tracker backend declares and that backend's health (for beads: the context's bd_bin at exactly its pinned bd_version, able to read the tracker, with no Homebrew beads or second bd on PATH), plus tmux and any custom handoff.launcher when the context uses the worktree-new-session work mode, plus the active context's required_tools, plus the baton-hook binary that runs baton's agent hooks (installed, at the plugin's version; offers cargo install), plus the coding agent's own health through the agent seam (for kiro: kiro-cli and its login, the baton power, the hooks file, the locate pointer and the trust-all-tools acceptance) — and validate the active context.yaml against baton's config schema, catching typo'd keys that would otherwise silently fall back to defaults. Also flags an unguarded tmux teardown in hooks.home.on_cleanup (one that can kill the home session itself) and offers the guarded rewrite. Offers to install or fix anything missing. Runs at setup and, by default, on every session start so environment drift is caught over time.
+description: Verify this machine has every tool baton needs — its baseline (git, yq, jq), the tools the context's forge backend declares (GitHub: gh), the tools the context's task tracker backend declares and that backend's health (for beads: the context's bd_bin at exactly its pinned bd_version, able to read the tracker, with no Homebrew beads or second bd on PATH), plus tmux and any custom handoff.launcher when the context uses the worktree-new-session work mode, plus the active context's required_tools, plus the baton-hook binary that runs baton's agent hooks (installed, at the plugin's version; offers cargo install), plus the coding agent's own health through the agent seam (for kiro: kiro-cli and its login, the baton power, the hooks file, the locate pointer and the trust-all-tools acceptance) — and validate the active context.yaml against baton's config schema, catching typo'd keys that would otherwise silently fall back to defaults. Also flags an unguarded tmux teardown in hooks.home.on_cleanup (one that can kill the home session itself) and offers the guarded rewrite. Offers to install or fix anything missing. Runs at setup and, by default, on every session start so environment drift is caught over time.
 allowed-tools: Bash(*)
 ---
 
@@ -27,7 +27,26 @@ baseline checks below.
 
 ### Step 2 — Determine the tool list
 
-Baseline (always required): `git`, `gh`, `yq`, `jq`.
+Baseline (always required): `git`, `yq`, `jq`.
+
+**The forge's tools come from the forge** (`integration.forge`, default GitHub, whose backend
+declares `gh`), the same way the tracker's do below:
+
+```bash
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
+BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
+_BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
+[ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
+[ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
+[ -d "$BATON/scripts" ] || { echo "baton: cannot locate plugin scripts (set CLAUDE_PLUGIN_ROOT or install the plugin)" >&2; exit 1; }
+FCAPS="$("$BATON/scripts/forge.sh" capabilities 2>/dev/null)" || FCAPS=""
+FORGE_TOOLS="$(printf '%s' "$FCAPS" | jq -r '.tools[]?' 2>/dev/null | tr '\n' ' ')"
+FORGE_TYPE="$(printf '%s' "$FCAPS" | jq -r '.type // "?"' 2>/dev/null)"
+```
+
+If `capabilities` fails, report it plainly (an unknown `integration.forge`, or a backend script
+that won't run) rather than silently checking nothing.
 
 **The tracker's tools come from the tracker, not from this list.** `bd` used to be hardcoded
 here; it is now whatever the context's `task_tracking.type` backend declares, so a context on a
@@ -94,12 +113,13 @@ echo "Extra tools for this context: ${EXTRA:-<none>}"
 
 ### Step 3 — Check presence
 
-For each tool in `git gh yq jq $TRACKER_TOOLS $COND $EXTRA`, run `command -v <tool>` and record
+For each tool in `git yq jq $FORGE_TOOLS $TRACKER_TOOLS $COND $EXTRA`, run `command -v <tool>` and record
 present/missing. Print a checklist, marking conditional tools with what needs them:
 
 ```
 baton doctor — <context or "no context">
-  ✅ git        ✅ gh        ✅ yq        ✅ jq
+  ✅ git        ✅ yq        ✅ jq
+  ✅ gh         (forge: github)
   ✅ bd         (task tracker: beads)
   ✅ tmux       (worktree-new-session handoff; tmux-session home)
   ❌ node       ✅ docker
