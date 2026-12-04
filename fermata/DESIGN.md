@@ -6,7 +6,8 @@ back through a chat. (A fermata is the mark that holds a note until the conducto
 is what a task waiting on you is.)
 
 Status: M1–M4 built, 2026-11-12. Scope modes (one context / all contexts) added 2026-11-16.
-ccmon's Python hooks ported into `fermata hook` and shipped as the `fermata` plugin, 2026-11-20.
+ccmon's Python hooks ported into `fermata hook` and shipped as the `fermata` plugin, 2026-11-20;
+retired for baton's state directory, which fermata now reads, in fermata 0.4.0 (2026-12-04).
 ccmon's remaining jobs (dead-session cleanup, snapshots, the jump-to-dashboard key) moved into
 fermata and every session action checked against live sessions, 2026-11-21. Split into an engine and
 clients, with an optional HTTP server on loopback, 2026-11-24. Local to this machine; no remote. See
@@ -46,12 +47,12 @@ clients, with an optional HTTP server on loopback, 2026-11-24. Local to this mac
 | You | The name `claim` assigns tasks to, per context | baton tracker seam (`tracker.sh whoami`) |
 | Links | Ticket, epic, PR, plus any extra URLs | ticket/epic: context adapter; worktree and PR: the identity carriers in the member repos' git dirs, plus baton's forge seam (`forge.sh`); the branch registry (`tracker.sh list-branches`) only on demand |
 | Progress | One-line status, done, next, checklist count | context adapter (files), latest worker report |
-| Prompt | What a session's pane is asking right now: a question dialog, a permission or plan dialog, or a session waiting at its input line. A question in a task worktree is also recorded as a decision | the session record's `prompt`, written by `fermata hook` (see "Prompts") |
+| Prompt | What a session's pane is asking right now: a question dialog, a permission or plan dialog, or a session waiting at its input line. A question in a task worktree is also recorded as a decision | the session's `waiting` in baton's state directory (see "Prompts") |
 | Decision | A question waiting on you, with an id, options, a recommendation and a status (open, answered, resolved); a task can hold several. Read for tasks labelled `needs-decision`; each unanswered legacy `DECISION` note still counts | baton tracker seam (`tracker.sh decisions`) |
 | Review waiting | A `pr-review` task whose review is still waiting on you, or whose state could not be read | baton's `pr-review.sh rank`, fed fermata's PR cache |
-| Session | A live or closed Claude Code session | fermata's session records (`sessions/*.json`, `closed/*.json`, `logs/*.log`, written by `fermata hook`; ccmon's older ones still read); tmux |
-| Turn | One prompt to an orchestrator session and everything up to the next one, as a pointer into its transcript plus the tasks it is about and the tasks it wrote to | fermata's turn records (`turns/*.json`, written by `fermata hook`) |
-| History | Notes, worker reports, session events, transcripts | tracker notes, subagent transcripts, session logs, session transcripts |
+| Session | A live or closed agent session (Claude Code or kiro) in a baton context | baton's state directory (`sessions/*.json`, `events/*.jsonl`; baton `references/state.md`), read through `baton-state`; tmux |
+| Turn | One prompt to an orchestrator session and everything up to the next one, as a pointer into its transcript plus the tasks it is about and the tasks it wrote to | fermata's turn records (`turns/*.json`), written when the session's event log shows a turn end |
+| History | Notes, worker reports, session events, transcripts | tracker notes, the state directory's event logs, session transcripts |
 
 ## Information architecture
 
@@ -245,8 +246,6 @@ pr:
 priorities:                               # pinned streams, top first; editable from fermata
   - epic: ABC-100
   - ticket: ABC-123
-workers:
-  warn_unlinked: true                     # warn on a home-session Agent naming no task id (default off)
 ```
 
 ### TicketInfo contract (what `info` prints)
@@ -327,12 +326,12 @@ equals `epic`. Editing priorities from fermata rewrites only the `priorities` bl
 
 When you type an answer or an instruction for a task:
 
-1. **The task has a live interactive session** (a ccmon session whose cwd is the task's worktree):
-   send it to that pane with `tmux send-keys`, as ccmon does today.
+1. **The task has a live interactive session** (a session on the task in baton's state
+   directory): send it to that pane with `tmux send-keys`.
 2. **Otherwise** (background worker, or no session): send it to the **orchestrator's** pane,
    prefixed `[fermata <task-id>]`. The orchestrator relays it to the worker or acts on it, which
-   keeps every approval gate in one place. The orchestrator is the ccmon session whose cwd is the
-   context's workspace directory.
+   keeps every approval gate in one place. The orchestrator is the context's live home session
+   whose directory is the context's workspace directory.
 3. **Always** record it in the tracker, so history is complete:
    - **On a decision with an id** (the selected row in Decisions, else the task's only open
      one): `tracker.sh reply <id> <decision> --kind answer|question --by user --via fermata`.
@@ -386,14 +385,14 @@ See "Pane resolution" under "As built".
   that the mine filter shows, which need `waiting_on`/`until`. Registry entries come first and a
   local worktree the registry already names is not listed twice. Other people's tasks, which the
   mine filter hides, are never fanned out over.
-- **Session → task:** the session's cwd (`worktree` in its record) matched against task
-  worktrees.
-- **Background worker → task:** the subagent's `.meta.json` `description` names the task id
-  (a convention the orchestrator follows: `"ctx-01z: review #4602"`), or the subagent ran in one
-  of the task's worktrees (see "Workers" below). Transcripts live at
-  `~/.claude/projects/<cwd>/<session>/subagents/agent-<id>.jsonl`; the last assistant message is
-  the worker's report.
-- **Session → transcript:** the record's `transcript_path`, taken from the hook payload.
+- **Session → task:** the session file's `leaf`, else its directory (`launch_dir`) matched
+  against task worktrees.
+- **Background worker → task:** the `worker-start` event's `description` names the task id
+  (a convention the orchestrator follows: `"ctx-01z: review #4602"`), or the worker was started
+  from a session on the task (see "Workers" below). Its `worker-stop` event carries its report.
+- **Session → transcript:** the session file's optional `transcript` pointer, when its `format`
+  is one fermata reads (`claude-code-jsonl`). A Claude Code worker's transcript is beside it,
+  at `<transcript without .jsonl>/subagents/agent-<worker id>.jsonl`.
 
 ## Workflow conventions this relies on
 
@@ -563,8 +562,9 @@ This API can type into terminals running an agent, so reaching it is close to ha
 - Text with a control character or newline is refused, because it would press keys in the pane, and
   it reaches tmux after `--`, so text starting with `-` is not read as flags.
 - **No path ever comes from a client.** Transcripts are named by an opaque reference the server
-  issued, resolved again on use, and refused unless it is a `.jsonl` under the projects directory
-  after symlinks are followed. Session and delivery ids pass `valid_id`.
+  issued, resolved again on use, and refused unless, after symlinks are followed, it is a `.jsonl`
+  that a session in baton's state directory points to as its transcript, or a worker's transcript
+  in the `subagents/` directory beside one. Session and delivery ids pass `valid_id`.
 - `--read-only` refuses every command except `refresh`.
 - Each command is logged with its verb and target, not its text, also when its client hangs up. The
   log is readable by its owner only (0600). Under `--dry-run` it does hold the text: it is the record
@@ -634,8 +634,8 @@ Not in this work: a web frontend, remote binding, several users, TUI over HTTP (
 3. **History.** Timeline and transcript viewer.
 4. **ccmon parity.** Sessions view with ccmon's actions. Fix ccmon's notification hook (reads nested
    keys; Claude Code sends top-level `message` / `notification_type`) and record
-   `transcript_path`. Then retire `dashboard.py`. (Done by porting the hooks into fermata; see
-   "Session records and hooks". Retiring the dashboard is separate work.)
+   `transcript_path`. Then retire `dashboard.py`. (Done by porting the hooks into fermata, and
+   since replaced by baton's state directory; see "Sessions: the baton state directory".)
 
 ## As built (2026-11-12)
 
@@ -647,11 +647,11 @@ Refinements made while building M1–M4. These are the current behaviour.
   turns `w`, session jump and every session action into logged no-ops (and skips the sweep) (read-only probes such as
   `ps` and `tmux has-session` still run so the preview is accurate). `--context <name>` starts in
   one-context mode on that context. `--dump [--task <id>]` prints the joined task list, or one
-  task plus its timeline and conversation, as JSON; `--dump-sessions` prints the live session records.
-  `fermata hook <event>` is the Claude Code hook entry point (see "Session records and hooks").
+  task plus its timeline and conversation, as JSON; `--dump-sessions` prints the live sessions.
+  `fermata hook <event>` is a retired no-op (see "Sessions: the baton state directory").
   `fermata goto` jumps to the running fermata (see "Jumping to fermata"); `fermata cleanup
   [--dry-run]` and `fermata snapshot save|restore|list` run the sweep and the snapshot actions
-  once (see "Dead sessions" and "Session actions").
+  once (see "Sessions: the baton state directory" and "Session actions").
   `--version`/`-V` prints `fermata <version> (<commit>, built <time>)` and exits (see "Build identity").
   `--doctor` loads once, prints the health report (see "Health") and exits 1 when any source
   is degraded.
@@ -782,7 +782,7 @@ Refinements made while building M1–M4. These are the current behaviour.
   (declared `waiting-on-review`, but its PR has merged, closed or been approved) → **stalled**
   (declared `working`, but no unfinished worker, no live session, and no change for 4 h) → ready
   to merge (open, not draft, APPROVED, no failing or pending checks) → waiting on CI (open with
-  pending checks) → worker running (a matched subagent without `finished`) → interactive (a live
+  pending checks) → worker running (a matched worker with no `worker-stop` yet) → interactive (a live
   session) → the declared state itself: working, in review, blocked, waiting until, paused,
   done, cleanup → **parked** (`ready-for-worktree-delete` or `keep-task-open`) → **state unknown**
   (nothing above, and no state declared, or one fermata cannot read).
@@ -838,24 +838,19 @@ Refinements made while building M1–M4. These are the current behaviour.
   CI failing > state stale > stalled > ready to merge > waiting on CI > working, meaning worker
   running, interactive or declared working > state unknown > in review > blocked > waiting
   until > paused > done, cleanup and parked), then pin order, then most recent change.
-- **Workers:** description `<task-id>:` is the convention, but a worker links when its description
-  names the task id (or the task's ticket key, which workers launched before the convention
-  used) anywhere as a whole word: `[XY] ctx-1v.2.8 resume and ship` links to `ctx-1v.2.8`, not to
-  `ctx-1v.2` or `ctx-1v`. Not whole: preceded by a letter, digit, `-`, `_` or `.`; followed by
-  one of those, or by `.` and more id (a sentence-ending `.` is fine). A worker also links,
-  whatever its description, when its transcript's `cwd` is one of the task's worktrees or below
-  it. Only the last 8 KB of the transcript is read for `cwd` (every entry records it, after its
-  message), cached per file by length, so a finished transcript is read once per process. Every
-  scan still lists every `subagents/` directory and stats each meta file and transcript, so new,
-  grown and removed ones show at once; a meta file is read again only when its stamp moved or is
-  young (the rule under "Tracker write signature"). Tasks find their workers through an index of
-  the id-like pieces of each description and of the `cwd`s, then apply the rules above. The
-  worker's report is its final `SubagentHandback` message (that
-  is how background agents deliver it), else the last assistant text; only the last 1 MB of the
-  transcript is read.
-- **Session transcripts:** the record's `transcript_path` when the file exists. Records written
-  before it was recorded fall back to
-  `~/.claude/projects/<cwd with non-alphanumerics as '-'>/<session_id>.jsonl`.
+- **Workers:** each `worker-start` line in a state-directory event log is a worker, finished
+  once a `worker-stop` with its `worker_id` follows; the stop's `report` is its report. The
+  description `<task-id>:` is the convention, but a worker links when its description names the
+  task id (or the task's ticket key, which workers launched before the convention used) anywhere
+  as a whole word: `[XY] ctx-1v.2.8 resume and ship` links to `ctx-1v.2.8`, not to `ctx-1v.2` or
+  `ctx-1v`. Not whole: preceded by a letter, digit, `-`, `_` or `.`; followed by one of those, or
+  by `.` and more id (a sentence-ending `.` is fine). A worker also links, whatever its
+  description, when it is in the task's own log (`events/<leaf>.jsonl`: started from a session
+  on the task). Tasks find their workers through an index of the id-like pieces of each
+  description, then apply the rules above. Workers come from the logs alone; fermata no longer
+  scans an agent's subagent files.
+- **Session transcripts:** the session file's `transcript.path` when its format is
+  `claude-code-jsonl` and the file exists; nothing else.
 - **Transcript viewer** streams line by line, reads at most the last 32 MB of a file, caps each
   text block at 20 KB and keeps at most 20,000 entries.
 
@@ -886,8 +881,9 @@ Refinements made while building M1–M4. These are the current behaviour.
   differs from the signature taken at the last tracker read. Reads by fermata or the orchestrator
   no longer cause reloads.
 - The header shows `refreshed <age> ago`.
-- The hooks rewrite a session file on every event, so a sessions-dir event only re-reads
-  `sessions/*.json`, re-matches sessions to tasks and re-badges. It never calls the tracker.
+- baton's hooks rewrite a session file whenever what it shows changes, so a state-directory
+  event only re-reads the snapshots and new event lines, re-matches sessions to tasks and
+  re-badges. It never calls the tracker.
 
 ### Caching and load time
 
@@ -970,7 +966,7 @@ Every place fermata calls something external reports the outcome to one registry
 | ticket adapter | context | the ticket key | each `info` run (not cache hits, which `fetch.rs` decides) |
 | review rank | context | `rank` | each `pr-review.sh rank` call |
 | forge | global | the PR cache key | each `forge.sh change-get` |
-| session records | global | `sessions` | each load: is the store's `sessions/` readable (fermata's, else ccmon's; see "Session records and hooks") |
+| session state | global | `sessions` | each load: is baton's state directory readable (see "Sessions: the baton state directory"); a context with no directory yet is fine |
 | tmux | global | `list-panes` | each load in the engine and `--doctor`; never in tests |
 
 - Each source keeps its last success, its last failure (time, kind, message, key), the keys
@@ -983,11 +979,11 @@ Every place fermata calls something external reports the outcome to one registry
   (the task's own row still shows them).
 - A failing ticket, forge or review key that is not asked again for an hour is dropped: those
   sources are re-asked on a TTL while the task is visible, so silence means the task went
-  away. Tracker, session-record and tmux keys are only re-asked on a load and are never dropped.
+  away. Tracker, session-state and tmux keys are only re-asked on a load and are never dropped.
 - Rows exist from the first load for every source a context uses (the ticket adapter only when
   it has an `info` command; review rank once a context has review tasks), reading `not asked
   yet` until called, or `cached` while everything shown came from the disk cache.
-- **TUI.** `H` opens the Health view: the build, the baton, session-record, ccmon (older records), cache and log paths, then
+- **TUI.** `H` opens the Health view: the build, the baton, state-directory, cache and log paths, then
   one row per source with state, last success, data age and last error. While anything is
   degraded the header shows `⚠ N sources degraded · H`.
 - **Headless.** `--doctor` prints the same report as text and exits 1 when a source is
@@ -1051,22 +1047,28 @@ it, so nothing about a task has to be found by scrolling the whole session.
 - **Unattributed activity** is a write to a task the turn is not attributed to. It shows in the
   Conversation and the timeline as `unattributed activity (turn at MM-DD HH:MM)` and links the turn.
 - **Turn records** (`turns.rs`) live in `<root>/turns/`, one JSON per turn, pointers and not
-  copies. `<session>.open.json` is the running turn: the transcript and its length when the
-  prompt was submitted, and the ids in the prompt. Stop replaces it with
+  copies. They are written from the session's event log (see "Sessions: the baton state
+  directory"), for a session with a Claude Code transcript pointer. `<session>.open.json` is the
+  running turn: the transcript and its length when fermata read the `prompt` line, and the ids in
+  the prompt. The `turn-end` line replaces it with
   `<session>.<prompt uuid>.json`: byte range, prompt and last-entry uuids, times, prompted ids,
-  section ids and writes. A second Stop in the same turn rewrites the same record. A turn about
+  section ids and writes. A second turn end in the same turn rewrites the same record. A turn about
   nothing that wrote nothing is not kept, unless it could not be read. Records go after 30 days.
-- **The transcript is the truth.** Stop scans it from the recorded length and splits it at turn
+- **The transcript is the truth.** The turn end scans it from the recorded length and splits it at turn
   starts: a user entry with text of its own (not a tool result, skill text, compact summary or
   sidechain) and a `promptId` different from the entry before it. An interrupted turn never
-  reaches Stop; the next one keeps its starting point, so the scan finds both. With no starting
-  point (the hooks were not installed yet) only the last turn in the final 8 MB is taken. A scan
+  reaches a turn end; the next one keeps its starting point, so the scan finds both. With no
+  starting point (the prompt was read after its turn had begun, or while fermata was not
+  running) only the last turn in the final 8 MB is taken, so turns that ended while fermata was
+  not running are not recorded, except the last. A scan
   reads at most 32 MB. A transcript that cannot be read, or is cut short by that limit, still
   leaves a record, marked with the reason: the turn shows as unreadable, not as absent. What an
   unreadable turn was about may be unknown, so it shows on every task its session has other turns
   about, as one that may be about this task.
-- **Which sessions.** Every session fermata has no task worktree for: a session in a linked
-  worktree is one task's already and is shown whole. Payloads with an `agent_id` are ignored.
+- **Which sessions.** Home sessions (no `leaf`): a session on a task is that task's already and
+  is shown whole. A worker's description comes from its `worker-start` event (fermata no longer
+  reads an agent's subagent files), so a `SendMessage` to a worker counts as a write to the
+  tasks its description names when it is addressed by its id, and to the ids in its name.
 - **Reading a turn** seeks to its range, checks the prompt's uuid there and else searches the
   file for it. It reads past the recorded end to the next turn start, because the last reply can
   reach the file after Stop fires. The running turn is read live.
@@ -1084,132 +1086,119 @@ it, so nothing about a task has to be found by scrolling the whole session.
   transcript that cannot be read is a line too. Each transcript contributes at most its last 4 MB,
   with a line saying when it was cut.
 
-### Session records and hooks
+### Sessions: the baton state directory
 
-fermata owns the session record: its format, its directory and the hooks that write it. They
-replace ccmon's Python hooks, whose records fermata used to read.
+fermata reads sessions; it no longer records them. baton's hooks write each session's live state,
+in a format baton defines, to its **state directory**
+(`${XDG_STATE_HOME:-~/.local/state}/baton/contexts/<context>/`, the contract is baton's
+`references/state.md`). fermata watches that directory through the `baton-state` library, the
+same crate the writer uses, so writer and reader cannot drift. It registers no agent hooks, keeps
+no session records and opens no agent's own files, apart from following a session's optional
+transcript pointer. So a session of any agent baton supports (Claude Code, kiro) shows the same
+way. (Until fermata 0.4.0 it had its own Claude Code hooks, `fermata hook`, and records under its
+data directory; see "Retired" below.)
 
-- **Store.** `store.rs` is the one place that knows the layout. The root is `$FERMATA_DATA_DIR`,
-  default `fermata` under the OS data directory (`~/Library/Application Support/fermata` on
-  macOS), holding `sessions/<id>.json`, `closed/<id>.json` and `logs/<id>.log` (and the delivery
-  and turn records beside them). Everything that
-  reads or writes a record (the hooks, the Sessions view, describe and close, the timeline, the
-  log viewer, the watcher) goes through it.
-- **ccmon's records during the switch.** ccmon's directory (`$FERMATA_CCMON_DIR`) has the same
-  layout and is read as a fallback, never written: a record found only there is moved into the
-  root by its next write, and a root record shadows a ccmon one with the same id. Pointing
-  `FERMATA_DATA_DIR` at ccmon's directory makes them one store, which keeps ccmon's own tools
-  (dashboard, cleanup, snapshots) seeing new records until they are retired; fermata now does
-  all three jobs (see "Dead sessions", "Session actions" and "Jumping to fermata").
-- **Writes.** Each write is atomic (temp file plus rename), so a reader never sees half a record.
-  Read-modify-write takes an exclusive lock on `<root>/.lock`, a separate file because rename
-  would orphan a lock held on the record itself. A record cut short by an older writer is read
-  up to the end of its first JSON object.
-- **Hooks.** `fermata hook <event>` reads the hook JSON on stdin, needs a `session_id` made of
-  letters, digits and `-` (it names files), and always exits 0; errors go to fermata's log. An
-  event other than session-start only updates an existing record, never creates one.
+- **One reader.** `state.rs` is the one place that reads the directory. It lists every
+  context's `sessions/`, `tasks/` and `events/`, and turns each session file into fermata's
+  `Session`, so the views, routing and the API keep one shape:
 
-  | Event | Effect |
+  | fermata `Session` | from the session file |
   |---|---|
-  | `session-start` | Retire the seat's older record (below); create or refresh this one: `claude_pid`, tmux `session`/`window`/`pane`/`target`, `tmux_pane_id` (`$TMUX_PANE`), `worktree` (cwd), `branch`, `transcript_path`, status `idle`, the prompt cleared. A new record lifts `description` off a `closed/` record for the same id and deletes it. |
-  | `user-prompt-submit` | `working`; the prompt cleared; `last_prompt` = first 120 characters on one line; log `PROMPT:`; mark matching answer deliveries received and log `RECEIVED: delivery <ids>` (see "Answer delivery"). Claude Code fires this for messages it injects too; one that starts (after whitespace) with `<agent-message`, `<task-notification` or `[SYSTEM NOTIFICATION` still sets `working` but keeps the last human `last_prompt` and logs `AGENT_MESSAGE:` instead. Open the turn record with the ids in the prompt's segments (see "Conversation"). |
-  | `pre-tool-use` | `working`, `last_tool`, `tool_calls` + 1; for `AskUserQuestion`/`ExitPlanMode` the prompt opens (`prompt_open` = the tool, `prompt` = its text, options and `tool_use_id`; a question in a task worktree is mirrored, see "Prompts"), any other tool clears it. While a question or plan dialog is open, a call by another agent, or one within 2 seconds (made side by side with it), changes only the counters. On an `Agent` (or `Task`) call, the unlinked-worker check below. |
-  | `notification` | `notification_type` (top level; ccmon's nested `notification.type` also accepted), compared without `_` and case: `permission_prompt` → `needs_permission`; `idle_prompt`, `elicitation_dialog` → `needs_input`; `auth_success` → `working`. `permission_prompt` and `elicitation_dialog` also open a prompt (`permission`, `elicitation`; the text is the message plus the pending `ask`), unless a question or plan dialog is already open; other types leave it alone, since `idle_prompt` can fire while a dialog is up. Another type whose message asks a question ("which option", "should I", …) → `needs_input`; anything else is only logged, as `(ignored)`. |
-  | `permission-request` | Only `ask` = the tool and a short form of its input, for the notification to show. It does not open a prompt: a request approved by a rule or at once would leave one behind. Never prints anything, so the dialog proceeds. |
-  | `post-tool-use` | Registered for `AskUserQuestion` and `ExitPlanMode` only: keeps a question's answer for the mirrored decisions, `working`, and clears the prompt. |
-  | `post-tool-use-failure` | Same two tools: the dialog was dismissed or rejected. `idle` (the turn usually ends with no Stop), the prompt cleared; log `DIALOG_CLOSED`. |
-  | `stop` | `idle`, "Waiting for input", the prompt cleared, `last_message` = the end of `last_assistant_message`, when the payload has one; log `STOP`; close the turn record (see "Conversation"). The `idle_prompt` notification overwrites the status about a minute later, so the log line is what shows Stop fired. |
-  | `subagent-stop` | Only `last_activity`; log `SUBAGENT_STOP`, with `type=` and `id=` when the payload has `agent_type` / `agent_id`. ccmon marked the session idle here, which wrongly cleared `needs_input` or `working` when a background agent finished. |
-  | `session-end` | Remove the live record. A named one (non-empty `description`) is archived to `closed/` first, unless the reason is `clear`. ccmon had this hook but never registered it. |
+  | `session_id`, `agent`, `context`, `role`, `leaf` | the same fields |
+  | `claude_pid` (kept for `/v1`) | `pid`: the agent's process, whatever the agent |
+  | `tmux_target`, `tmux_session`, `tmux_pane_id` | `tmux`: `session:window.pane`, `session`, `pane_id` |
+  | `worktree` | `launch_dir`, else `cwd` |
+  | `status` | `status`; `dead` when `pid` is set and gone and it isn't `ended` (the contract's rule) |
+  | `status_message`, `prompt_open`, `prompt` | `waiting` (below) |
+  | `last_prompt`, `last_tool`, `last_message`, `tool_calls`, `idle_since` | the same fields |
+  | `session_start`, `last_activity`, `closed_at` | `started_at`, `updated_at`, `ended_at` |
+  | `transcript_path` | `transcript.path` |
+  | `description` | fermata's own names (below) |
 
-  "The prompt cleared" means `prompt_open`, `prompt` and `ask` together. Both post-tool-use events
-  clear only the dialog their `tool_use_id` opened.
-  Every update stamps `last_activity` and, when the payload has one, `transcript_path`.
-- **Unlinked-worker check** (opt-in: `workers.warn_unlinked: true` in the context's
-  `fermata.yaml`). A safety net for the `<task-id>:` convention; it never blocks the call. It
-  fires when the hook's cwd is not in a linked git worktree (so a home session or a primary
-  checkout; a worker in a task worktree links by cwd anyway), the cwd's context opted in, and the
-  Agent's `description` names none of the ids in that context's last cached task list
-  (`tracker-<context>` in the disk cache, so the hook calls no tracker). With no cached list it
-  stays silent rather than guess. It prints `systemMessage` (for the user) and
-  `hookSpecificOutput.additionalContext` (for the model) asking for the id, and logs
-  `AGENT_UNLINKED: <description>` to the session log so compliance shows in the timeline.
-- **Seats.** At session start an older live record in the same seat is retired: the same Claude
-  pid means `/clear` or a fork, so it is deleted; the same tmux pane with another pid that is no
-  longer running means a restart, so it is marked `dead`, "Replaced by new session …". The pane
-  only counts when there is one, or every session outside tmux would match every other. If the
-  old pid is still running (`kill(pid, 0)`), the new session is a nested `claude` started from
-  the old one's shell (`claude -p` from a tool call, a script, an eval run), which inherits
-  `TMUX_PANE`; both records stay live. ccmon retired these and marked the running parent dead.
-- **`claude_pid`** is the hook's parent, skipping up to three `sh`/`bash`/`zsh`/`dash` parents in
-  case a shell did not exec. Verified against a live headless session: it names `claude`.
-- **Plugin.** `fermata/` is also a Claude Code plugin in the maestro marketplace:
-  `.claude-plugin/plugin.json` and `hooks/hooks.json`, which registers the ten events above
-  (10s timeout) through `hooks/run.sh <event>`. The wrapper runs `$FERMATA_BIN`, else `fermata`
-  on `PATH`, else `~/.cargo/bin/fermata`; with none it drains stdin and exits 0, so the plugin
-  without the binary is a no-op. A binary older than `fermata hook` exits 1 with usage, a
-  non-blocking hook error, so install the binary first. baton's own hooks stay in baton.
-- **Cost.** About 30 ms per event through the wrapper, against about 135 ms for ccmon's Python
-  hooks (50 `pre-tool-use` calls each, 2026-11-20).
-- **Dead sessions.** A session that crashes, is killed or loses its pane never reaches
-  session-end, so its live record would stay forever. The **sweep** (`Actions::sweep`) is the
-  backstop: a live record whose `claude_pid` no longer exists, or now names something other than
-  `claude`/`node`, is ended the way session-end ends it (`Store::end`: a named record is archived
-  to `closed/`, the live one removed), re-checked under the store lock so a hook that just
-  rewrote the record wins. It logs `SWEPT: claude pid N is gone`; logs are kept. A record with no
-  `claude_pid` is left alone, and a record that does not parse is removed only once it is an
-  hour old. The sweep also settles dialogs (`prompts::settle`): a question or plan dialog whose
-  `tool_use_id` already has its `tool_result` in the transcript (the last 4 MB) closed without a
-  hook, so the prompt is cleared, the session set `idle`, and `DIALOG_CLOSED` logged. Claude
-  Code writes that result for an answer, an `Esc` and a rejection alike. A record from before
-  `tool_use_id` was kept is left alone. The TUI sweeps every minute (not in `--dry-run`);
-  `fermata cleanup [--dry-run]` runs it once. Unlike ccmon's `cleanup.py` it does not end sessions for being idle or for their
-  recorded pane being gone: a live claude is never swept.
+- **Live and closed.** Live is every session that is neither `ended` nor dead; closed is the
+  rest, newest first. baton removes a task's sessions with its worktree and prunes home sessions
+  a week after they end, so the closed list needs no cleanup of fermata's own.
+- **Only baton sessions.** A session outside every baton context writes nothing, so fermata does
+  not see it. That is the decision behind the directory: fermata is a baton dashboard.
+- **Waiting.** `waiting.kind` and `tool` give the dialog: a `question` asked with
+  `AskUserQuestion` is `prompt_open` `AskUserQuestion`, a `dialog` from `ExitPlanMode` is
+  `ExitPlanMode`, a `dialog` with no tool (an elicitation) is `elicitation`, and a `permission`
+  is `permission`. A `question` with no tool is the agent's own "waiting for input" and opens no
+  dialog. `prompt` carries the text and options, the mirrored decisions (see "Prompts") and, for
+  a question asked several at once, every question: the session's `question` events written
+  with `at` equal to `waiting.since`.
+- **Events.** `state.rs` reads every `events/*.jsonl` from a remembered offset (the contract's
+  incremental reader) and keeps, per session, what the views use: prompts, turn ends, questions
+  and answers, workers, and lifecycle steps. Each log is read once from its start when fermata
+  starts. The effects below (receipts, mirrors, turn records) run only for lines past the
+  offset saved in `<root>/state-offsets.json`, so restarting fermata neither repeats nor skips
+  them. On the very first run (no offsets file yet) every log starts at its end, so old history
+  is not acted on late; after that, a log with no saved offset is new and is read from its
+  start. One pass runs at a time, under `<root>/.state-effects.lock`, so two fermata instances
+  never both act on a line.
+- **Names.** Describe keeps `description` in `<root>/names.json` (session id → text), under the
+  store lock. It is fermata's own label, not session state.
+- **The session log** (`l`) is the session's lines of its event log, rendered one per line:
+  started, prompt, question, answer, permission, turn end with the end of its message, worker
+  started and stopped, lifecycle steps and the end. The timeline reads the same lines.
+- **Watching.** The engine watches `contexts/` recursively (`FERMATA_STATE_DIR` overrides where
+  that is), from the moment it exists: baton creates it, and fermata looks again every minute.
+  Dot files (locks, temporary files) don't count. A change re-reads the snapshots and the new event
+  lines, re-matches sessions to tasks and re-badges, as the old records did; it never calls the
+  tracker. A file that doesn't parse, or has a newer `schema`, is skipped and logged once; its
+  last good copy is kept.
+- **Retired.** `fermata hook`, the `fermata` Claude Code plugin's hooks and fermata's `sessions/`,
+  `closed/` and `logs/` directories are gone, and so are ccmon's records as a fallback, the
+  unlinked-worker warning (`workers.warn_unlinked`, which needed a hook's output) and the sweep's
+  ending of dead records. `fermata hook <event>` still exists as a no-op that reads its input and
+  exits 0, so a machine still holding the old plugin gets no hook errors; uninstall it with
+  `claude plugins uninstall fermata@maestro`. Old records are left where they were and ignored.
+- **Dead sessions** need no sweep: deadness is derived from `pid` on every read. The minute sweep
+  now syncs mirrored prompts and prunes deliveries and turn records. A dialog closed with `Esc`
+  and no failure event stays open in the state until the session's next event: that is the
+  writer's to settle, and fermata no longer edits session state.
 
 ### Session actions
 
-- Records go through the store (see "Session records and hooks").
-- **Describe** sets `description` in `sessions/<id>.json` (or `closed/<id>.json`), keeping every
-  other field, under the store lock like the hooks.
-- **Close** (confirm: `y` kills claude and the pane, `k` kills claude only) follows ccmon:
-  1. Write `closed/<id>.json` with `{session_id, description, worktree, branch, tmux_session,
-     closed_at}`.
-  2. SIGTERM the `claude_pid`, wait up to 2s, then SIGKILL. The pid is only signalled if `ps`
-     names it `claude` or `node`, which guards against pid reuse.
-  3. Optionally `tmux kill-pane` on the pane resolved by PID (see "Pane resolution"). The pane is
-     resolved before step 2, while claude still runs in it. Without a PID match it is left open
-     and the result says why: close never kills a pane by its recorded address.
-  4. Delete the live session file.
-- **Relaunch** is the one way a session is started again, shared by reopen and restore. It runs
-  `$SHELL -lc 'claude --resume <id>; exec $SHELL -l'` in the record's worktree:
-  1. in a new window of the record's tmux session if that session exists;
+- Sessions come from the state directory (see "Sessions: the baton state directory"); fermata
+  writes nothing there.
+- **Describe** sets the session's name in `<root>/names.json`, under the store lock.
+- **Close** (confirm: `y` kills the agent and the pane, `k` kills the agent only):
+  1. SIGTERM the session's `pid`, wait up to 2s, then SIGKILL. The pid is only signalled if `ps`
+     names an agent (`claude`, `node`, `kiro-cli`), which guards against pid reuse.
+  2. Optionally `tmux kill-pane` on the pane resolved by PID (see "Pane resolution"). The pane is
+     resolved before step 1, while the agent still runs in it. Without a PID match it is left
+     open and the result says why: close never kills a pane by its recorded address.
+  The session's own end event (or, for a killed agent, its dead pid) moves it to the closed list.
+- **Relaunch** is the one way a session is started again, shared by reopen and restore. The
+  command comes from baton's agent seam: `agent.sh --type <the session's agent> resume-argv <id>
+  --dir <worktree> --format sh`, with the session's context as `BATON_CONTEXT`, so fermata knows
+  no agent's command line. It runs `$SHELL -lc '<that>; exec $SHELL -l'` in the worktree:
+  1. in a new window of the session's tmux session if that session exists;
   2. else, if `FERMATA_RELAUNCH` is set, that command line through `sh -c`, with `{session}`,
      `{worktree}` and `{session_id}` replaced by the values, each single-quoted (for a layout
      tool such as tmuxinator; the command must start the session itself);
-  3. else in a new detached tmux session named after the record.
-  Unlike ccmon this does not pass `--dangerously-skip-permissions`, which many setups disallow.
-- **Reopen** (confirm) relaunches a closed record, named `resume-<id prefix>` when it has no
-  tmux session. The session-start hook removes the closed record.
+  3. else in a new detached tmux session named after the session.
+  No unattended flag is passed, which many setups disallow. When baton or the seam can't be
+  reached the relaunch fails and says why; nothing falls back to a hard-coded command.
+- **Reopen** (confirm) relaunches a closed session, named `resume-<id prefix>` when it has no
+  tmux session.
 - **Snapshots.** `B` (or `fermata snapshot save`) writes `snapshots/<UTC time>.json` and a copy
-  as `snapshots/latest.json` under the store root: one entry per live session whose claude still
+  as `snapshots/latest.json` under the store root: one entry per live session whose agent still
   runs and that has a worktree and a tmux session (`tmux_session`, `worktree`, `branch`,
-  `session_id`, `status`, `last_activity`; ccmon's field names). `L` (confirm, or `fermata
-  snapshot restore`) relaunches each entry of the latest snapshot (the root's, else
-  `<ccmon dir>/snapshots/latest.json`) unless its session is still live, its worktree is gone,
-  or its tmux session already existed; a second entry for a session this restore created gets
-  a window in it. The result names every skip. `fermata snapshot list` prints the latest. ccmon's
-  `pause` and its unsaved-nvim-buffer check are not carried over.
+  `session_id`, `agent`, `context`, `status`, `last_activity`). `L` (confirm, or `fermata
+  snapshot restore`) relaunches each entry of the latest snapshot unless its session is still
+  live, its worktree is gone, or its tmux session already existed; a second entry for a session
+  this restore created gets a window in it. An entry from before `agent` was kept is a
+  `claude-code` one. The result names every skip. `fermata snapshot list` prints the latest.
 - Every live effect goes through a `System` trait. `RealSystem` does the work; `FakeSystem`
-  backs the unit tests, which run against scratch copies of session JSON; `DryRunSystem` is the
+  backs the unit tests, which run against scratch state directories; `DryRunSystem` is the
   `--dry-run` path.
-- **Checked live** (2026-11-21, against a scratch claude session in its own tmux session):
-  jump, quick reply, describe, the log and transcript viewers, close with `k` and with `y`, the
-  closed list and reopen, snapshot save and restore (restore relaunched the one missing session
-  and skipped the five running ones), the sweep on a claude killed with SIGKILL, and `fermata
-  goto` both finding a running fermata and starting one. That check found and fixed the closed
-  list showing (and filtering on) an empty tmux column, as closed records keep only
-  `tmux_session`. Known gaps: the log viewer labels the whole log as one assistant entry, and an
-  empty description cannot be set to clear one.
+- **Checked live** (2026-11-21, against a scratch claude session in its own tmux session, with
+  the old records): jump, quick reply, describe, the log and transcript viewers, close with `k`
+  and with `y`, the closed list and reopen, snapshot save and restore, and `fermata goto` both
+  finding a running fermata and starting one. Known gap: an empty description cannot be set to
+  clear one.
 
 ### Jumping to fermata
 
@@ -1227,40 +1216,40 @@ its options were not shown, and a session could sit for hours at a four-option d
 Decisions view showed an older, answered decision. Now what a pane is asking is shown, and a
 question is a decision like any other.
 
-- **The prompt on the record.** The hooks keep `prompt` on the session record: `kind`
-  (`question`, `plan`, `permission`, `elicitation`), `text`, `options`, `at`, the ids of the
-  `decisions` that mirror it, and the `agent` that asked (empty for the main one). It is set
-  and cleared together with `prompt_open`. Texts are cut at 2000 characters.
-- **The seam.** `prompts.rs` owns the mirror. Its verbs are `pose` (a hook saw a question),
-  `answer` (a hook saw its answer) and `sync` (bring the tracker in line); it writes through the
-  `Tracker` trait's `decide` and `resolve`, so it is backend-agnostic. `permission` and `plan`
-  dialogs are never mirrored: their options are not a decision anyone else can act on.
-- **Posing.** `AskUserQuestion` in a worktree with a baton identity carrier becomes one decision
-  per question, with the options as `label — description` and a
-  `(Recommended)` label as the recommendation, posed `--by session`. The hook mints the ids,
-  writes them to the session record and to `<root>/prompts/<id>.json`, starts
-  `fermata prompts sync` detached, and prints nothing, so the dialog is shown as usual. The
-  tracker is never called in the hook itself: a call takes seconds and would hold up Claude. A
-  question outside a baton worktree, or with no live session record, is not mirrored. This is a
-  safety net: baton tells every session never to open a picker, and to ask in numbered plain text
-  posed with `decide` instead (baton's `references/asking-questions.md`), so a home session's
-  questions, which have no single task to mirror onto, reach Decisions too. An answer picked here
-  is typed as `Option N: <label>`, prefixed `[fermata <task> <decision> answer]` like any
-  decision reply.
-- **Closing.** Whether a mirrored question is still open is read from the session record, never
-  from a separate event that could be missed. When the record's `prompt` no longer names the
-  id, the session moved past it; when the record is gone or `dead`, the session ended. `sync` then
-  resolves the decision with that as the outcome, or with the answer (`answered in the session:
-  …`) when `post-tool-use` saw one, and deletes the file. A record that cannot be read is unknown:
-  nothing is concluded. A decision answered elsewhere is left to the orchestrator, like any answered
-  one, unless the session received that answer; while it still may (held, or sent within 10
-  minutes), it waits. Only ids fermata itself minted are ever touched.
-- **Sync** runs from the hook (when a question opens or closes) and from the engine every minute (not
-  in `--dry-run`), one at a time under its own lock. Posing is `decide --id`, so a retry after a
-  lost answer finds its own decision and is not a duplicate. The context is the one baton resolves
-  for the worktree (its name is kept for when the worktree is gone). A question that closed before
-  it was ever recorded is dropped, and one that keeps failing to close is given up after 14 days. A failed call is logged and retried by the next sync; a backend
-  without the verbs, or a task it does not know, is not retried for posing.
+- **The prompt on the session.** `prompt` on fermata's `Session` is built from the state
+  file's `waiting` (see "Sessions: the baton state directory"): `kind` (`question`, `plan`,
+  `permission`, `elicitation`), `text`, `options`, `at` (`waiting.since`), the ids of the
+  `decisions` that mirror it, and `tool`. Texts are cut at 2000 characters.
+- **The seam.** `prompts.rs` owns the mirror. Its verbs are `pose` (a question is open in a
+  task's session), `answer` (the session's event log has its answer) and `sync` (bring the
+  tracker in line); it writes through the `Tracker` trait's `decide` and `resolve`, so it is
+  backend-agnostic. `permission` and `plan` dialogs are never mirrored: their options are not a
+  decision anyone else can act on.
+- **Posing.** When the engine reads a worker session (one with a `leaf`) whose `waiting` is an
+  `AskUserQuestion` question it has no mirror for, it mints one decision id per question (the
+  session's `question` events at `waiting.since`), writes `<root>/prompts/<id>.json` keyed by
+  the session and `since`, and syncs. Options are the labels; a `(Recommended)` label is the
+  recommendation; posed `--by session`. A question in a home session, or one fermata was not
+  running to see, is not mirrored. This is a safety net: baton tells every session never to open
+  a picker, and to ask in numbered plain text posed with `decide` instead (baton's
+  `references/asking-questions.md`), so a home session's questions reach Decisions too. An answer
+  picked here is typed as `Option N: <label>`, prefixed `[fermata <task> <decision> answer]` like
+  any decision reply.
+- **Closing.** Whether a mirrored question is still open is read from the session's state file,
+  never from a separate event that could be missed: it is open while the session's `waiting` is
+  that `AskUserQuestion` with the same `since`. When it no longer is, the session moved past it;
+  when the session is ended, dead or gone, the session ended. `sync` then resolves the decision
+  with that as the outcome, or with the answer (`answered in the session: …`) when an `answer`
+  event for the question followed (baton writes `<question> → <answer>`), and deletes the file.
+  A decision answered elsewhere is left to the orchestrator, like any answered one, unless the
+  session received that answer; while it still may (held, or sent within 10 minutes), it waits.
+  Only ids fermata itself minted are ever touched.
+- **Sync** runs when the state changes and from the engine every minute (not in `--dry-run`),
+  one at a time under its own lock. Posing is `decide --id`, so a retry after a lost answer finds
+  its own decision and is not a duplicate. The context is the session's own. A question that
+  closed before it was ever recorded is dropped, and one that keeps failing to close is given up
+  after 14 days. A failed call is logged and retried by the next sync; a backend without the
+  verbs, or a task it does not know, is not retried for posing.
 - **Answering in either place.** A reply in fermata is recorded with `reply` and its delivery is
   held while the dialog is up, as for any dialog; nothing is ever typed into it. Answering in the
   pane makes a held reply `note only` ("answered in the session"); dismissing the dialog lets the
@@ -1281,11 +1270,10 @@ question is a decision like any other.
   question` (it ends in `?` or a numbered list) or `finished, nothing pending`; else the
   notification. The detail pane's session line shows it too, but while the task has an open
   decision the line is reduced to the session's status, since the decision already says it.
-- **Dialogs that close without a hook.** `Esc` on a dialog fires no hook and usually ends the turn
-  with no Stop, so nothing else would clear the record: it stayed `needs_permission` with the
-  question open, a reply held for it was never released, and an answered mirror showed beside an
-  open pane row for good. `post-tool-use-failure` clears it when Claude Code sends that event, and
-  the sweep's transcript check (see "Dead sessions") within a minute when it does not.
+- **Dialogs that close without an event.** `Esc` on a dialog usually ends the turn with no Stop.
+  Claude Code sends `PostToolUseFailure` for it, which baton's hook turns into `idle`; when it
+  does not, the session stays waiting until its next event (see "Sessions: the baton state
+  directory").
 - **Known gaps.** A permission that was approved stays listed until the next tool call or stop.
 
 ### Answer delivery
@@ -1300,17 +1288,18 @@ saw it. Answers were lost to dialogs, glued together, or mangled, and nothing sh
   | State | Means | Detail shows |
   |---|---|---|
   | `delivered` | typed into an idle pane | `sent to a:1.1`, then `received 14:02:11 (hook)` |
-  | `queued` | typed into a `working` Claude pane, which queues it | `queued: a:1.1 is busy` |
-  | `held` | the pane had a dialog open; nothing typed | `held: a:1.1 is at a permission prompt; sent when it closes` |
-  | `note_only` | no session, no orchestrator, the pane could not be found, or it no longer ran Claude Code when a held answer could be sent | `note only: <reason>` |
+  | `queued` | typed into a `working` Claude Code pane, which queues it | `queued: a:1.1 is busy` |
+  | `held` | the pane had a dialog open, or is an agent that must not be typed to while busy (below); nothing typed | `held: a:1.1 is at a permission prompt; sent when it closes` |
+  | `note_only` | no session, no orchestrator, the pane could not be found, or it no longer ran its agent when a held answer could be sent | `note only: <reason>` |
   | `failed` | `tmux send-keys` failed | `send failed: …` (red) |
 
-- **Receipt.** The `user-prompt-submit` hook marks every pending delivery for its session (or
-  its tmux pane, should the session id have changed) whose payload, whitespace squashed, appears
-  in the submitted prompt. That catches two answers merged into one prompt and re-wrapped text;
-  a mangled prefix does not match, so it is reported. As a cross-check for prompts the hook
-  missed, the engine looks for the payload in the session's transcript (a user, attachment or
-  queued-input entry no older than the send) for up to an hour after sending.
+- **Receipt.** Each `prompt` line in a session's event log marks every pending delivery for
+  that session (or its tmux pane, should the session id have changed) whose payload, whitespace
+  squashed, appears in the prompt's text. That catches two answers merged into one prompt and
+  re-wrapped text; a mangled prefix does not match, so it is reported. As a cross-check for
+  prompts the log missed, the engine looks for the payload in the session's transcript, when it
+  has a Claude Code one (a user, attachment or queued-input entry no older than the send), for up
+  to an hour after sending.
 - **Not yet received.** A sent answer with no receipt after 30 s turns red, unless its session is
   still `working` (Claude Code submits queued input when it next stops), which extends the wait to
   10 minutes: `sent 14:02:11, not yet
@@ -1321,17 +1310,27 @@ saw it. Answers were lost to dialogs, glued together, or mangled, and nothing sh
   The old record is marked before anything is typed, under the store lock, so a delivery is resent
   once however many clients ask, and not after it was received. Only a task's latest unreceived
   answer can be resent, and not once its decision is resolved.
-- **Holding.** The hooks keep `prompt_open` on the session record: `pre-tool-use` sets it for
-  `AskUserQuestion` and `ExitPlanMode`; `notification` sets it for `permission_prompt`
-  (`permission`) and `elicitation_dialog` (`elicitation`); `pre-tool-use` of any other tool,
-  both post-tool-use events for the dialog's own call, `user-prompt-submit`, `stop` and
-  `session-start` clear it, and the sweep clears a dialog whose result is in the transcript. Routing re-reads the record at send
-  time (the engine's copy can lag a dialog opening) and holds rather than types. Whenever sessions
-  change, and every 5 s, the engine releases held answers whose session has left the dialog: under
-  the store lock, so two fermata instances never both send one. A held answer whose session ends, or
-  whose pane no longer runs Claude Code, becomes `note only`. Known gap: after an approved permission `prompt_open` stays set until the
-  session's next tool call or stop, so the answer waits until then; `PostToolUse` is hooked for
-  the two dialog tools alone, to keep the per-tool-call hook cost at one event.
+- **Holding.** A session's open dialog is its state file's `waiting` (see "Sessions: the baton
+  state directory"): an `AskUserQuestion` or `ExitPlanMode` call, a permission request or an
+  elicitation, until the session's next prompt, tool call, stop or the dialog's own result.
+  Routing re-reads the session's file at send time (the engine's copy can lag a dialog opening)
+  and holds rather than types. Whenever sessions change, and every 5 s, the engine releases held
+  answers whose session has left the dialog (and, for an agent that is held while busy, is no
+  longer `working`): under the store lock, so two fermata instances never both send one. A held
+  answer whose session ends, or whose pane no longer runs its agent, becomes `note only`. Known
+  gap: after an approved permission the wait stays until the session's next tool call or stop,
+  so the answer waits until then.
+- **Per agent.** What typing does depends on the agent in the pane, which the session file names
+  (`agent`), so the rules are a table in `routing.rs`, one row per agent:
+
+  | agent | while `working` | before typing |
+  |---|---|---|
+  | `claude-code` | type it: Claude Code queues input and submits it when the turn ends (`queued`) | `C-u`, to clear anything already in the input line |
+  | `kiro` | **hold** it until the session is `idle`: kiro takes text typed into a busy pane as a steering message, which can replace the rest of the running request (`docs/kiro-agent-plan.md`, Appendix A) | nothing: clearing kiro's input line is unverified |
+
+  An unknown agent gets the kiro row, the cautious one. A pane is an agent's pane when it is
+  found by the session's PID, or its command is the agent's (`claude`, `kiro-cli`); a pane that
+  isn't still needs a yes, as before.
 - **Logging.** Every routed, released, resent and received answer logs one `INFO` line (task,
   context, route, pane, session, state, text length; never the text). These are the only `INFO`
   lines.
@@ -1368,15 +1367,16 @@ the recorded address.
   `pane_current_path` is the session's worktree. Otherwise "session pane not found; it may have
   closed", and routing keeps the note only.
 - **Destructive use never falls back.** Close needs a PID match, and also that `ps` names the pid
-  `claude` or `node`; otherwise it leaves the pane open and says why.
-- **Claude panes.** A pane found by PID, or whose `pane_current_command` is `claude`, is treated as
-  Claude Code: no confirmation, and `C-u` before typing.
+  an agent (`claude`, `node`, `kiro-cli`); otherwise it leaves the pane open and says why.
+- **Agent panes.** A pane found by PID, or whose `pane_current_command` is the agent's
+  (`claude`, `kiro-cli`), is treated as the session's agent: no confirmation, and typed to by
+  that agent's row of the delivery rules (see "Answer delivery").
 - **Display.** The sessions table, task detail and input labels show the resolved address, with
   "(moved)" when it differs from the recorded one. Closed sessions keep the recorded address.
 - Tests cover a moved pane, a dead pid with a matching and a mismatched path, a refused close, and
   a wrapper ancestor. The ignored real-tmux test resolves a pane through its child process after
   a split has moved it.
-- The session-start hook records the stable `$TMUX_PANE` as `tmux_pane_id` beside `tmux_target`.
+- baton's session-start hook records the stable `$TMUX_PANE` as `tmux.pane_id` beside the address.
   Pane resolution does not use it yet; it could prefer it when live and keep PID resolution as
   the check and the fallback.
 

@@ -124,8 +124,10 @@ The tools build from source with their own toolchain. For fermata, see
 
 ```sh
 cargo install --locked --git https://github.com/<you>/maestro fermata
-claude plugins install fermata@maestro   # its session hooks, once the binary is installed
 ```
+
+fermata reads its sessions from baton's state directory, which `baton-hook` writes. The old
+`fermata` plugin's hooks are retired: `claude plugins uninstall fermata@maestro` removes them.
 
 baton's hooks are moving into a binary too, `baton-hook` (see
 [The hook binary](./baton/README.md#the-hook-binary)); `baton:doctor` offers to install it:

@@ -605,7 +605,6 @@ impl Loader {
         let mut me = HashMap::new();
         let contexts = self.contexts(&mut errors);
         let (live, workers) = std::thread::scope(|sc| {
-            let w = sc.spawn(|| Workers::from(sessions::scan_workers(&sessions::projects_dir())));
             if self.probe_tmux {
                 sc.spawn(|| {
                     let t = crate::panes::real_table(std::time::Duration::from_secs(5));
@@ -614,7 +613,9 @@ impl Loader {
             }
             let probe = sessions::probe_sessions();
             self.health.record("", Source::Sessions, "sessions", &probe);
-            (sessions::live_sessions(), w.join().unwrap_or_default())
+            let live = sessions::live_sessions();
+            let workers = Workers::from(sessions::all_workers(&live));
+            (live, workers)
         });
         if self.fetch_prs {
             self.health.expect("", Source::Forge);
@@ -733,7 +734,7 @@ impl Loader {
         let mut errors = vec![];
         let contexts = self.contexts(&mut errors);
         let live = sessions::live_sessions();
-        let workers = sessions::scan_workers(&sessions::projects_dir()).into();
+        let workers = Workers::from(sessions::all_workers(&live));
         Snapshot {
             errors,
             ..self.preview_of(contexts, live, &workers)
@@ -823,7 +824,7 @@ impl Loader {
         let reg = self.registry_of(c, &*tr, id);
         let local = crate::worktrees::local_branches(c);
         let branches = branches_for(&t, reg, local.get(id));
-        let workers = sessions::scan_workers(&sessions::projects_dir()).into();
+        let workers = Workers::from(sessions::all_workers(live));
         self.rank_reviews(&c.name, &c.ctx_json, std::slice::from_ref(&t), force);
         let mut j = self.join(c, t, branches, live, &workers, Fetch::from(force));
         self.apply_review(&mut j);
@@ -930,8 +931,8 @@ impl Loader {
             .map(|b| b.worktree.as_str())
             .filter(|w| !w.is_empty())
             .collect();
-        let session = sessions::session_for(live, &wts).cloned();
-        let workers = workers.of(&task.id, ticket_key.as_deref(), &wts);
+        let session = sessions::session_for(live, &c.name, &task.id, &wts).cloned();
+        let workers = workers.of(&task.id, ticket_key.as_deref());
         let epic_key = ticket
             .as_ref()
             .and_then(|t| t.epic.as_ref())
@@ -1261,6 +1262,7 @@ pub mod tests {
             transcript: String::new(),
             finished: false,
             modified: None,
+            report: None,
         });
         assert_eq!(badge(&j), Badge::WorkerRunning);
         j.pr = Some(PrInfo {

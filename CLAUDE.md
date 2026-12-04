@@ -48,8 +48,8 @@ documented in `baton/references/agent.md`. **No skill, script or hook may run `c
 `kiro-cli` directly**; go through `agent.sh` (`launch-argv`, `resume-argv`, `update`,
 `freshness`, `sessions`, …). Only that agent's own backend files run its CLI
 (`scripts/agent/<type>.sh`, `scripts/sessions/<type>.sh`, `scripts/freshness/<type>.sh`).
-`baton/scripts/test-agent-calls.sh` enforces it. fermata is outside the check until it relaunches
-through `resume-argv` (`docs/kiro-agent-plan.md`, 4e).
+`baton/scripts/test-agent-calls.sh` enforces it, fermata's Rust source included: fermata relaunches
+through `resume-argv` and reads sessions from baton's state directory, never an agent's own hooks.
 
 ## Conventions
 

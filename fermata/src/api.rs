@@ -604,6 +604,8 @@ pub struct Checks {
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Session {
     pub id: String,
+    /// The coding agent it runs: `claude-code`, `kiro`, or another baton knows.
+    pub agent: String,
     /// Its task's context, else the one its worktree belongs to; null for neither.
     pub context: Option<String>,
     pub task: Option<TaskRef>,
@@ -1005,6 +1007,7 @@ pub mod tests {
     fn session() -> Session {
         Session {
             id: "s-1".into(),
+            agent: "claude-code".into(),
             context: s("work"),
             task: Some(TaskRef::new("work", "work-1")),
             orchestrator: false,

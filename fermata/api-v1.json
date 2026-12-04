@@ -18,6 +18,7 @@
   "GET /sessions": {
     "sessions": [
       {
+        "agent": "claude-code",
         "branch": "b",
         "closed": true,
         "closed_at": "2026-01-02T03:04:05Z",
@@ -134,6 +135,7 @@
     "rev": 41,
     "sessions": [
       {
+        "agent": "claude-code",
         "branch": "b",
         "closed": true,
         "closed_at": "2026-01-02T03:04:05Z",

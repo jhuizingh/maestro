@@ -290,8 +290,9 @@ fn squash(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The `user-prompt-submit` hook: mark every pending delivery to this session (or pane) whose
-/// payload appears in the prompt as received. Returns the ids marked.
+/// A `prompt` line in the session's event log (written by baton's hook): mark every pending
+/// delivery to this session (or pane) whose payload appears in the prompt as received. Returns
+/// the ids marked.
 pub fn mark_received(
     store: &Store,
     session_id: &str,

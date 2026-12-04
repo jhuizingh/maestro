@@ -22,7 +22,7 @@ use tokio::sync::broadcast;
 
 const DEBOUNCE: Duration = Duration::from_secs(2);
 const SIG_CHECK: Duration = Duration::from_millis(500);
-/// How often records whose claude process is gone are ended (`Actions::sweep`).
+/// How often mirrored prompts are synced and old records pruned.
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
 /// How often unacknowledged deliveries are looked at (transcript check, alarms).
 const DELIVERY_CHECK: Duration = Duration::from_secs(5);
@@ -40,8 +40,6 @@ enum Msg {
     /// The cache-only first view; dropped once a real snapshot has landed.
     Preview(Box<Snapshot>),
     Snapshot(Box<Snapshot>),
-    /// A background sweep ended sessions.
-    Swept(String),
     /// Delivery records changed (released, found in a transcript): re-read them.
     Deliveries(Option<String>),
     Change(Change),
@@ -68,6 +66,9 @@ struct Inner {
     last_sweep: Option<Instant>,
     last_delivery_check: Option<Instant>,
     last_publish: Option<Instant>,
+    /// A pass over new state-directory events is running; another is due after it.
+    reacting: bool,
+    react_again: bool,
     /// Deliveries already announced as not received, so each is announced once.
     alarmed: HashSet<String>,
     /// Held deliveries being released, so a burst of session events starts one attempt.
@@ -105,10 +106,12 @@ impl Inner {
     }
 }
 
-/// Reads session records; a seam so tests choose them.
+/// Reads sessions from the state directory; a seam so tests choose them.
 pub struct Records {
     pub live: Box<dyn Fn() -> Vec<Session> + Send + Sync>,
     pub closed: Box<dyn Fn() -> Vec<Session> + Send + Sync>,
+    /// Both, unprocessed: what acting on new events looks sessions up in.
+    pub all: Box<dyn Fn() -> Vec<Session> + Send + Sync>,
 }
 
 impl Default for Records {
@@ -116,6 +119,7 @@ impl Default for Records {
         Self {
             live: Box::new(sessions::live_sessions),
             closed: Box::new(sessions::closed_sessions),
+            all: Box::new(crate::state::all_sessions),
         }
     }
 }
@@ -146,6 +150,10 @@ struct Shared {
     keys: RandomState,
     transcripts: Mutex<HashMap<String, PathBuf>>,
     requests: Mutex<HashMap<String, Request1>>,
+    /// The state directory's watcher, once the directory exists.
+    state_watch: Mutex<Option<watch::Watching>>,
+    /// Where watchers send; set once the driver runs.
+    wtx: Mutex<Option<Sender<Change>>>,
 }
 
 #[derive(Clone)]
@@ -186,6 +194,8 @@ impl Engine {
             keys,
             transcripts: Mutex::default(),
             requests: Mutex::default(),
+            state_watch: Mutex::default(),
+            wtx: Mutex::default(),
         }));
         (e, rx)
     }
@@ -215,12 +225,11 @@ impl Engine {
             .into_iter()
             .filter_map(|c| c.tracker_dir)
             .collect();
-        let store = crate::store::Store::open();
-        // Hooks create the root on first write; make it now so it is watched from the start.
-        let _ = std::fs::create_dir_all(store.root.join("sessions"));
         let (wtx, wrx) = channel::<Change>();
-        let watching = watch::start(trackers, store.live_dirs(), wtx);
+        let watching = watch::start(trackers, wtx.clone());
         self.lock().watched = watching.trackers.clone();
+        *self.0.wtx.lock().unwrap() = Some(wtx);
+        self.watch_state();
         let tx = self.0.tx.clone();
         std::thread::spawn(move || {
             while let Ok(c) = wrx.recv() {
@@ -310,14 +319,75 @@ impl Engine {
         }
     }
 
+    /// Watch baton's state directory, once it exists (baton's writers create it).
+    fn watch_state(&self) {
+        let mut w = self.0.state_watch.lock().unwrap();
+        if w.is_some() {
+            return;
+        }
+        let (Some(root), Some(tx)) = (crate::state::root(), self.0.wtx.lock().unwrap().clone())
+        else {
+            return;
+        };
+        if root.is_dir() {
+            *w = Some(watch::start_state(&root, tx));
+        }
+    }
+
+    /// Act on new state-directory events in the background, one pass at a time.
+    fn react(&self) {
+        let Some(st) = self.0.router.store.clone() else {
+            return;
+        };
+        {
+            let mut i = self.lock();
+            if i.reacting {
+                i.react_again = true;
+                return;
+            }
+            i.reacting = true;
+        }
+        let e = self.clone();
+        std::thread::spawn(move || {
+            loop {
+                let all = (e.0.records.all)();
+                let r = crate::state::with_index(|idx| crate::react::react(&st, idx, &all));
+                match r {
+                    Some(Ok(r)) => {
+                        if !r.received.is_empty() {
+                            let _ = e.0.tx.send(Msg::Deliveries(None));
+                        }
+                        if r.mirrors {
+                            let st = st.clone();
+                            std::thread::spawn(move || {
+                                if let Err(e) = crate::prompts::sync_real(&st, false) {
+                                    crate::log::warn(format!("prompts sync: {e:#}"));
+                                }
+                            });
+                        }
+                    }
+                    Some(Err(err)) => crate::log::warn(format!("state events: {err:#}")),
+                    None => {}
+                }
+                let mut i = e.lock();
+                if !std::mem::take(&mut i.react_again) {
+                    i.reacting = false;
+                    return;
+                }
+            }
+        });
+    }
+
     /// Session files change on every tool call: re-read them and re-badge, no tracker calls.
     fn rematch_sessions(&self) {
+        self.react();
         let live = (self.0.records.live)();
         {
             let mut i = self.lock();
             let snap = Arc::make_mut(&mut i.snap);
             for t in &mut snap.tasks {
-                t.session = sessions::session_for(&live, &t.worktrees()).cloned();
+                let wts = t.worktrees();
+                t.session = sessions::session_for(&live, &t.context, &t.task.id, &wts).cloned();
                 crate::prompts::apply(t);
                 t.badge = crate::core::badge(t);
             }
@@ -346,7 +416,7 @@ impl Engine {
                 .filter(|d| d.state == DState::Held && !i.releasing.contains(&d.id))
                 .filter(|d| {
                     i.live(&d.session_id)
-                        .is_none_or(|s| delivery::open_prompt(s).is_none())
+                        .is_none_or(|s| routing::must_wait(s).is_none())
                 })
                 .map(|d| d.id.clone())
                 .collect();
@@ -460,6 +530,7 @@ impl Engine {
     }
 
     fn sweep(&self) {
+        self.watch_state();
         if let Some(st) = self.0.router.store.clone() {
             std::thread::spawn(move || {
                 delivery::prune(&st);
@@ -469,14 +540,7 @@ impl Engine {
                 }
             });
         }
-        let (c, tx) = (self.0.actions.clone(), self.0.tx.clone());
-        std::thread::spawn(move || match c.sweep() {
-            Ok(out) if !out.is_empty() => {
-                let _ = tx.send(Msg::Swept(format!("swept: {}", out.join(", "))));
-            }
-            Ok(_) => {}
-            Err(e) => crate::log::warn(format!("sweep: {e:#}")),
-        });
+        self.react();
     }
 
     fn on_msg(&self, m: Msg) {
@@ -497,10 +561,6 @@ impl Engine {
                     .retry_in_s
                     .map(|n| Instant::now() + Duration::from_secs(n));
                 i.snap = Arc::new(*s);
-            }
-            Msg::Swept(s) => {
-                self.lock().notice(s);
-                self.rematch_sessions();
             }
             Msg::Deliveries(s) => {
                 self.load_deliveries();
@@ -576,7 +636,8 @@ impl Engine {
         r
     }
 
-    /// The file behind a reference: a `.jsonl` really under the projects directory.
+    /// The file behind a reference: a `.jsonl` that a known session points to, or a worker's
+    /// transcript beside one.
     fn dereference(&self, r: &str) -> Result<PathBuf, Error> {
         let p = self
             .0
@@ -586,7 +647,11 @@ impl Engine {
             .get(r)
             .cloned()
             .ok_or_else(|| Error::not_found("such transcript"))?;
-        under(&p, &sessions::projects_dir())
+        let known: Vec<PathBuf> = (self.0.records.all)()
+            .into_iter()
+            .filter_map(|s| s.transcript_path.map(PathBuf::from))
+            .collect();
+        pointed_to(&p, &known)
     }
 
     // Queries.
@@ -629,7 +694,8 @@ impl Engine {
 
     fn route(&self, i: &Inner, t: &JoinedTask) -> Option<Route> {
         let c = i.context(&t.context)?;
-        Some(routing::plan(
+        Some(routing::plan_task(
+            (&t.context, &t.task.id),
             &t.worktrees(),
             &c.workspace.to_string_lossy(),
             &i.snap.sessions,
@@ -663,10 +729,10 @@ impl Engine {
             return Err(no_session(id));
         }
         let s = self.any_session(id)?;
-        let p = crate::store::Store::open().log_path(&s.session_id);
+        let text = crate::state::with_index(|i| crate::state::log_text(&i.of_session(id)))
+            .unwrap_or_else(|| "baton's state directory cannot be found".into());
         Ok(api::Log {
-            text: history::tail(&p, 256 * 1024)
-                .unwrap_or_else(|| format!("{}: unreadable", p.display())),
+            text,
             transcript: history::session_transcript(&s)
                 .map(|p| self.reference(&p.to_string_lossy())),
         })
@@ -940,8 +1006,13 @@ impl Engine {
             .find(|s| s.session_id == id)
             .ok_or_else(|| no_session(id))?;
         let prompt = format!(
-            "reopen {} with claude --resume in tmux {}?",
+            "reopen {} with {} resume in tmux {}?",
             id.get(..8).unwrap_or(id),
+            if s.agent.is_empty() {
+                "claude-code"
+            } else {
+                &s.agent
+            },
             s.tmux_session.as_deref().unwrap_or_default()
         );
         self.confirmed(c, &s.worktree, prompt)?;
@@ -1212,14 +1283,19 @@ fn no_session(id: &str) -> Error {
     Error::not_found(format!("session {id}"))
 }
 
-/// `p` with symlinks followed, when it is a `.jsonl` inside `dir`.
-fn under(p: &Path, dir: &Path) -> Result<PathBuf, Error> {
+/// `p` with symlinks followed, when it is a `.jsonl` that is one of `known` (sessions'
+/// transcript pointers) or in the `subagents/` directory beside one.
+fn pointed_to(p: &Path, known: &[PathBuf]) -> Result<PathBuf, Error> {
     let real = p.canonicalize().map_err(Error::source)?;
-    let dir = dir.canonicalize().map_err(Error::source)?;
-    if !real.starts_with(&dir) || real.extension().is_none_or(|e| e != "jsonl") {
+    let ok = real.extension().is_some_and(|e| e == "jsonl")
+        && known
+            .iter()
+            .filter_map(|k| k.canonicalize().ok())
+            .any(|k| real == k || real.starts_with(k.with_extension("").join("subagents")));
+    if !ok {
         return Err(Error::new(
             Code::Forbidden,
-            "not a transcript under the Claude projects directory",
+            "not a transcript a known session points to",
         ));
     }
     Ok(real)
@@ -1277,11 +1353,13 @@ pub mod tests {
         let live: Arc<Mutex<Vec<Session>>> = Arc::default();
         let closed: Arc<Mutex<Vec<Session>>> = Arc::default();
         let (l2, c2) = (live.clone(), closed.clone());
+        let (l3, l4, c4) = (live.clone(), live.clone(), closed.clone());
         let (e, rx) = Engine::build(
             Loader::with_factory(None, Box::new(move |_| t2.clone())),
             router,
             Actions {
                 store: sc.1.clone(),
+                live: Box::new(move || l3.lock().unwrap().clone()),
                 relaunch: None,
                 sys: sys.clone(),
                 dry_run: false,
@@ -1289,6 +1367,11 @@ pub mod tests {
             Records {
                 live: Box::new(move || l2.lock().unwrap().clone()),
                 closed: Box::new(move || c2.lock().unwrap().clone()),
+                all: Box::new(move || {
+                    let mut v = l4.lock().unwrap().clone();
+                    v.extend(c4.lock().unwrap().iter().cloned());
+                    v
+                }),
             },
         );
         Rig {
@@ -1716,13 +1799,11 @@ pub mod tests {
         };
         let t = token(r.run(close(false), None));
         assert!(r.sys.calls.lock().unwrap().is_empty());
-        assert!(r.sc.1.sessions(crate::store::Kind::Closed).is_empty());
         // The pane now runs a different claude: what was shown is not what would be closed.
         r.live.lock().unwrap()[0].claude_pid = Some(12);
         r.e.on_msg(Msg::Change(Change::Sessions));
         assert_eq!(code(r.run(close(false), Some(&t))), Code::NeedsConfirm);
         assert!(r.sys.calls.lock().unwrap().is_empty());
-        assert!(r.sc.1.sessions(crate::store::Kind::Closed).is_empty());
         let t = token(r.run(close(true), None));
         assert_eq!(
             code(r.run(close(false), Some(&t))),
@@ -1731,7 +1812,6 @@ pub mod tests {
         );
         let t = token(r.run(close(false), None));
         r.run(close(true), Some(&t)).unwrap();
-        assert_eq!(r.sc.1.sessions(crate::store::Kind::Closed).len(), 1);
     }
 
     #[test]
@@ -1957,29 +2037,35 @@ pub mod tests {
     }
 
     #[test]
-    fn only_transcripts_under_the_projects_directory_are_read() {
+    fn only_transcripts_sessions_point_to_are_read() {
         let sc = crate::store::tests::scratch("engine-under");
         let (dir, out) = (sc.0.join("projects"), sc.0.join("outside"));
-        std::fs::create_dir_all(dir.join("p")).unwrap();
+        std::fs::create_dir_all(dir.join("p/s-1/subagents")).unwrap();
         std::fs::create_dir_all(&out).unwrap();
         for f in [
-            dir.join("p/a.jsonl"),
-            dir.join("p/a.txt"),
+            dir.join("p/s-1.jsonl"),
+            dir.join("p/s-1/subagents/agent-a.jsonl"),
+            dir.join("p/s-1/subagents/agent-a.txt"),
+            dir.join("p/s-2.jsonl"),
             out.join("b.jsonl"),
         ] {
             std::fs::write(f, "{}").unwrap();
         }
-        std::os::unix::fs::symlink(out.join("b.jsonl"), dir.join("p/link.jsonl")).unwrap();
-        assert!(under(&dir.join("p/a.jsonl"), &dir).is_ok());
+        std::os::unix::fs::symlink(out.join("b.jsonl"), dir.join("p/s-1/subagents/link.jsonl"))
+            .unwrap();
+        let known = [dir.join("p/s-1.jsonl")];
+        assert!(pointed_to(&dir.join("p/s-1.jsonl"), &known).is_ok());
+        assert!(pointed_to(&dir.join("p/s-1/subagents/agent-a.jsonl"), &known).is_ok());
         for bad in [
-            dir.join("p/a.txt"),
+            dir.join("p/s-1/subagents/agent-a.txt"),
+            dir.join("p/s-2.jsonl"),
             out.join("b.jsonl"),
-            dir.join("p/link.jsonl"),
-            dir.join("p/../../outside/b.jsonl"),
+            dir.join("p/s-1/subagents/link.jsonl"),
+            dir.join("p/s-1/subagents/../../../../outside/b.jsonl"),
         ] {
-            assert_eq!(code(under(&bad, &dir)), Code::Forbidden, "{bad:?}");
+            assert_eq!(code(pointed_to(&bad, &known)), Code::Forbidden, "{bad:?}");
         }
-        assert!(under(&dir.join("p/missing.jsonl"), &dir).is_err());
+        assert!(pointed_to(&dir.join("p/missing.jsonl"), &known).is_err());
     }
 
     #[test]

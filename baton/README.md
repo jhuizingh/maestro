@@ -641,7 +641,7 @@ other call. GitHub's vocabulary stops at the backend; callers see the lowercase 
 ### The state directory
 Live, machine-local state (which sessions run where, what each is doing, each task's derived
 workflow state, and an append-only history) is written by baton's hooks and skills to
-`${XDG_STATE_HOME:-~/.local/state}/baton/contexts/<context>/`, for readers such as fermata to
+`${XDG_STATE_HOME:-~/.local/state}/baton/contexts/<context>/`, for readers such as fermata (0.4.0 on) to
 watch. The format is the seam: [`references/state.md`](./references/state.md). Since 0.38.0 the
 `baton-hook` binary writes it, through the `baton-state` library that readers can use too:
 `baton-hook claude-code event` on every session hook, and `baton-hook state …` from `baton:start`,

@@ -30,7 +30,7 @@ works whatever agent produced the state, which is the point (`docs/kiro-agent-pl
 **Status.** Written since baton 0.38.0 (phases 4b and 4d). The writer is the `baton-state` library
 (`baton-state/` at the repo root), used by `baton-hook`: `baton-hook claude-code event` for the
 session hooks, and `baton-hook state write | remove | prune` for the lifecycle skills. kiro sessions
-write nothing yet: their decoder is phase 4f. No reader ships yet; fermata becomes the first in 4e,
+write nothing yet: their decoder is phase 4f. fermata (0.4.0 on) is the first reader (phase 4e),
 reading through the same library. Where this file says "the writer", it means that library; a
 writer in any other language has to follow the same rules.
 

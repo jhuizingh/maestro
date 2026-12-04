@@ -174,7 +174,7 @@ worktrees are in the data.
 |---|---|---|
 | 400 | `bad_request` | the request is malformed, or the command cannot apply |
 | 401 | `unauthorized` | no token, or the wrong one |
-| 403 | `forbidden` | the host or origin is not allowed, or a transcript lies outside Claude's directory |
+| 403 | `forbidden` | the host or origin is not allowed, or a transcript is not one a known session points to (or a worker's beside it) |
 | 403 | `read_only` | a command other than refresh, under `--read-only` |
 | 404 | `not_found` | no such route, task, session, delivery or transcript |
 | 409 | `needs_confirm` | ask the user; `confirm` is the token |
@@ -286,7 +286,8 @@ worktrees are in the data.
 | Field | |
 |---|---|
 | `id` | |
-| `context`? | its task's, else the one its worktree is in |
+| `agent` | the coding agent it runs: `claude-code`, `kiro`, or another baton names |
+| `context`? | its task's, else its own, else the one its worktree is in |
 | `task`? | `context` and `id` |
 | `orchestrator` | runs in its context's workspace |
 | `worktree`, `branch`? | |
@@ -337,7 +338,7 @@ worktrees are in the data.
 | `task` | a Task |
 | `description` | |
 | `deliveries` | its own, oldest first |
-| `route` | where an answer would go now: `kind` (`session`, `orchestrator` or `note`), `session_id`?, `pane`?, `dialog`?, `reason`? (why it is only a note) |
+| `route` | where an answer would go now: `kind` (`session`, `orchestrator` or `note`), `session_id`?, `pane`?, `dialog`? (why an answer would wait: a dialog, or a busy agent that would take it into its running turn), `reason`? (why it is only a note) |
 
 ### Timeline, conversation, transcript
 

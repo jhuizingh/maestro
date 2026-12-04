@@ -1,15 +1,12 @@
 //! A task's timeline: tracker notes, worker reports, session-log events and transcripts.
 use crate::model::{JoinedTask, Session};
 use crate::notes::split_notes;
-use crate::sessions::{projects_dir, same_path};
+use crate::sessions::same_path;
 use crate::transcript::worker_report;
 use crate::turns::{self, Turn};
 use crate::util::{one_line, truncate};
 use serde::Serialize;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-
-const LOG_TAIL: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct Item {
@@ -28,24 +25,7 @@ pub fn undated(time: &str) -> String {
     format!("?? {time}")
 }
 
-pub fn tail(path: &Path, n: u64) -> Option<String> {
-    let mut f = std::fs::File::open(path).ok()?;
-    let len = f.metadata().ok()?.len();
-    let start = len.saturating_sub(n);
-    f.seek(SeekFrom::Start(start)).ok()?;
-    let mut b = Vec::new();
-    f.read_to_end(&mut b).ok()?;
-    let s = String::from_utf8_lossy(&b).into_owned();
-    Some(if start > 0 {
-        s.split_once('\n')
-            .map(|x| x.1.to_string())
-            .unwrap_or_default()
-    } else {
-        s
-    })
-}
-
-/// Session log lines look like `[2026-06-26T16:30:21+00:00] PROMPT: text`.
+/// Session log lines look like `[2026-06-26T16:30:21Z] PROMPT: text` (`state::log_text`).
 pub fn parse_log(text: &str, session_id: &str) -> Vec<Item> {
     text.lines()
         .filter_map(|l| {
@@ -66,28 +46,9 @@ pub fn parse_log(text: &str, session_id: &str) -> Vec<Item> {
         .collect()
 }
 
-pub fn project_dir_name(cwd: &str) -> String {
-    cwd.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect()
-}
-
+/// The session's transcript: its state file's pointer, when the file is there.
 pub fn session_transcript(s: &Session) -> Option<PathBuf> {
-    if let Some(p) = &s.transcript_path {
-        let p = PathBuf::from(p);
-        if p.exists() {
-            return Some(p);
-        }
-    }
-    let p = projects_dir()
-        .join(project_dir_name(&s.worktree))
-        .join(format!("{}.jsonl", s.session_id));
+    let p = PathBuf::from(s.transcript_path.as_deref()?);
     p.exists().then_some(p)
 }
 
@@ -140,25 +101,34 @@ pub fn timeline(t: &JoinedTask, sessions: &[Session]) -> Vec<Item> {
     let mut items = note_items(t);
     items.extend(unattributed_items(t, &turns::all(&store)));
     for w in &t.workers {
-        let report = worker_report(Path::new(&w.transcript));
+        let report = w.report.clone().or_else(|| {
+            (!w.transcript.is_empty()).then(|| worker_report(Path::new(&w.transcript)))?
+        });
         let state = if w.finished { "finished" } else { "running" };
         items.push(Item {
             ts: w.modified.clone(),
             source: "worker".into(),
             title: format!("{} ({state})", w.description),
             body: report.unwrap_or_else(|| "(no report yet)".into()),
-            transcript: Some(w.transcript.clone()),
+            transcript: Some(w.transcript.clone()).filter(|t| !t.is_empty()),
             sort_ts: None,
         });
     }
     let wts = t.worktrees();
-    for s in sessions
-        .iter()
-        .filter(|s| wts.iter().any(|w| same_path(&s.worktree, w)))
-    {
-        if let Some(txt) = tail(&store.log_path(&s.session_id), LOG_TAIL) {
-            items.extend(parse_log(&txt, &s.session_id));
-        }
+    let ours = |s: &&Session| {
+        (s.context == t.context && s.leaf.as_deref() == Some(t.task.id.as_str()))
+            || wts.iter().any(|w| same_path(&s.worktree, w))
+    };
+    let logs = crate::state::with_index(|i| {
+        sessions
+            .iter()
+            .filter(ours)
+            .map(|s| crate::state::log_text(&i.of_session(&s.session_id)))
+            .collect::<Vec<_>>()
+    })
+    .unwrap_or_default();
+    for (s, txt) in sessions.iter().filter(ours).zip(logs) {
+        items.extend(parse_log(&txt, &s.session_id));
         if let Some(p) = session_transcript(s) {
             items.push(Item {
                 ts: s.last_activity.clone(),
@@ -257,14 +227,5 @@ mod tests {
             "{titles:?}"
         );
         assert_eq!(items[1].ts.as_deref(), Some("?? 14:02Z"));
-    }
-
-    #[test]
-    fn project_dir() {
-        assert_eq!(
-            project_dir_name("/home/user/code/work-workspace"),
-            "-home-user-code-work-workspace"
-        );
-        assert_eq!(project_dir_name("/a/b.c_d"), "-a-b-c-d");
     }
 }

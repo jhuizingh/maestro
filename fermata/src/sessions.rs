@@ -1,21 +1,45 @@
-//! Session records (via `store`) and background-worker (subagent) discovery.
+//! Sessions and background workers, from baton's state directory (`state`).
 use crate::model::{Session, Worker};
+use crate::state::{self, WorkerMeta};
+use crate::store::Store;
 use crate::util::{Stamp, expand_tilde};
-use regex::Regex;
 use std::collections::{BTreeSet, HashMap};
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
-pub use crate::store::ccmon_dir;
-use crate::store::{Kind, Store};
-
-pub fn live_sessions() -> Vec<Session> {
-    let mut v = Store::open().sessions(Kind::Live);
-    for s in v.iter_mut().filter(|s| s.is_idle()) {
+/// Live and closed sessions, with fermata's names and the recaps of idle ones.
+pub fn split(
+    mut all: Vec<Session>,
+    names: &std::collections::BTreeMap<String, String>,
+) -> (Vec<Session>, Vec<Session>) {
+    for s in all.iter_mut() {
+        s.description = names.get(&s.session_id).cloned();
+    }
+    let (mut closed, mut live): (Vec<Session>, Vec<Session>) =
+        all.into_iter().partition(|s| s.closed);
+    for s in live.iter_mut().filter(|s| s.is_idle()) {
         s.recap = s.transcript_path.as_deref().and_then(recap);
     }
-    v
+    live.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
+    closed.sort_by(|a, b| {
+        b.closed_at
+            .as_ref()
+            .or(b.last_activity.as_ref())
+            .cmp(&a.closed_at.as_ref().or(a.last_activity.as_ref()))
+    });
+    (live, closed)
+}
+
+/// Live sessions, each open question with the decisions that mirror it.
+pub fn live_sessions() -> Vec<Session> {
+    let st = Store::open();
+    let mut live = split(state::all_sessions(), &st.names()).0;
+    crate::prompts::attach(&mut live, &crate::prompts::all(&st));
+    live
+}
+
+pub fn closed_sessions() -> Vec<Session> {
+    split(state::all_sessions(), &Store::open().names()).1
 }
 
 /// The last recap read from each transcript, and the stamp it was read at.
@@ -35,174 +59,63 @@ fn recap(path: &str) -> Option<String> {
     r
 }
 
-/// Whether any of the store's `sessions/` dirs (fermata's, else ccmon's) can be read.
+/// Whether baton's state directory can be read.
 pub fn probe_sessions() -> Result<(), String> {
-    let mut errs = vec![];
-    for d in Store::open().live_dirs() {
-        match std::fs::read_dir(&d) {
-            Ok(_) => return Ok(()),
-            Err(e) => errs.push(format!("{}: {e}", d.display())),
-        }
-    }
-    Err(errs.join("; "))
-}
-
-pub fn closed_sessions() -> Vec<Session> {
-    Store::open().sessions(Kind::Closed)
+    state::probe()
 }
 
 pub fn same_path(a: &str, b: &str) -> bool {
     !a.is_empty() && a.trim_end_matches('/') == b.trim_end_matches('/')
 }
 
-/// The live session whose cwd is one of `worktrees`.
-pub fn session_for<'a>(sessions: &'a [Session], worktrees: &[&str]) -> Option<&'a Session> {
+/// The task's live session: the one on its leaf in its context, else one whose directory is
+/// one of `worktrees`.
+pub fn session_for<'a>(
+    sessions: &'a [Session],
+    context: &str,
+    task_id: &str,
+    worktrees: &[&str],
+) -> Option<&'a Session> {
     sessions
         .iter()
-        .find(|s| worktrees.iter().any(|w| same_path(&s.worktree, w)))
-}
-
-#[derive(Debug, Clone)]
-pub struct WorkerMeta {
-    pub description: String,
-    pub transcript: PathBuf,
-    pub finished: bool,
-    pub modified: Option<chrono::DateTime<chrono::Utc>>,
-    /// Working directories recorded near the end of the transcript (latest last).
-    pub cwds: Vec<String>,
-}
-
-/// How much of a transcript's end is read for `cwd`. Each entry records it after its message,
-/// so the tail holds the latest one unless a single entry outgrows this.
-const CWD_TAIL: u64 = 8 * 1024;
-
-static CWD: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#""cwd"\s*:\s*"((?:[^"\\]|\\.)*)""#).unwrap());
-
-/// The distinct `cwd` values in the transcript's last `CWD_TAIL` bytes.
-fn transcript_cwds(path: &Path, len: u64) -> Vec<String> {
-    let mut buf = Vec::new();
-    let read = std::fs::File::open(path).and_then(|mut f| {
-        f.seek(SeekFrom::Start(len.saturating_sub(CWD_TAIL)))?;
-        f.read_to_end(&mut buf)
-    });
-    let mut out: Vec<String> = vec![];
-    if read.is_ok() {
-        for c in CWD.captures_iter(&String::from_utf8_lossy(&buf)) {
-            let v = serde_json::from_str::<String>(&format!("\"{}\"", &c[1]))
-                .unwrap_or_else(|_| c[1].to_string());
-            out.retain(|x| x != &v);
-            out.push(v);
-        }
-    }
-    out
-}
-
-pub fn projects_dir() -> PathBuf {
-    std::env::var("FERMATA_PROJECTS_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| expand_tilde("~/.claude/projects"))
-}
-
-/// A worker's meta file and transcript, as last read.
-#[derive(Clone)]
-struct Seen {
-    stamp: Stamp,
-    /// A later stat with the same stamp proves the meta file's content is the same.
-    settled: bool,
-    /// Description and finished; None when it is not valid JSON.
-    meta: Option<(String, bool)>,
-    /// The transcript's length when read, and the cwds found.
-    cwds: Option<(u64, Vec<String>)>,
-}
-
-impl Seen {
-    /// None when the meta file cannot be read.
-    fn check(old: Option<Self>, path: &Path) -> Option<Self> {
-        let stamp = Stamp::of(&std::fs::metadata(path).ok()?);
-        if let Some(s) = &old
-            && s.settled
-            && s.stamp == stamp
-        {
-            return old;
-        }
-        let settled = stamp.settled();
-        let txt = std::fs::read_to_string(path).ok()?;
-        let v = serde_json::from_str::<serde_json::Value>(&txt).ok();
-        Some(Self {
-            stamp,
-            settled,
-            meta: v.map(|v| {
-                (
-                    v["description"].as_str().unwrap_or("").to_string(),
-                    v["finished"].as_bool().unwrap_or(false),
-                )
-            }),
-            cwds: old.and_then(|s| s.cwds),
+        .find(|s| s.context == context && s.leaf.as_deref() == Some(task_id))
+        .or_else(|| {
+            sessions
+                .iter()
+                .find(|s| worktrees.iter().any(|w| same_path(&s.worktree, w)))
         })
-    }
-
-    fn worker(&mut self, transcript: PathBuf) -> Option<WorkerMeta> {
-        let (description, finished) = self.meta.clone()?;
-        let stat = std::fs::metadata(&transcript).ok();
-        // Finished transcripts never change, so only growing ones are read again.
-        let cwds = stat.as_ref().map(|m| match &self.cwds {
-            Some((len, v)) if *len == m.len() => v.clone(),
-            _ => {
-                let v = transcript_cwds(&transcript, m.len());
-                self.cwds = Some((m.len(), v.clone()));
-                v
-            }
-        });
-        Some(WorkerMeta {
-            description,
-            finished,
-            transcript,
-            modified: stat.and_then(|m| m.modified().ok()).map(Into::into),
-            cwds: cwds.unwrap_or_default(),
-        })
-    }
 }
 
-/// What the last scan of each projects directory read, by meta file.
-type Scans = HashMap<PathBuf, HashMap<PathBuf, Seen>>;
-static SCANS: LazyLock<Mutex<Scans>> = LazyLock::new(Default::default);
-
-/// Every subagent `.meta.json` under `<projects>/*/<session>/subagents/`. Files are all found
-/// and statted on every scan, but read only when new or changed.
-pub fn scan_workers(projects: &Path) -> Vec<WorkerMeta> {
-    let mut scans = SCANS.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut old = scans.remove(projects).unwrap_or_default();
-    let mut now = HashMap::with_capacity(old.len());
-    let mut out = Vec::with_capacity(old.len());
-    let Ok(projs) = std::fs::read_dir(projects) else {
-        return out;
-    };
-    for p in projs.flatten() {
-        let Ok(sess) = std::fs::read_dir(p.path()) else {
-            continue;
-        };
-        for s in sess.flatten() {
-            let sub = s.path().join("subagents");
-            let Ok(metas) = std::fs::read_dir(&sub) else {
-                continue;
-            };
-            for m in metas.flatten() {
-                let name = m.file_name();
-                let Some(stem) = name.to_str().and_then(|n| n.strip_suffix(".meta.json")) else {
-                    continue;
-                };
-                let path = m.path();
-                let Some(mut seen) = Seen::check(old.remove(&path), &path) else {
-                    continue;
-                };
-                out.extend(seen.worker(sub.join(format!("{stem}.jsonl"))));
-                now.insert(path, seen);
-            }
-        }
+/// A Claude Code worker's own transcript: `subagents/agent-<id>.jsonl` beside its session's.
+pub fn worker_transcript(session_transcript: &str, worker_id: &str) -> Option<PathBuf> {
+    if !crate::store::valid_id(worker_id) {
+        return None;
     }
-    scans.insert(projects.to_path_buf(), now);
-    out
+    let p = Path::new(session_transcript)
+        .with_extension("")
+        .join("subagents")
+        .join(format!("agent-{worker_id}.jsonl"));
+    p.is_file().then_some(p)
+}
+
+/// Every worker in the state directory, with its transcript when its session has one.
+pub fn all_workers(sessions: &[Session]) -> Vec<(WorkerMeta, Option<PathBuf>)> {
+    let tr: HashMap<&str, &str> = sessions
+        .iter()
+        .filter_map(|s| Some((s.session_id.as_str(), s.transcript_path.as_deref()?)))
+        .collect();
+    state::with_index(|i| i.workers())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|w| {
+            let t = w
+                .session_id
+                .as_deref()
+                .and_then(|s| tr.get(s))
+                .and_then(|t| worker_transcript(t, &w.worker_id));
+            (w, t)
+        })
+        .collect()
 }
 
 /// Characters that continue an id: a match must not be followed or preceded by one. A `.` only
@@ -229,18 +142,6 @@ pub fn contains_id(text: &str, word: &str) -> bool {
     })
 }
 
-/// Whether `cwd` is one of the worktrees or below one.
-fn inside(cwd: &str, worktrees: &[&str]) -> bool {
-    worktrees.iter().any(|wt| {
-        let wt = wt.trim_end_matches('/');
-        !wt.is_empty()
-            && cwd
-                .trim_end_matches('/')
-                .strip_prefix(wt)
-                .is_some_and(|r| r.is_empty() || r.starts_with('/'))
-    })
-}
-
 /// The leading run of id characters in an id: what any text naming it has as a whole piece.
 fn head(id: &str) -> &str {
     id.split(|c| !id_char(c)).next().unwrap_or("")
@@ -249,21 +150,22 @@ fn head(id: &str) -> &str {
 /// Every worker, findable by task without looking at each one.
 #[derive(Default)]
 pub struct Workers {
-    all: Vec<WorkerMeta>,
+    all: Vec<(WorkerMeta, Option<PathBuf>)>,
     /// Workers by the pieces (runs of id characters) of their description.
     pieces: HashMap<String, Vec<usize>>,
-    cwds: HashMap<String, Vec<usize>>,
+    /// Workers by the task whose log they are in.
+    leaves: HashMap<String, Vec<usize>>,
 }
 
-impl From<Vec<WorkerMeta>> for Workers {
-    fn from(all: Vec<WorkerMeta>) -> Self {
+impl From<Vec<(WorkerMeta, Option<PathBuf>)>> for Workers {
+    fn from(all: Vec<(WorkerMeta, Option<PathBuf>)>) -> Self {
         let mut w = Self::default();
-        for (i, m) in all.iter().enumerate() {
+        for (i, (m, _)) in all.iter().enumerate() {
             for p in m.description.split(|c| !id_char(c)) {
                 push(&mut w.pieces, p, i);
             }
-            for c in &m.cwds {
-                push(&mut w.cwds, c, i);
+            if let Some(l) = &m.leaf {
+                push(&mut w.leaves, l, i);
             }
         }
         w.all = all;
@@ -290,24 +192,27 @@ impl Workers {
         self.pieces.get(h).cloned().unwrap_or_default()
     }
 
-    /// The task's workers, latest first: named for it or its ticket, or run in its worktrees.
-    pub fn of(&self, task_id: &str, ticket: Option<&str>, worktrees: &[&str]) -> Vec<Worker> {
+    /// The task's workers, latest first: named for it or its ticket, or started on it.
+    pub fn of(&self, task_id: &str, ticket: Option<&str>) -> Vec<Worker> {
         let mut hits = BTreeSet::new();
         for id in [Some(task_id), ticket].into_iter().flatten() {
-            let named = |i: &usize| contains_id(&self.all[*i].description, id);
+            let named = |i: &usize| contains_id(&self.all[*i].0.description, id);
             hits.extend(self.naming(id).into_iter().filter(named));
         }
-        for (_, v) in self.cwds.iter().filter(|(c, _)| inside(c, worktrees)) {
-            hits.extend(v);
-        }
-        let mut v: Vec<&WorkerMeta> = hits.into_iter().map(|i| &self.all[i]).collect();
-        v.sort_by_key(|w| std::cmp::Reverse(w.modified));
+        hits.extend(self.leaves.get(task_id).into_iter().flatten());
+        let mut v: Vec<&(WorkerMeta, Option<PathBuf>)> =
+            hits.into_iter().map(|i| &self.all[i]).collect();
+        v.sort_by(|a, b| b.0.started.cmp(&a.0.started));
         v.into_iter()
-            .map(|w| Worker {
+            .map(|(w, t)| Worker {
                 description: w.description.clone(),
-                transcript: w.transcript.to_string_lossy().into_owned(),
-                finished: w.finished,
-                modified: w.modified.map(|m| m.to_rfc3339()),
+                transcript: t
+                    .as_ref()
+                    .map(|t| t.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                finished: w.stopped.is_some(),
+                modified: Some(w.stopped.clone().unwrap_or_else(|| w.started.clone())),
+                report: w.report.clone(),
             })
             .collect()
     }
@@ -317,21 +222,24 @@ impl Workers {
 mod tests {
     use super::*;
 
-    fn worker(description: &str, cwds: &[&str]) -> WorkerMeta {
-        WorkerMeta {
+    fn worker(description: &str, leaf: Option<&str>) -> (WorkerMeta, Option<PathBuf>) {
+        let m = WorkerMeta {
+            worker_id: "w".into(),
             description: description.into(),
-            transcript: PathBuf::from("/t.jsonl"),
-            finished: false,
-            modified: None,
-            cwds: cwds.iter().map(|s| s.to_string()).collect(),
-        }
+            session_id: None,
+            leaf: leaf.map(str::to_string),
+            started: "2026-12-04T10:00:00Z".into(),
+            stopped: None,
+            report: None,
+        };
+        (m, None)
     }
 
     #[test]
     fn matching() {
         let hit = |desc: &str, id: &str, ticket: Option<&str>| {
-            let w = Workers::from(vec![worker("another", &[]), worker(desc, &[])]);
-            let v = w.of(id, ticket, &[]);
+            let w = Workers::from(vec![worker("another", None), worker(desc, None)]);
+            let v = w.of(id, ticket);
             v.iter().any(|w| w.description == desc)
         };
         // `<id>:` is the convention.
@@ -357,105 +265,64 @@ mod tests {
     }
 
     #[test]
-    fn by_cwd() {
-        let w = |cwds: &[&str]| worker("no id here", cwds);
+    fn by_leaf() {
         let all = Workers::from(vec![
-            w(&["/home"]),
-            w(&["/home", "/wt/ctx-9-x/src"]),
-            w(&["/wt/ctx-9-xy"]),
+            worker("no id here", None),
+            worker("no id here", Some("ctx-9")),
+            worker("ctx-9: x", Some("ctx-9")),
         ]);
-        assert_eq!(all.of("ctx-9", None, &["/wt/ctx-9-x/"]).len(), 1);
-        assert!(all.of("ctx-9", None, &[]).is_empty());
-        let both = Workers::from(vec![worker("ctx-9: x", &["/wt/a", "/wt/a/b"])]);
-        assert_eq!(both.of("ctx-9", None, &["/wt/a"]).len(), 1, "listed once");
+        assert_eq!(all.of("ctx-9", None).len(), 2, "listed once");
+        assert!(all.of("ctx-1", None).is_empty());
     }
 
     #[test]
-    fn scan_layout() {
-        let root = std::env::temp_dir().join(format!("fermata-proj-{}", std::process::id()));
-        let sub = root.join("-Users-x/sess-1/subagents");
+    fn worker_transcripts_sit_beside_the_session() {
+        let d = std::env::temp_dir().join(format!("fermata-wt-{}", std::process::id()));
+        let sub = d.join("s-1/subagents");
         std::fs::create_dir_all(&sub).unwrap();
-        std::fs::write(
-            sub.join("agent-a1.meta.json"),
-            r#"{"description":"ctx-9: build","finished":true}"#,
-        )
-        .unwrap();
-        std::fs::write(
-            sub.join("agent-a1.jsonl"),
-            "{\"message\":\"x\",\"cwd\":\"/home\"}\n{\"cwd\":\"/wt/a \\\"b\\\"\"}\n",
-        )
-        .unwrap();
-        let w = scan_workers(&root);
-        assert_eq!(w.len(), 1);
-        assert!(w[0].finished);
-        assert_eq!(w[0].cwds, vec!["/home", "/wt/a \"b\""]);
-        assert_eq!(Workers::from(w).of("ctx-9", None, &[]).len(), 1);
-        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::write(sub.join("agent-a1.jsonl"), "").unwrap();
+        let t = d.join("s-1.jsonl");
+        let t = t.to_str().unwrap();
+        assert_eq!(worker_transcript(t, "a1"), Some(sub.join("agent-a1.jsonl")));
+        assert_eq!(worker_transcript(t, "a2"), None);
+        assert_eq!(worker_transcript(t, "../a1"), None);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
-    fn a_rescan_notices_every_change() {
-        let root = std::env::temp_dir().join(format!("fermata-rescan-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let sub = root.join("p/s/subagents");
-        std::fs::create_dir_all(&sub).unwrap();
-        let meta = |n: &str, t: &str| {
-            std::fs::write(sub.join(format!("{n}.meta.json")), t).unwrap();
+    fn live_and_closed() {
+        let s = |id: &str, closed: bool, idle: bool| Session {
+            session_id: id.into(),
+            closed,
+            status: if idle { "idle" } else { "working" }.into(),
+            ..Default::default()
         };
-        let names = || {
-            let mut v: Vec<_> = scan_workers(&root)
-                .into_iter()
-                .map(|w| (w.description, w.finished, w.cwds))
-                .collect();
-            v.sort();
-            v
-        };
-        let row = |d: &str, f: bool, c: &[&str]| {
-            let c: Vec<String> = c.iter().map(|s| s.to_string()).collect();
-            (d.to_string(), f, c)
-        };
-        meta("a", r#"{"description":"one"}"#);
-        assert_eq!(names(), [row("one", false, &[])]);
-        // Same size, at once: the stamp is too young to trust.
-        meta("a", r#"{"description":"two"}"#);
-        assert_eq!(names(), [row("two", false, &[])]);
-        std::fs::write(sub.join("a.jsonl"), "{\"cwd\":\"/x\"}\n").unwrap();
-        assert_eq!(names(), [row("two", false, &["/x"])]);
-        std::thread::sleep(crate::util::SETTLE + std::time::Duration::from_millis(50));
-        assert_eq!(names(), [row("two", false, &["/x"])]);
-        // Settled, then rewritten at the same size and put back to the same mtime.
-        let p = sub.join("a.meta.json");
-        let at = std::fs::metadata(&p).unwrap().modified().unwrap();
-        meta("a", r#"{"description":"six"}"#);
-        let f = std::fs::File::options().write(true).open(&p).unwrap();
-        f.set_times(std::fs::FileTimes::new().set_modified(at))
-            .unwrap();
-        assert_eq!(names(), [row("six", false, &["/x"])]);
-        meta("b", r#"{"description":"new","finished":true}"#);
-        meta("c", "not json");
-        std::fs::write(sub.join("a.jsonl"), "{\"cwd\":\"/x\"}\n{\"cwd\":\"/y\"}\n").unwrap();
-        assert_eq!(
-            names(),
-            [row("new", true, &[]), row("six", false, &["/x", "/y"])]
-        );
-        std::fs::remove_file(&p).unwrap();
-        assert_eq!(names(), [row("new", true, &[])]);
-        assert_eq!(
-            SCANS.lock().unwrap()[&root].len(),
-            2,
-            "gone ones are forgotten"
-        );
-        std::fs::remove_dir_all(&root).unwrap();
-        assert!(scan_workers(&root).is_empty());
+        let mut names = std::collections::BTreeMap::new();
+        names.insert("b".to_string(), "named".to_string());
+        let (live, closed) = split(vec![s("a", false, false), s("b", true, true)], &names);
+        assert_eq!(live.len(), 1);
+        assert_eq!(closed[0].description.as_deref(), Some("named"));
     }
 
     #[test]
     fn session_match() {
-        let s = vec![Session {
-            worktree: "/a/b".into(),
-            ..Default::default()
-        }];
-        assert!(session_for(&s, &["/a/b/"]).is_some());
-        assert!(session_for(&s, &["/a"]).is_none());
+        let s = vec![
+            Session {
+                worktree: "/a/b".into(),
+                ..Default::default()
+            },
+            Session {
+                session_id: "on-leaf".into(),
+                context: "c".into(),
+                leaf: Some("c-1".into()),
+                worktree: "/elsewhere".into(),
+                ..Default::default()
+            },
+        ];
+        assert!(session_for(&s, "c", "c-2", &["/a/b/"]).is_some());
+        assert!(session_for(&s, "c", "c-2", &["/a"]).is_none());
+        let on = session_for(&s, "c", "c-1", &[]).unwrap();
+        assert_eq!(on.session_id, "on-leaf");
+        assert!(session_for(&s, "d", "c-1", &[]).is_none());
     }
 }

@@ -1,26 +1,22 @@
 //! What a session's pane is asking, and the tracker decisions that mirror its questions.
 //!
-//! The hooks put the open prompt on the session record and, for a question in a task worktree,
-//! write one mirror file per question under `<store root>/prompts/`. `sync` brings the tracker
-//! in line with them, outside the hook. See "Prompts" in DESIGN.md.
+//! A session's open dialog is its state file's `waiting` (`state`). For a question in a task's
+//! session, the engine writes one mirror file per question under `<store root>/prompts/`, and
+//! `sync` brings the tracker in line with them. See "Prompts" in DESIGN.md.
 use crate::baton::{NewDecision, Tracker};
 use crate::delivery;
 use crate::log;
 use crate::model::{Decision, DecisionStatus, JoinedTask, Prompt, Session};
-use crate::store::{Kind, Store, now, parse_record};
+use crate::store::{Store, now, parse_record};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::hash::{BuildHasher, Hasher};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Prompt and question texts are cut to this many characters.
 const TEXT_MAX: usize = 2000;
-/// A permission's tool input is cut to this many.
-const ASK_MAX: usize = 500;
-/// The end of a last message is cut to this many.
-const TAIL_MAX: usize = 600;
 /// An ended mirror the tracker keeps refusing is dropped after this long.
 const KEEP_DAYS: i64 = 14;
 /// Who poses and resolves mirrored decisions.
@@ -33,22 +29,6 @@ pub fn cut(s: &str, max: usize) -> String {
     s.chars().take(max).collect::<String>() + "…"
 }
 
-/// The end of a session's last message, where its question is.
-pub fn tail(s: &str) -> String {
-    let s = s.trim();
-    let n = s.chars().count();
-    if n <= TAIL_MAX {
-        return s.to_string();
-    }
-    "…".to_string() + &s.chars().skip(n - TAIL_MAX).collect::<String>()
-}
-
-/// Whether any question is being mirrored.
-pub fn any(store: &Store) -> bool {
-    let dir = std::fs::read_dir(dir(store));
-    dir.is_ok_and(|mut d| d.next().is_some())
-}
-
 /// One question of an `AskUserQuestion` call.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Question {
@@ -58,99 +38,23 @@ pub struct Question {
     pub rec: Option<usize>,
 }
 
-/// The questions in an `AskUserQuestion` input; anything unreadable is left out.
-pub fn questions(input: &Value) -> Vec<Question> {
-    let list = input["questions"].as_array().cloned().unwrap_or_default();
-    list.iter()
-        .filter_map(|q| {
-            let text = cut(q["question"].as_str()?.trim(), TEXT_MAX);
-            if text.is_empty() {
-                return None;
-            }
-            let mut options = vec![];
-            let mut rec = None;
-            for o in q["options"].as_array().into_iter().flatten() {
-                let label = o["label"].as_str().or(o.as_str()).unwrap_or("").trim();
-                if label.is_empty() {
-                    continue;
-                }
-                let desc = o["description"].as_str().unwrap_or("").trim();
-                options.push(match desc {
-                    "" => label.to_string(),
-                    d => cut(&format!("{label} — {d}"), TEXT_MAX),
-                });
-                if rec.is_none() && label.to_lowercase().contains("(recommended)") {
-                    rec = Some(options.len());
-                }
-            }
-            Some(Question { text, options, rec })
-        })
-        .collect()
-}
-
-/// The prompt a dialog tool opens. `ids` are the decisions minted for its questions.
-pub fn of_tool(tool: &str, input: &Value, ids: Vec<String>, agent: &str, call: &str) -> Prompt {
-    let base = Prompt {
-        at: now(),
-        agent: agent.into(),
-        decisions: ids,
-        tool_use_id: call.into(),
-        ..Default::default()
-    };
-    if tool == "ExitPlanMode" {
-        let plan = input["plan"].as_str().unwrap_or("").trim();
-        let text = format!("Approve this plan?\n{}", cut(plan, TEXT_MAX));
-        return Prompt {
-            kind: "plan".into(),
-            text: text.trim_end().into(),
-            ..base
-        };
-    }
-    let qs = questions(input);
-    let (text, options) = match qs.as_slice() {
-        [] => (format!("{tool} is open in the pane"), vec![]),
-        [q] => (q.text.clone(), q.options.clone()),
-        many => {
-            let part = |q: &Question| {
-                let opts: String = q.options.iter().map(|o| format!("\n  - {o}")).collect();
-                q.text.clone() + &opts
-            };
-            let all: Vec<String> = many.iter().map(part).collect();
-            (cut(&all.join("\n"), TEXT_MAX), vec![])
+impl Question {
+    /// A question as the session's `question` event gives it: its text and option labels.
+    pub fn of(text: &str, labels: &[String]) -> Self {
+        let options: Vec<String> = labels
+            .iter()
+            .map(|l| cut(l.trim(), TEXT_MAX))
+            .filter(|l| !l.is_empty())
+            .collect();
+        let rec = options
+            .iter()
+            .position(|l| l.to_lowercase().contains("(recommended)"))
+            .map(|i| i + 1);
+        Question {
+            text: cut(text.trim(), TEXT_MAX),
+            options,
+            rec,
         }
-    };
-    Prompt {
-        kind: "question".into(),
-        text,
-        options,
-        ..base
-    }
-}
-
-/// A permission request in short: the tool, and its command, path or input.
-pub fn ask_text(tool: &str, input: &Value) -> String {
-    let pick = ["command", "file_path", "url", "path"]
-        .iter()
-        .find_map(|k| input[*k].as_str());
-    let detail = match pick {
-        Some(s) => s.trim().to_string(),
-        None if input.is_null() => String::new(),
-        None => input.to_string(),
-    };
-    cut(&format!("{tool}: {detail}"), ASK_MAX)
-}
-
-/// The prompt a permission or elicitation notification announces.
-pub fn of_notification(kind: &str, message: &str, ask: Option<&str>) -> Prompt {
-    let text = match ask {
-        Some(a) if !a.is_empty() => format!("{message}\n{a}"),
-        _ => message.to_string(),
-    };
-    Prompt {
-        kind: kind.into(),
-        text: cut(text.trim(), TEXT_MAX),
-        at: now(),
-        ..Default::default()
     }
 }
 
@@ -166,20 +70,22 @@ pub fn mint_id() -> String {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Mirror {
-    /// The decision's id, minted by the hook.
+    /// The decision's id, minted by fermata.
     pub id: String,
     pub task: String,
     pub session_id: String,
     pub cwd: String,
-    /// The context `cwd` resolved to, for when the worktree is gone.
+    /// The session's context: whose tracker holds the task.
     pub context: String,
+    /// The session's `waiting.since` when it asked: which dialog this is.
+    pub since: String,
     pub question: String,
     pub options: Vec<String>,
     pub rec: Option<usize>,
     pub asked_at: String,
     /// The tracker has the decision.
     pub recorded: bool,
-    /// The answer given in the pane, once `post-tool-use` saw it.
+    /// The answer given in the pane, once the session's event log had it.
     pub answer: Option<String>,
     /// Why posing it was given up.
     pub gave_up: Option<String>,
@@ -240,63 +146,93 @@ fn remove(store: &Store, id: &str) {
     }
 }
 
-/// Write the mirrors for questions just asked; `ids` pair with `qs`. The session record must
-/// already name the ids, or a sync running now would take the questions for closed ones.
-pub fn pose(
-    store: &Store,
-    task: &str,
-    session_id: &str,
-    cwd: &str,
-    qs: &[Question],
-    ids: &[String],
-) -> Result<()> {
-    let t = now();
-    store.locked(|| {
-        for (q, id) in qs.iter().zip(ids) {
-            write(
-                store,
-                &Mirror {
-                    id: id.clone(),
-                    task: task.into(),
-                    session_id: session_id.into(),
-                    cwd: cwd.into(),
-                    question: q.text.clone(),
-                    options: q.options.clone(),
-                    rec: q.rec,
-                    asked_at: t.clone(),
-                    ..Default::default()
-                },
-            )?;
+/// A session's questions asked at a time: text and option labels (`state::Index::questions_at`).
+pub type QuestionsAt<'a> = dyn Fn(&str, &str) -> Vec<(String, Vec<String>)> + 'a;
+
+/// Mirror the open questions of task sessions that have none yet: one decision per question
+/// of each `AskUserQuestion` dialog. `questions` gives a session's questions at a time.
+/// Returns whether any was written.
+pub fn pose_open(store: &Store, sessions: &[Session], questions: &QuestionsAt) -> Result<bool> {
+    let mut wrote = false;
+    let have: Vec<(String, String)> = all(store)
+        .into_iter()
+        .map(|m| (m.session_id, m.since))
+        .collect();
+    for s in sessions {
+        let Some(task) = s.leaf.as_deref().filter(|_| !s.closed) else {
+            continue;
+        };
+        let Some(p) = s.prompt.as_ref() else { continue };
+        if s.prompt_open.as_deref() != Some("AskUserQuestion")
+            || p.at.is_empty()
+            || have.contains(&(s.session_id.clone(), p.at.clone()))
+        {
+            continue;
         }
-        Ok(())
-    })?
+        let mut qs: Vec<Question> = questions(&s.session_id, &p.at)
+            .iter()
+            .map(|(t, o)| Question::of(t, o))
+            .filter(|q| !q.text.is_empty())
+            .collect();
+        if qs.is_empty() {
+            qs.push(Question::of(&p.text, &p.options));
+        }
+        let t = now();
+        store.locked(|| -> Result<()> {
+            for q in qs {
+                write(
+                    store,
+                    &Mirror {
+                        id: mint_id(),
+                        task: task.into(),
+                        session_id: s.session_id.clone(),
+                        cwd: s.worktree.clone(),
+                        context: s.context.clone(),
+                        since: p.at.clone(),
+                        question: q.text,
+                        options: q.options,
+                        rec: q.rec,
+                        asked_at: t.clone(),
+                        ..Default::default()
+                    },
+                )?;
+            }
+            Ok(())
+        })??;
+        wrote = true;
+    }
+    Ok(wrote)
 }
 
-/// The answer to `question` in an `AskUserQuestion` result; `None` when it names none.
-fn answer_to(response: &Value, question: &str) -> Option<String> {
-    let answers = response["answers"].as_object()?;
-    let (_, v) = answers
-        .iter()
-        .find(|(k, _)| cut(k.trim(), TEXT_MAX) == question)?;
-    let text = match v {
-        Value::String(s) => s.clone(),
-        Value::Array(a) => {
-            let parts: Vec<&str> = a.iter().filter_map(Value::as_str).collect();
-            parts.join(", ")
-        }
-        _ => return None,
-    };
-    (!text.trim().is_empty()).then(|| text.trim().to_string())
+/// The decisions that mirror the session's open dialog.
+pub fn attach(sessions: &mut [Session], mirrors: &[Mirror]) {
+    for s in sessions.iter_mut() {
+        let Some(p) = s.prompt.as_mut() else { continue };
+        p.decisions = mirrors
+            .iter()
+            .filter(|m| m.session_id == s.session_id && m.since == p.at)
+            .map(|m| m.id.clone())
+            .collect();
+    }
 }
 
-/// The questions `ids` were answered in the pane: keep the answers for their outcomes, and stop
-/// any reply still held for them. Call before the session record drops the prompt.
-pub fn answer(store: &Store, ids: &[String], response: &Value) -> Result<()> {
-    for id in ids {
-        update(store, id, |m| {
-            let a = answer_to(response, &m.question);
-            m.answer = Some(a.unwrap_or_default());
-        })?;
+/// An `answer` line from the session's log (`<question> → <answer>`): keep the answer on the
+/// mirror of that question, and stop any reply still held for it.
+pub fn answered(store: &Store, session_id: &str, text: &str) -> Result<()> {
+    let mine: Vec<Mirror> = all(store)
+        .into_iter()
+        .filter(|m| m.session_id == session_id && m.answer.is_none())
+        .collect();
+    let mut ids = vec![];
+    for m in &mine {
+        let a = match text.split_once(" → ") {
+            Some((q, a)) if cut(q.trim(), TEXT_MAX) == m.question => a.trim().to_string(),
+            // One question, answered in a shape that names none: it is still its answer.
+            _ if mine.len() == 1 && !text.contains(" → ") => text.trim().to_string(),
+            _ => continue,
+        };
+        update(store, &m.id, |m| m.answer = Some(a))?;
+        ids.push(m.id.clone());
     }
     let ours = |d: &delivery::Delivery| {
         d.state == delivery::State::Held && d.decision.as_ref().is_some_and(|x| ids.contains(x))
@@ -314,41 +250,55 @@ pub fn answer(store: &Store, ids: &[String], response: &Value) -> Result<()> {
     Ok(())
 }
 
-/// Where a mirrored question stands, read from its session's record.
+/// What a mirror's session file says now.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Seen {
+    /// No file: the session and its task are gone.
+    Gone,
+    /// The file is there but does not parse, so nothing is concluded.
+    Unreadable,
+    /// Ended or dead.
+    Ended,
+    /// Live, waiting on this dialog (`tool`, `since`), or on none.
+    Live(Option<(String, String)>),
+}
+
+type Sessions<'a> = &'a dyn Fn(&Mirror) -> Seen;
+
+/// The real `Seen`, from the state directory.
+pub fn seen(m: &Mirror) -> Seen {
+    use baton_state::read::{ReadError, snapshot};
+    let Some(root) = crate::state::root() else {
+        return Seen::Unreadable;
+    };
+    let p = crate::state::session_path(&root, &m.context, &m.session_id);
+    match p.map(|p| snapshot::<baton_state::Session>(&p)) {
+        None | Some(Err(ReadError::Missing)) => Seen::Gone,
+        Some(Err(_)) => Seen::Unreadable,
+        Some(Ok(s)) if s.status == "ended" || s.dead(baton_state::pid_alive) => Seen::Ended,
+        Some(Ok(s)) => Seen::Live(s.waiting.map(|w| (w.tool.unwrap_or_default(), w.since))),
+    }
+}
+
+/// Where a mirrored question stands, read from its session's state file.
 #[derive(Debug, PartialEq)]
 enum Standing {
     Open,
     Moved,
     Ended,
-    /// The record is there but cannot be read, so nothing is concluded.
+    /// The file is there but cannot be read, so nothing is concluded.
     Unknown,
 }
 
-fn standing(store: &Store, m: &Mirror) -> Standing {
-    let Some(rec) = store.read(Kind::Live, &m.session_id) else {
-        return if store.live_ids().contains(&m.session_id) {
-            Standing::Unknown
-        } else {
-            Standing::Ended
-        };
-    };
-    if rec.get("status").and_then(Value::as_str) == Some("dead") {
-        return Standing::Ended;
+fn standing(m: &Mirror, sessions: Sessions) -> Standing {
+    match sessions(m) {
+        Seen::Gone | Seen::Ended => Standing::Ended,
+        Seen::Unreadable => Standing::Unknown,
+        Seen::Live(Some((tool, since))) if tool == "AskUserQuestion" && since == m.since => {
+            Standing::Open
+        }
+        Seen::Live(_) => Standing::Moved,
     }
-    match open_ids(&rec).contains(&m.id) {
-        true => Standing::Open,
-        false => Standing::Moved,
-    }
-}
-
-/// The decisions the record's open prompt was mirrored to.
-pub fn open_ids(rec: &crate::store::Record) -> Vec<String> {
-    let list = rec.get("prompt").map(|p| &p["decisions"]);
-    list.and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|v| v.as_str().map(str::to_string))
-        .collect()
 }
 
 fn unsupported(e: &anyhow::Error) -> bool {
@@ -363,10 +313,10 @@ fn hopeless(e: &anyhow::Error) -> bool {
 type Trackers<'a> = &'a dyn Fn(&Mirror) -> Result<Arc<dyn Tracker>>;
 
 /// Bring the tracker in line with every mirror. Returns one line per change made.
-pub fn sync(store: &Store, trackers: Trackers) -> Result<Vec<String>> {
+pub fn sync(store: &Store, trackers: Trackers, sessions: Sessions) -> Result<Vec<String>> {
     let mut out = vec![];
     for m in all(store) {
-        match sync_one(store, &m, trackers) {
+        match sync_one(store, &m, trackers, sessions) {
             Ok(Some(l)) => out.push(l),
             Ok(None) => {}
             Err(e) => log::warn(format!("prompt decision {} on {}: {e:#}", m.id, m.task)),
@@ -375,9 +325,14 @@ pub fn sync(store: &Store, trackers: Trackers) -> Result<Vec<String>> {
     Ok(out)
 }
 
-fn sync_one(store: &Store, m: &Mirror, trackers: Trackers) -> Result<Option<String>> {
-    let st = standing(store, m);
-    // The hook keeps an answer before its record drops the prompt, so read again after.
+fn sync_one(
+    store: &Store,
+    m: &Mirror,
+    trackers: Trackers,
+    sessions: Sessions,
+) -> Result<Option<String>> {
+    let st = standing(m, sessions);
+    // An answer is kept as its line is read, which may be after the wait ended: read again.
     let m = &read(store, &m.id).unwrap_or_else(|| m.clone());
     match st {
         Standing::Unknown => Ok(None),
@@ -503,83 +458,15 @@ pub fn sync_real(store: &Store, wait: bool) -> Result<Vec<String>> {
         return Ok(vec![]);
     }
     let baton = crate::baton::locate_baton().context("baton not found")?;
-    sync(store, &|m| {
-        // The context is the one baton resolves for the worktree the question was asked in.
-        let ctx = match crate::baton::resolve_context_at(&baton, Path::new(&m.cwd)) {
-            Err(_) if !m.context.is_empty() && !Path::new(&m.cwd).is_dir() => {
-                crate::baton::resolve_context(&baton, &m.context)?
-            }
-            r => r?,
-        };
-        let v: Value = serde_json::from_str(&ctx).unwrap_or_default();
-        let name = v["name"].as_str().unwrap_or("").to_string();
-        if name != m.context {
-            update(store, &m.id, |m| m.context = name)?;
-        }
-        Ok(Arc::new(crate::baton::ShellTracker::new(&baton, ctx)))
-    })
-}
-
-/// How much of a transcript's end is searched for a dialog's result.
-const RESULT_LOOK: u64 = 4 * 1024 * 1024;
-
-/// Whether the transcript holds the result of tool call `call`: answered, dismissed or rejected.
-pub fn returned(transcript: &Path, call: &str) -> bool {
-    use std::io::BufRead;
-    let Ok((r, _)) = crate::transcript::open_tail(transcript, RESULT_LOOK) else {
-        return false;
-    };
-    let is_result = |b: &Value| b["type"] == "tool_result" && b["tool_use_id"] == call;
-    r.lines().map_while(Result::ok).any(|l| {
-        l.contains(call)
-            && serde_json::from_str::<Value>(&l).is_ok_and(|e| {
-                let c = e["message"]["content"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default();
-                c.iter().any(is_result)
-            })
-    })
-}
-
-/// Close dialogs the hooks never saw close (`Esc` fires none): a question or plan whose call
-/// already has its result in the transcript. Returns one line per session settled.
-pub fn settle(store: &Store) -> Result<Vec<String>> {
-    let mut out = vec![];
-    for s in store.sessions(Kind::Live) {
-        let Some(p) = s.prompt.as_ref() else { continue };
-        let call = p.tool_use_id.clone();
-        let dialog = matches!(p.kind.as_str(), "question" | "plan");
-        let Some(tp) = s.transcript_path.as_deref().filter(|t| !t.is_empty()) else {
-            continue;
-        };
-        if !dialog || call.is_empty() || !returned(Path::new(tp), &call) {
-            continue;
-        }
-        let mut done = false;
-        store.update(Kind::Live, &s.session_id, |r| {
-            let open = r.get("prompt").and_then(|p| p["tool_use_id"].as_str());
-            if open != Some(call.as_str()) {
-                return;
-            }
-            let t = now();
-            for k in ["prompt_open", "prompt", "ask"] {
-                r.insert(k.into(), Value::Null);
-            }
-            r.insert("status".into(), "idle".into());
-            r.insert("status_message".into(), "Waiting for input".into());
-            r.insert("idle_since".into(), t.into());
-            done = true;
-        })?;
-        if done {
-            store.log(
-                &s.session_id,
-                &format!("DIALOG_CLOSED: {call} has its result in the transcript"),
-            )?;
-            out.push(format!("{}: closed dialog {call}", s.session_id));
-        }
-    }
-    Ok(out)
+    sync(
+        store,
+        &|m| {
+            // The session's own context: its state directory is that context's.
+            let ctx = crate::baton::resolve_context(&baton, &m.context)?;
+            Ok(Arc::new(crate::baton::ShellTracker::new(&baton, ctx)))
+        },
+        &seen,
+    )
 }
 
 /// What the session is asking, as far as its record says.
@@ -720,7 +607,7 @@ pub fn apply(j: &mut JoinedTask) {
 mod tests {
     use super::*;
     use crate::core::tests::jt;
-    use crate::store::tests::{put, scratch};
+    use crate::store::tests::scratch;
     use anyhow::anyhow;
     use serde_json::json;
     use std::sync::Mutex;
@@ -783,158 +670,215 @@ mod tests {
         }
     }
 
-    const D: &str = "d0123456789";
+    /// The session as the mirror's sync sees it.
+    struct World(Mutex<Seen>);
 
-    fn record(st: &Store, v: Value) {
-        put(&st.root, Kind::Live, "s-1", v);
+    impl World {
+        fn new() -> Self {
+            World(Mutex::new(Seen::Gone))
+        }
+        fn set(&self, s: Seen) {
+            *self.0.lock().unwrap() = s;
+        }
+        fn open(&self) {
+            self.set(Seen::Live(Some(("AskUserQuestion".into(), SINCE.into()))));
+        }
+        fn moved(&self) {
+            self.set(Seen::Live(None));
+        }
     }
 
-    fn open(st: &Store) {
-        record(st, json!({"session_id":"s-1","prompt":{"decisions":[D]}}));
+    const SINCE: &str = "2026-12-04T10:00:00Z";
+
+    fn asking(task: Option<&str>) -> Session {
+        Session {
+            session_id: "s-1".into(),
+            context: "c".into(),
+            leaf: task.map(str::to_string),
+            worktree: "/wt".into(),
+            prompt_open: Some("AskUserQuestion".into()),
+            prompt: Some(Prompt {
+                kind: "question".into(),
+                text: "Which?".into(),
+                options: vec!["a".into(), "b (Recommended)".into()],
+                at: SINCE.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
     }
 
-    fn moved(st: &Store) {
-        record(st, json!({"session_id":"s-1","prompt":null}));
+    /// Mirror the one question of `s-1`; its id.
+    fn pose_one(st: &Store) -> String {
+        let none = |_: &str, _: &str| vec![];
+        assert!(pose_open(st, &[asking(Some("t-1"))], &none).unwrap());
+        all(st).pop().unwrap().id
     }
 
-    fn pose_one(st: &Store) {
-        let q = Question {
-            text: "Which?".into(),
-            options: vec!["a".into(), "b".into()],
-            rec: Some(2),
-        };
-        pose(st, "t-1", "s-1", "/wt", &[q], &[D.into()]).unwrap();
-    }
-
-    fn run(st: &Store, t: &Arc<Trk>) -> Vec<String> {
-        sync(st, &|_| Ok(t.clone() as Arc<dyn Tracker>)).unwrap();
+    fn run(st: &Store, t: &Arc<Trk>, w: &World) -> Vec<String> {
+        sync(st, &|_| Ok(t.clone() as Arc<dyn Tracker>), &|_| {
+            w.0.lock().unwrap().clone()
+        })
+        .unwrap();
         t.calls()
+    }
+
+    #[test]
+    fn pose_open_mirrors_task_questions_once() {
+        let sc = scratch("prompts-pose");
+        let st = &sc.1;
+        let qs = |sid: &str, at: &str| {
+            assert_eq!((sid, at), ("s-1", SINCE));
+            vec![
+                ("One?".to_string(), vec!["x".to_string()]),
+                ("Two?".to_string(), vec![]),
+            ]
+        };
+        let none = |_: &str, _: &str| vec![];
+        assert!(
+            !pose_open(st, &[asking(None)], &none).unwrap(),
+            "home: not mirrored"
+        );
+        assert!(pose_open(st, &[asking(Some("t-1"))], &qs).unwrap());
+        assert!(!pose_open(st, &[asking(Some("t-1"))], &qs).unwrap(), "once");
+        let m = all(st);
+        assert_eq!(m.len(), 2);
+        assert_eq!((m[0].context.as_str(), m[0].since.as_str()), ("c", SINCE));
+        let mut ss = vec![asking(Some("t-1"))];
+        attach(&mut ss, &m);
+        assert_eq!(ss[0].prompt.as_ref().unwrap().decisions.len(), 2);
+        let q = Question::of(
+            " Which? ",
+            &["a".into(), "b (Recommended)".into(), " ".into()],
+        );
+        assert_eq!(
+            (q.text.as_str(), q.options.len(), q.rec),
+            ("Which?", 2, Some(2))
+        );
     }
 
     #[test]
     fn sync_poses_once_and_resolves_when_moved_past() {
         let sc = scratch("prompts-sync");
-        let (st, t) = (&sc.1, Arc::new(Trk::default()));
-        open(st);
-        pose_one(st);
+        let (st, t, w) = (&sc.1, Arc::new(Trk::default()), World::new());
+        w.open();
+        let d = pose_one(st);
         t.fail(Some("tracker decide: lock timeout"));
-        assert_eq!(run(st, &t).len(), 1, "tried");
+        assert_eq!(run(st, &t, &w).len(), 1, "tried");
         t.fail(Some(&format!(
-            "tracker: decide: decision {D} already exists"
+            "tracker: decide: decision {d} already exists"
         )));
-        assert_eq!(run(st, &t), [format!("decide t-1 {D} Which? Some(2)")]);
+        assert_eq!(run(st, &t, &w), [format!("decide t-1 {d} Which? Some(2)")]);
         t.fail(None);
-        assert!(run(st, &t).is_empty(), "recorded, still open");
-        moved(st);
-        t.set(D, DecisionStatus::Open);
+        assert!(run(st, &t, &w).is_empty(), "recorded, still open");
+        w.moved();
+        t.set(&d, DecisionStatus::Open);
         t.fail(Some("tracker: down"));
-        assert_eq!(run(st, &t).len(), 1);
+        assert_eq!(run(st, &t, &w).len(), 1);
         assert_eq!(all(st).len(), 1, "retried later");
         t.fail(None);
         assert_eq!(
-            run(st, &t),
+            run(st, &t, &w),
             [format!(
-                "resolve t-1 {D} the session moved past the prompt (session)"
+                "resolve t-1 {d} the session moved past the prompt (session)"
             )]
         );
         assert!(all(st).is_empty());
+        // Another dialog in the same session is not this one.
+        w.open();
+        let d = pose_one(st);
+        run(st, &t, &w);
+        t.set(&d, DecisionStatus::Open);
+        w.set(Seen::Live(Some(("AskUserQuestion".into(), "later".into()))));
+        assert!(run(st, &t, &w)[0].contains("moved past"));
     }
 
     #[test]
     fn sync_outcomes() {
         let sc = scratch("prompts-outcomes");
-        let (st, t) = (&sc.1, Arc::new(Trk::default()));
+        let (st, t, w) = (&sc.1, Arc::new(Trk::default()), World::new());
         let recorded = || {
-            open(st);
-            pose_one(st);
-            run(st, &t);
+            w.open();
+            let d = pose_one(st);
+            run(st, &t, &w);
+            d
         };
         // Answered in the pane.
         recorded();
-        answer(st, &[D.into()], &json!({"answers":{"Which?":["a","b"]}})).unwrap();
-        moved(st);
-        assert!(run(st, &t)[0].contains("answered in the session: a, b"));
-        // The session ended, and a replaced (dead) one ended too.
-        recorded();
-        t.set(D, DecisionStatus::Open);
-        st.remove(Kind::Live, "s-1");
-        assert!(run(st, &t)[0].contains("session ended"));
-        recorded();
-        record(
-            st,
-            json!({"session_id":"s-1","status":"dead","prompt":{"decisions":[D]}}),
-        );
-        assert!(run(st, &t)[0].contains("session ended"));
+        answered(st, "s-1", "Which? → a, b").unwrap();
+        w.moved();
+        assert!(run(st, &t, &w)[0].contains("answered in the session: a, b"));
+        // The session ended, or is gone.
+        let d = recorded();
+        t.set(&d, DecisionStatus::Open);
+        w.set(Seen::Ended);
+        assert!(run(st, &t, &w)[0].contains("session ended"));
+        let d = recorded();
+        t.set(&d, DecisionStatus::Open);
+        w.set(Seen::Gone);
+        assert!(run(st, &t, &w)[0].contains("session ended"));
         // Answered elsewhere: the orchestrator's to resolve.
-        recorded();
-        t.set(D, DecisionStatus::Answered);
-        st.remove(Kind::Live, "s-1");
-        assert!(run(st, &t).is_empty() && all(st).is_empty());
+        let d = recorded();
+        t.set(&d, DecisionStatus::Answered);
+        w.set(Seen::Gone);
+        assert!(run(st, &t, &w).is_empty() && all(st).is_empty());
         // Unless the session got it, and not while it may still get it.
-        recorded();
-        moved(st);
-        let mut d = delivery::Delivery::new("c", "t-1", "a", "a", "session");
-        d.decision = Some(D.into());
-        d.state = delivery::State::Held;
-        delivery::write(st, &d).unwrap();
-        assert!(run(st, &t).is_empty());
+        let d = recorded();
+        t.set(&d, DecisionStatus::Answered);
+        w.moved();
+        let mut x = delivery::Delivery::new("c", "t-1", "a", "a", "session");
+        x.decision = Some(d.clone());
+        x.state = delivery::State::Held;
+        delivery::write(st, &x).unwrap();
+        assert!(run(st, &t, &w).is_empty());
         assert_eq!(all(st).len(), 1);
-        d.state = delivery::State::Delivered;
-        d.received_at = Some(now());
-        delivery::write(st, &d).unwrap();
-        assert!(run(st, &t)[0].contains("the session received it"));
-        // An unreadable record concludes nothing.
+        x.state = delivery::State::Delivered;
+        x.received_at = Some(now());
+        delivery::write(st, &x).unwrap();
+        assert!(run(st, &t, &w)[0].contains("the session received it"));
+        // An unreadable file concludes nothing.
         recorded();
-        std::fs::write(st.root.join("sessions/s-1.json"), "{oops").unwrap();
-        assert!(run(st, &t).is_empty());
+        w.set(Seen::Unreadable);
+        assert!(run(st, &t, &w).is_empty());
         assert_eq!(all(st).len(), 1);
     }
 
     #[test]
     fn sync_drops_what_was_never_recorded() {
         let sc = scratch("prompts-never");
-        let (st, t) = (&sc.1, Arc::new(Trk::default()));
-        open(st);
+        let (st, t, w) = (&sc.1, Arc::new(Trk::default()), World::new());
+        w.open();
         pose_one(st);
-        moved(st);
-        assert!(run(st, &t).is_empty() && all(st).is_empty());
+        w.moved();
+        assert!(run(st, &t, &w).is_empty() && all(st).is_empty());
         // A backend without the verb is asked once.
-        open(st);
+        w.open();
         pose_one(st);
         t.fail(Some("unsupported verb: decide"));
-        assert_eq!(run(st, &t).len(), 1);
-        assert!(run(st, &t).is_empty());
-        moved(st);
-        assert!(run(st, &t).is_empty() && all(st).is_empty());
+        assert_eq!(run(st, &t, &w).len(), 1);
+        assert!(run(st, &t, &w).is_empty());
+        w.moved();
+        assert!(run(st, &t, &w).is_empty() && all(st).is_empty());
     }
 
     #[test]
     fn answering_in_the_pane_stops_a_held_reply() {
         let sc = scratch("prompts-held");
         let st = &sc.1;
-        open(st);
-        pose_one(st);
-        let mut d = delivery::Delivery::new("c", "t-1", "a", "a", "session");
-        d.decision = Some(D.into());
-        d.state = delivery::State::Held;
-        delivery::write(st, &d).unwrap();
-        answer(st, &[D.into()], &json!("odd")).unwrap();
+        let d = pose_one(st);
+        let mut x = delivery::Delivery::new("c", "t-1", "a", "a", "session");
+        x.decision = Some(d);
+        x.state = delivery::State::Held;
+        delivery::write(st, &x).unwrap();
+        answered(st, "other", "Which? → a").unwrap();
+        assert_eq!(delivery::all(st)[0].state, delivery::State::Held);
+        answered(st, "s-1", "odd").unwrap();
         assert_eq!(delivery::all(st)[0].state, delivery::State::NoteOnly);
-        assert_eq!(all(st)[0].answer.as_deref(), Some(""));
+        assert_eq!(all(st)[0].answer.as_deref(), Some("odd"));
     }
 
     #[test]
     fn reads_odd_input() {
-        assert!(questions(&json!({})).is_empty());
-        assert!(questions(&json!({"questions":[{"question":" "},{"x":1}]})).is_empty());
-        let p = of_tool("AskUserQuestion", &Value::Null, vec![], "", "");
-        assert!(p.text.contains("open in the pane"));
-        let p = of_tool("ExitPlanMode", &json!({"plan":"1. x"}), vec![], "", "");
-        assert_eq!(
-            (p.kind.as_str(), p.text.as_str()),
-            ("plan", "Approve this plan?\n1. x")
-        );
-        assert_eq!(tail(&"x".repeat(700)).chars().count(), TAIL_MAX + 1);
         let id = mint_id();
         assert!(id.len() == 11 && id[1..].bytes().all(|b| b.is_ascii_hexdigit()));
         // A prompt of a shape fermata does not know never loses the session.
@@ -951,6 +895,7 @@ mod tests {
     #[test]
     fn apply_shows_the_open_prompt_once() {
         let mut j = jt("t-1");
+        const D: &str = "d0123456789";
         j.session = session(json!({"session_id":"s","status":"working",
             "prompt_open":"AskUserQuestion",
             "prompt":{"kind":"question","text":"Which?","options":["a"],"decisions":[D]}}));
@@ -976,39 +921,6 @@ mod tests {
             (j.decisions.len(), j.decisions[0].prompt.clone()),
             (1, None)
         );
-    }
-
-    /// A dialog dismissed with `Esc` fires no hook; its result in the transcript closes it.
-    #[test]
-    fn settle_closes_a_dialog_whose_result_is_in_the_transcript() {
-        let t = scratch("settle");
-        let st = &t.1;
-        let tp = t.0.join("t.jsonl");
-        let use_line = json!({"type":"assistant","message":{"content":[
-            {"type":"tool_use","id":"toolu_1","name":"AskUserQuestion"}]}});
-        std::fs::write(&tp, format!("{use_line}\n")).unwrap();
-        let rec = |id: &str, call: &str| {
-            json!({"session_id":id,"status":"needs_permission","prompt_open":"AskUserQuestion",
-                "transcript_path":tp,
-                "prompt":{"kind":"question","text":"Which?","decisions":[D],"tool_use_id":call}})
-        };
-        put(&st.root, Kind::Live, "s", rec("s", "toolu_1"));
-        put(&st.root, Kind::Live, "old", rec("old", ""));
-        assert!(settle(st).unwrap().is_empty(), "still open");
-        let result = json!({"type":"user","message":{"content":[{"type":"tool_result",
-            "tool_use_id":"toolu_1","is_error":true,"content":"The user doesn't want to proceed"}]}});
-        std::fs::write(&tp, format!("{use_line}\n{result}\n")).unwrap();
-        assert_eq!(settle(st).unwrap().len(), 1);
-        let r = st.read(Kind::Live, "s").unwrap();
-        assert!(r["prompt"].is_null() && r["prompt_open"].is_null());
-        assert_eq!(r["status"], "idle");
-        assert!(open_ids(&r).is_empty(), "so sync resolves the mirror");
-        let old = st.read(Kind::Live, "old").unwrap();
-        assert_eq!(
-            old["prompt_open"], "AskUserQuestion",
-            "no call id, left alone"
-        );
-        assert!(settle(st).unwrap().is_empty());
     }
 
     #[test]

@@ -480,16 +480,29 @@ pub struct Prompt {
     pub decisions: Vec<String>,
     /// The subagent that asked; empty for the main one.
     pub agent: String,
-    /// The dialog tool's call, whose result in the transcript means the dialog closed.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub tool_use_id: String,
 }
 
-/// A live or closed session record (see `store`).
+/// A live or closed session, read from baton's state directory (see `state`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Session {
     #[serde(default)]
     pub session_id: String,
+    /// The `agent.type` that runs it: `claude-code`, `kiro`.
+    #[serde(default)]
+    pub agent: String,
+    /// The baton context whose state directory holds it.
+    #[serde(default)]
+    pub context: String,
+    /// `home` or `worker`.
+    #[serde(default)]
+    pub role: String,
+    /// The task a worker session is on.
+    #[serde(default)]
+    pub leaf: Option<String>,
+    /// tmux's stable `%N` for its pane, as recorded.
+    #[serde(default)]
+    pub tmux_pane_id: Option<String>,
+    /// The agent's process (any agent: the name is kept for `/v1`).
     #[serde(default)]
     pub claude_pid: Option<i64>,
     #[serde(default)]
@@ -563,9 +576,13 @@ impl Session {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Worker {
     pub description: String,
+    /// Its own transcript, when its session's agent keeps one fermata reads; else empty.
     pub transcript: String,
     pub finished: bool,
     pub modified: Option<String>,
+    /// Its final text, from its `worker-stop` event.
+    #[serde(skip)]
+    pub report: Option<String>,
 }
 
 /// A task joined with everything fermata knows about it.
