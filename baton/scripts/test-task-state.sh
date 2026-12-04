@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# baton — tests for scripts/task-state.sh, the state vocabulary baton:status renders.
+# baton — tests for scripts/task-state.sh, the old state vocabulary, now rendered by the workflow
+# state derivation that baton:status reports.
 #
 # Nothing acts on this state, so a wrong answer costs a misleading report rather than lost work.
 # It is pinned anyway, because the report's whole job is to be believed without re-deriving it,
