@@ -56,8 +56,8 @@ ${XDG_STATE_HOME:-$HOME/.local/state}/baton/contexts/<context>/
   `^[a-z0-9][a-z0-9-]*$`, so it is used as a directory name as is.
 - A reader lists `contexts/` to find every context with state on this machine. A context directory
   with nothing in it means "no live state", not an error.
-- **Other names under `baton/` are not part of this contract.** `baton/hook/` (the `hooks/run`
-  shim's once-per-session markers) already lives there; that is why contexts sit one level down
+- **Other names under `baton/` are not part of this contract.** `baton/hook/` (the once-per-session
+  markers of `baton-hook` and its `hooks/run` shim) already lives there; that is why contexts sit one level down
   rather than directly under `baton/`.
 - A writer and a reader must resolve `XDG_STATE_HOME` the same way. A reader started by launchd or
   systemd should be given the user's `XDG_STATE_HOME` if it is set at all.
