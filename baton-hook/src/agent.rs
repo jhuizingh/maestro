@@ -31,6 +31,14 @@ impl Agent {
         }
     }
 
+    /// The `agent.type` name, as written into state files and event sources.
+    pub fn name(self) -> &'static str {
+        match self {
+            Agent::ClaudeCode => "claude-code",
+            Agent::Kiro => "kiro",
+        }
+    }
+
     fn shell_tool(self) -> &'static str {
         match self {
             Agent::ClaudeCode => "Bash",
@@ -119,9 +127,227 @@ impl Agent {
     }
 }
 
+/// A hook event in neutral terms: what `baton-hook <agent> event` acts on. Only the decoders
+/// below know how an agent spells these.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ev {
+    /// `source`: `startup`, `resume`, `clear` or `compact` (empty when the agent doesn't say).
+    SessionStart {
+        source: String,
+    },
+    Prompt {
+        text: String,
+    },
+    PreTool {
+        tool: String,
+        call: String,
+        input: Value,
+    },
+    Permission {
+        tool: String,
+        input: Value,
+    },
+    Notification {
+        kind: String,
+        message: String,
+    },
+    /// A tool returned; `failed` when it failed or was dismissed.
+    PostTool {
+        tool: String,
+        call: String,
+        failed: bool,
+        response: Value,
+    },
+    Stop {
+        message: String,
+    },
+    WorkerStart {
+        id: String,
+        agent_type: String,
+    },
+    WorkerStop {
+        id: String,
+        agent_type: String,
+        report: String,
+    },
+    SessionEnd {
+        reason: String,
+    },
+}
+
+/// What a decoder read from one hook payload.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Decoded {
+    pub ev: Ev,
+    pub session_id: String,
+    pub cwd: Option<String>,
+    /// `{format, path}` of the agent's own transcript, when the payload names one.
+    pub transcript: Option<Value>,
+    /// Set when a sub-agent, not the session itself, made the call.
+    pub subagent: Option<String>,
+}
+
+impl Agent {
+    /// Decode a hook payload into a neutral event. `None` for an event baton doesn't record, or a
+    /// payload it can't read. kiro's decoder is phase 4f (docs/kiro-agent-plan.md §7): until then
+    /// a kiro session writes no state.
+    pub fn decode(self, payload: &Value) -> Option<Decoded> {
+        match self {
+            Agent::ClaudeCode => decode_claude(payload),
+            Agent::Kiro => None,
+        }
+    }
+
+    /// Tools that put a dialog in front of the person.
+    pub fn dialog_tool(self, tool: &str) -> bool {
+        match self {
+            Agent::ClaudeCode => matches!(tool, "AskUserQuestion" | "ExitPlanMode"),
+            Agent::Kiro => false,
+        }
+    }
+
+    /// The tools that start a background or sub-agent.
+    pub fn worker_tool(self, tool: &str) -> bool {
+        match self {
+            Agent::ClaudeCode => matches!(tool, "Agent" | "Task"),
+            Agent::Kiro => false,
+        }
+    }
+}
+
+fn decode_claude(p: &Value) -> Option<Decoded> {
+    let s = |k: &str| str_at(p, &[k]).unwrap_or("").to_string();
+    let session_id = s("session_id");
+    if session_id.is_empty() {
+        return None;
+    }
+    let ev = match str_at(p, &["hook_event_name"])? {
+        "SessionStart" => Ev::SessionStart {
+            source: s("source"),
+        },
+        "UserPromptSubmit" => Ev::Prompt { text: s("prompt") },
+        "PreToolUse" => Ev::PreTool {
+            tool: s("tool_name"),
+            call: s("tool_use_id"),
+            input: p.get("tool_input").cloned().unwrap_or(Value::Null),
+        },
+        "PermissionRequest" => Ev::Permission {
+            tool: s("tool_name"),
+            input: p.get("tool_input").cloned().unwrap_or(Value::Null),
+        },
+        // Claude sends a top-level `notification_type`; older versions a nested object.
+        "Notification" => {
+            let pick = |k: &str, nested: &str| match s(k) {
+                v if v.is_empty() => str_at(p, &["notification", nested]).unwrap_or("").into(),
+                v => v,
+            };
+            Ev::Notification {
+                kind: pick("notification_type", "type"),
+                message: pick("message", "message"),
+            }
+        }
+        e @ ("PostToolUse" | "PostToolUseFailure") => Ev::PostTool {
+            tool: s("tool_name"),
+            call: s("tool_use_id"),
+            failed: e == "PostToolUseFailure",
+            response: p.get("tool_response").cloned().unwrap_or(Value::Null),
+        },
+        "Stop" => Ev::Stop {
+            message: s("last_assistant_message"),
+        },
+        "SubagentStart" => Ev::WorkerStart {
+            id: s("agent_id"),
+            agent_type: s("agent_type"),
+        },
+        "SubagentStop" => Ev::WorkerStop {
+            id: s("agent_id"),
+            agent_type: s("agent_type"),
+            report: s("last_assistant_message"),
+        },
+        "SessionEnd" => Ev::SessionEnd {
+            reason: s("reason"),
+        },
+        _ => return None,
+    };
+    let transcript = str_at(p, &["transcript_path"])
+        .filter(|t| !t.is_empty())
+        .map(|t| serde_json::json!({"format": "claude-code-jsonl", "path": t}));
+    // A sub-agent's own tool calls carry its id; SubagentStart/Stop name it as the subject instead.
+    let subagent = match ev {
+        Ev::WorkerStart { .. } | Ev::WorkerStop { .. } => None,
+        _ => str_at(p, &["agent_id"])
+            .filter(|a| !a.is_empty())
+            .map(str::to_string),
+    };
+    Some(Decoded {
+        ev,
+        session_id,
+        cwd: str_at(p, &["cwd"])
+            .filter(|c| !c.is_empty())
+            .map(str::to_string),
+        transcript,
+        subagent,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decodes_claude_code_events() {
+        let d = Agent::ClaudeCode
+            .decode(
+                &json!({"session_id":"s","hook_event_name":"UserPromptSubmit","prompt":"hi",
+                            "cwd":"/w","transcript_path":"/t.jsonl"}),
+            )
+            .unwrap();
+        assert_eq!(d.ev, Ev::Prompt { text: "hi".into() });
+        assert_eq!(d.transcript.unwrap()["format"], "claude-code-jsonl");
+        assert_eq!(d.cwd.as_deref(), Some("/w"));
+        let d = Agent::ClaudeCode
+            .decode(&json!({"session_id":"s","hook_event_name":"Notification",
+                            "notification":{"type":"idle_prompt","message":"m"}}))
+            .unwrap();
+        assert_eq!(
+            d.ev,
+            Ev::Notification {
+                kind: "idle_prompt".into(),
+                message: "m".into()
+            }
+        );
+        let d = Agent::ClaudeCode
+            .decode(
+                &json!({"session_id":"s","hook_event_name":"PreToolUse","tool_name":"Read",
+                            "agent_id":"a1","tool_use_id":"t1"}),
+            )
+            .unwrap();
+        assert_eq!(d.subagent.as_deref(), Some("a1"));
+        let d = Agent::ClaudeCode
+            .decode(
+                &json!({"session_id":"s","hook_event_name":"SubagentStop","agent_id":"a1",
+                            "agent_type":"Explore","last_assistant_message":"done"}),
+            )
+            .unwrap();
+        assert!(d.subagent.is_none());
+        assert!(matches!(d.ev, Ev::WorkerStop { ref report, .. } if report == "done"));
+        let d = Agent::ClaudeCode
+            .decode(&json!({"session_id":"s","hook_event_name":"PostToolUseFailure","tool_name":"AskUserQuestion"}))
+            .unwrap();
+        assert!(matches!(d.ev, Ev::PostTool { failed: true, .. }));
+        for p in [
+            json!({"hook_event_name":"Stop"}),
+            json!({"session_id":"s","hook_event_name":"PreCompact"}),
+            json!(null),
+        ] {
+            assert!(Agent::ClaudeCode.decode(&p).is_none(), "{p}");
+        }
+        assert!(
+            Agent::Kiro
+                .decode(&json!({"session_id":"s","hook_event_name":"Stop"}))
+                .is_none()
+        );
+    }
 
     #[test]
     fn skill_ref_matches_each_install() {

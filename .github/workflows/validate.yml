@@ -258,6 +258,12 @@ jobs:
           git config --global init.defaultBranch main
           bash baton/scripts/test-baton-hook.sh
 
+      # The state directory's writer and reader (baton-state) against references/state.md: atomic
+      # rewrites only on change, coalesced activity, appends that never interleave, removal and
+      # pruning; and baton-hook's event handling and state subcommand on neutral events.
+      - name: baton-state and baton-hook unit tests
+        run: cargo test --locked -p baton-state -p baton-hook
+
   shell-resolver:
     name: Shell resolver version select
     runs-on: ubuntu-latest

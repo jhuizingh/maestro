@@ -431,6 +431,16 @@ the shell hooks and the binary as both agents. `hooks.json` still runs the shell
 to `hooks/run` and deleting them is the K4 release (0.37.0). Still to verify on kiro in K4: that
 `UserPromptSubmit` stdout reaches the model as `SessionStart`'s does.
 
+**Status (4b + 4d, `jbh-ljp4.2`, baton 0.38.0).** `baton-state` holds the types, the atomic writer
+(lock, rewrite only on change, `last_activity` coalesced to once a minute), the event-log appender,
+the reader with an incremental cursor, removal and pruning, and `set_workflow`, which appends a
+`transition` line when the derived position changes. `baton-hook claude-code event` is fermata's
+session handling moved onto neutral events and registered on every Claude hook event; fermata's
+tracker posing (`decide`), turn records and delivery receipts stay in fermata until 4e. `baton-hook
+state write | remove | prune` is called from `start`, `resume`, `pr`, `finish` and
+`cleanup-worktrees`. Still open from 4d: `agent.sh sessions` and the sweep reading the directory,
+and the derivation (`state derive`) itself.
+
 **Versioning: 1.0.0.** The release that *requires* the binary is the breaking one: new install
 step, hooks re-registered, fermata's own hooks retired, and the state directory replacing
 fermata's session records. That release is 1.0.0. Work before it lands on `main` as ordinary

@@ -148,6 +148,15 @@ _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
 [ -d "$BATON/scripts" ] || { echo "baton: cannot locate plugin scripts (set CLAUDE_PLUGIN_ROOT or install the plugin)" >&2; exit 1; }
 TS="$BATON/scripts/tracker-sync.sh"
+# The state directory (references/state.md): the change's identity, for readers. Best-effort.
+CHG="$("$FORGE" change-get "$BR" 2>/dev/null)" || CHG=""
+CNAME="$(jq -r .name <<<"$CTX")"
+if [ -n "$LEAF" ] && [ -n "$CHG" ]; then
+  "$BATON/hooks/run" state write --context "$CNAME" --leaf "$LEAF" \
+    --step pr --detail "opened #$PR_NUM" \
+    --change "$(jq -c --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{forge, repo, number, url, opened_at: $t}' <<<"$CHG")" \
+    >/dev/null || echo "baton:pr: could not write the state directory (carrying on)"
+fi
 [ -n "$LEAF" ] && [ -x "$TS" ] && "$TS" push
 ```
 

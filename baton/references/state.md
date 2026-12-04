@@ -27,10 +27,12 @@ works whatever agent produced the state, which is the point (`docs/kiro-agent-pl
         readers: fermata, statuslines, anything — watch and render
 ```
 
-**Status.** Format only (phase 4a). Nothing writes or reads the directory yet: the writers are
-`baton-hook` and its `baton-state` library (4b, 4d), and fermata becomes the first reader in 4e.
-Where this file says "the writer", it means that library; a writer in any other language has to
-follow the same rules.
+**Status.** Written since baton 0.38.0 (phases 4b and 4d). The writer is the `baton-state` library
+(`baton-state/` at the repo root), used by `baton-hook`: `baton-hook claude-code event` for the
+session hooks, and `baton-hook state write | remove | prune` for the lifecycle skills. kiro sessions
+write nothing yet: their decoder is phase 4f. No reader ships yet; fermata becomes the first in 4e,
+reading through the same library. Where this file says "the writer", it means that library; a
+writer in any other language has to follow the same rules.
 
 ## What belongs here, and what doesn't
 
@@ -366,6 +368,51 @@ A reader:
 A reader writes nothing here. Anything it does on the person's behalf (typing into a pane,
 answering a decision) is recorded by the hooks and skills that see it happen, so the directory
 stays a record of what happened rather than of what a reader intended.
+
+## How baton writes it
+
+Not part of the contract (a reader needs none of this), but where each value comes from.
+
+**Session hooks.** Claude Code runs `hooks/run claude-code event` on `SessionStart`,
+`UserPromptSubmit`, `PreToolUse` (every tool), `PermissionRequest`, `Notification`,
+`PostToolUse` and `PostToolUseFailure` (the dialog tools only), `Stop`, `SubagentStart`,
+`SubagentStop` and `SessionEnd`. The agent's decoder turns each payload into a neutral event; the
+rest is shared:
+
+| neutral event | session | task (worker) | event line |
+|---|---|---|---|
+| session start | seat (`pid`, `tmux`, `branch`), `idle`; older sessions in the same seat ended | created if missing, from the identity carrier | `session-start` (not on compaction) |
+| prompt | `working`, `last_prompt` | `last_prompt` | `prompt`; `from: agent` for prompts the agent injected itself |
+| tool call | `last_tool`, `tool_calls`; `working`, unless a sub-agent made the call or a dialog opened under 2 s ago is still up | `last_tool` | — |
+| dialog tool (`AskUserQuestion`, `ExitPlanMode`) | `needs_input`, `waiting` | | `question`, one per question |
+| dialog answered / dismissed | `working` / `idle` | | `answer` when answered |
+| permission request | `needs_permission`, `waiting` | | `permission` |
+| notification | `needs_permission`/`needs_input`, keeping an open `waiting` | | — |
+| turn end | `idle`, `last_message` | `last_message` | `turn-end` |
+| sub-agent start / stop | | | `worker-start` / `worker-stop`, `worker_id` the agent's id |
+| session end | `ended` | | `session-end` |
+
+Every event that touches the task also sets its `last_activity`, coalesced as above. Which context
+and task a session belongs to is worked out once, at session start, from its launch directory
+(`resolve-context.sh` and the identity carrier) and cached under `baton/hook/who/`. A session
+matched only by a `default: true` context is outside every context and gets no state. A
+sub-agent's description travels from the call that starts it to its `SubagentStart` through
+`baton/hook/workers/`.
+
+**Lifecycle skills.** Each calls `hooks/run state …`, which skips silently when the binary is
+missing, and treats a failure as non-fatal:
+
+| skill | writes |
+|---|---|
+| `baton:start` | `kind`, `title`, `driver`, `agent`, `repo`, `branch`, `worktree`; `lifecycle` `start` |
+| `baton:resume` | refreshes `title`, `kind`, `driver`, `branch`, `worktree`; `lifecycle` `resume` |
+| `baton:pr` | `change` (opened now, or adopted); `lifecycle` `pr` |
+| `baton:finish` | `lifecycle` `finish`, never creating the file |
+| `baton:cleanup-worktrees` | `state remove`, after the worktree is removed |
+
+`state write --workflow <json> --cause <text>` writes the derived workflow state and appends a
+`transition` line when its phase, ball, `who` or flags changed. The derivation itself is the
+workflow state model's (W-phases), not yet built.
 
 ## Changing this contract
 

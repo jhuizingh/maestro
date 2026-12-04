@@ -107,7 +107,7 @@ judgement. Instead:
    | `diverged` | the author's head moved **and** we hold commits of ours | **stop and ask**: nothing was touched. Options: keep ours and review the author's head separately, or discard ours (`git reset --hard @{u}`) on an explicit yes |
    | `dirty` | uncommitted changes | **stop and ask**: nothing was touched |
    | `error` | the fetch failed (gh/network, or the author's branch was deleted after merge) | say so and carry on with what is checked out |
-3. **Fire `worker.on_resume`** as in Step 5. `$TASK_KIND=review` is exported, so a context's
+3. **Fire `worker.on_resume`** as in Step 5, and record the resume as in Step 5b. `$TASK_KIND=review` is exported, so a context's
    ticket glue can skip it.
 4. **Orient**: the PR (number, title, author, state, base), what changed since the last sync, and
    that closing the review is the reviewer's call whenever they like. `baton:finish` closes it,
@@ -265,6 +265,30 @@ from Step 1 and is available to them.
 Skip this when Step 4 routed to `baton:finish` or stopped — these hooks prepare a session for
 *implementing*, and in those cases nothing is going to be implemented here. Say that they were
 skipped rather than silently dropping them.
+
+### Step 5b — Record the resume in the state directory
+
+Also reached from Step 3b (a review), and skipped, like Step 5, when Step 4 routed elsewhere.
+This refreshes the task's title and records the step for readers (`../../references/state.md`);
+the session itself is recorded by baton's hooks.
+
+```bash
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
+BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
+_BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
+[ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
+[ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
+[ -d "$BATON/scripts" ] || { echo "baton: cannot locate plugin scripts (set CLAUDE_PLUGIN_ROOT or install the plugin)" >&2; exit 1; }
+CTX="$("$BATON/scripts/resolve-context.sh")" || CTX='{}'
+CNAME="$(jq -r '.name // ""' <<<"$CTX")"
+"$BATON/hooks/run" state write --context "$CNAME" --leaf "$LEAF" \
+  --step resume --title "$(jq -r '.title // ""' <<<"$BEAD")" --kind "${TASK_KIND:-task}" \
+  --driver "$(jq -r '.assignee // ""' <<<"$BEAD")" --branch "$BR" --worktree "$(git rev-parse --show-toplevel)" >/dev/null \
+  || echo "baton:resume: could not write the state directory (carrying on)"
+```
+
+Never fatal, and silent without the `baton-hook` binary.
 
 ### Step 6 — Orient + begin
 
