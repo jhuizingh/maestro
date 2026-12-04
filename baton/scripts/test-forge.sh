@@ -78,8 +78,8 @@ cat >"$GH_FIX/view.json" <<'EOF'
  "mergedAt":null,"headRefName":"feat","headRefOid":"abc123","headRepositoryOwner":{"login":"o"},
  "isCrossRepository":false,"baseRefName":"main","mergeable":"CONFLICTING",
  "statusCheckRollup":[{"name":"lint","status":"COMPLETED","conclusion":"SUCCESS"},
-                      {"name":"test","status":"COMPLETED","conclusion":"TIMED_OUT"},
-                      {"context":"ci/legacy","state":"PENDING"}],
+                      {"name":"test","status":"COMPLETED","conclusion":"TIMED_OUT","detailsUrl":"t"},
+                      {"context":"ci/legacy","state":"PENDING","targetUrl":"l"}],
  "reviewDecision":"CHANGES_REQUESTED","reviewRequests":[{"login":"sam"},{"slug":"core"}],
  "latestReviews":[{"author":{"login":"pat"},"state":"CHANGES_REQUESTED","submittedAt":"2026-01-02T00:00:00Z"}]}
 EOF
@@ -141,13 +141,34 @@ _eq "head"                         "$(jq -c .head <<<"$C")" '{"ref":"feat","sha"
 _eq "base"                         "$(jq -r .base.ref <<<"$C")" "main"
 _eq "mergeable no"                 "$(jq -r .mergeable <<<"$C")" "no"
 _eq "repo"                         "$(jq -r .repo <<<"$C")" "o/r"
-_eq "checks: failing wins"         "$(jq -c .checks <<<"$C")" '{"state":"failing","failing":["test"],"pending":["ci/legacy"]}'
+_eq "checks: failing wins"         "$(jq -c '.checks | del(.runs)' <<<"$C")" '{"state":"failing","failing":["test"],"pending":["ci/legacy"]}'
+_eq "checks: each run, with its url" "$(jq -c '[.checks.runs[] | [.name, .state, .url]]' <<<"$C")" \
+    '[["lint","passing",null],["test","failing","t"],["ci/legacy","pending","l"]]'
 _eq "review decision"              "$(jq -r .review_decision <<<"$C")" "changes_requested"
 _eq "review requests, team too"    "$(jq -c .review_requests <<<"$C")" '["sam","core"]'
 _eq "latest reviews"               "$(jq -c .latest_reviews <<<"$C")" \
     '[{"login":"pat","state":"changes_requested","submitted_at":"2026-01-02T00:00:00Z","bot":false}]'
 _eq "no GitHub field leaks"        "$(jq -r '[paths | map(tostring) | join(".")] | map(select(test("Ref|Rollup|Requests|Reviews|isDraft|mergedAt"))) | length' <<<"$C")" "0"
 _eq "groups only when asked"       "$(_F change-get feat --repo o/r | jq -c '[has("checks"), has("review_decision")]')" "[false,false]"
+# Superseded runs (a re-run, a concurrency-cancelled duplicate) don't count; only each check's
+# latest run does. The shape of a real PR: cancelled duplicates, then skipped/success.
+cp "$GH_FIX/view.json" "$GH_FIX/view.keep"
+jq -c '.statusCheckRollup = [
+  {__typename:"CheckRun",workflowName:"Charts",name:"Merge",status:"COMPLETED",conclusion:"CANCELLED",startedAt:"2026-11-12T19:13:16Z"},
+  {__typename:"CheckRun",workflowName:"Charts",name:"Merge",status:"COMPLETED",conclusion:"SUCCESS",startedAt:"2026-11-12T19:13:25Z"},
+  {__typename:"CheckRun",workflowName:"Lint",name:"lint",status:"COMPLETED",conclusion:"SUCCESS",startedAt:"2026-11-12T19:00:00Z"},
+  {__typename:"CheckRun",workflowName:"Lint",name:"lint",status:"COMPLETED",conclusion:"FAILURE",startedAt:"2026-11-12T19:10:00Z",detailsUrl:"lf"},
+  {__typename:"CheckRun",workflowName:"Plan",name:"plan",status:"COMPLETED",conclusion:"TIMED_OUT",startedAt:"2026-11-12T19:00:00Z"},
+  {__typename:"CheckRun",workflowName:"Plan",name:"plan",status:"COMPLETED",conclusion:"SUCCESS",startedAt:"2026-11-12T19:20:00Z"},
+  {__typename:"CheckRun",workflowName:"Plan",name:"plan",status:"IN_PROGRESS",startedAt:"2026-11-12T19:20:00Z"},
+  {__typename:"StatusContext",context:"ci/legacy",state:"SUCCESS",createdAt:"2026-11-12T18:00:00Z"}]' \
+  "$GH_FIX/view.keep" >"$GH_FIX/view.json"
+S="$(_F change-get feat --repo o/r --with checks | jq -c .checks)"
+mv "$GH_FIX/view.keep" "$GH_FIX/view.json"
+_eq "superseded runs are ignored"  "$(jq -c '[.state, .failing, .pending]' <<<"$S")" '["failing",["lint"],[]]'
+_eq "…one run per check, oldest first, a tie keeping the first" \
+    "$(jq -c '[.runs[] | [.name, .state]]' <<<"$S")" \
+    '[["ci/legacy","passing"],["lint","failing"],["Merge","passing"],["plan","passing"]]'
 _eq "the gh call: selector at \$3, --repo before --json" "$(tail -1 "$GH_LOG" | cut -d' ' -f1-5)" "pr view feat --repo o/r"
 _F change-get 7 --with bogus >/dev/null 2>&1; _eq "an unknown --with group is a usage error" "$?" "1"
 E="$(_F change-get 7 --repo o/r --with edits)"
@@ -237,6 +258,14 @@ while IFS= read -r f; do
   h="$(awk '/^[[:space:]]*```/ { fence = !fence; next } fence { print FNR ":" $0 }' "$f" | grep -E "$RE" || true)"
   [ -z "$h" ] || HITS="$HITS$(sed "s|^|${f#$ROOT/}:|" <<<"$h")"$'\n'
 done < <(find "$ROOT/skills" "$ROOT/references" -name '*.md' 2>/dev/null; echo "$ROOT/README.md")
+# fermata reads PRs through forge.sh too: no Rust source runs gh as a program. (Its example
+# ticket adapter, examples/ticket-info.sh, is a user's own adapter, not a PR read.)
+RS='(run_cmd|Command::new)\([[:space:]]*"gh"'
+_eq "the Rust pattern catches a call" "$(printf '%s\n' 'run_cmd("gh", &a, None)' 'Command::new("gh")' 'bin.join("gh")' | grep -cE "$RS")" "2"
+if [ -d "$ROOT/../fermata/src" ]; then
+  h="$(grep -rnE "$RS" "$ROOT/../fermata/src" --include='*.rs' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true)"
+  [ -z "$h" ] || HITS="$HITS$(sed "s|^$ROOT/../||" <<<"$h")"$'\n'
+fi
 if [ -z "$(tr -d '\n' <<<"$HITS")" ]; then _ok "none found"
 else
   while IFS= read -r h; do [ -n "$h" ] && _bad "${h%%:*}:$(cut -d: -f2 <<<"$h")" "$(cut -d: -f3- <<<"$h" | sed -E 's/^[[:space:]]+//') — go through scripts/forge.sh"; done <<<"$HITS"

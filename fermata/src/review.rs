@@ -1,6 +1,7 @@
 //! Review waiting on you: asked of baton's `pr-review.sh rank`, the one place that rule lives.
-//! One rank call per context per refresh, fed fermata's own PR cache (`--pr-data`) and a login
-//! resolved once, so a warm refresh makes no GitHub calls at all.
+//! One rank call per context per refresh, fed fermata's own PR cache (`--pr-data`, each PR the
+//! forge's change object) and a login resolved once per context through the forge seam, so a
+//! warm refresh makes no forge calls at all.
 use crate::fetch::{FailClass, Policy};
 use crate::log::Throttle;
 use crate::model::{Stale, Task};
@@ -17,7 +18,7 @@ const TTL: Duration = Duration::from_secs(60);
 /// A failed or unknown answer is asked again sooner, but not on the very next refresh; doubling
 /// on repeats up to `TTL`.
 const FAIL_TTL: Duration = Duration::from_secs(20);
-/// How long a failed login lookup is remembered before `gh api user` is tried again.
+/// How long a failed login lookup is remembered before `forge.sh whoami` is tried again.
 const LOGIN_RETRY: Duration = Duration::from_secs(60);
 pub const LABEL: &str = "pr-review";
 
@@ -106,17 +107,6 @@ pub fn rank(
     parse_rank(&out.stdout)
 }
 
-/// The GitHub login, via `gh api user`.
-fn gh_login() -> Result<String> {
-    let args: Vec<String> = ["api", "user", "--jq", ".login"].map(Into::into).into();
-    let out = run_cmd("gh", &args, None, &[], None, Duration::from_secs(10))?;
-    let l = out.stdout.trim();
-    if !out.ok() || l.is_empty() {
-        bail!("gh api user: {}", out.stderr.trim());
-    }
-    Ok(l.to_string())
-}
-
 /// One PR's review data and whether it is stale, or why it could not be read.
 pub type PrRead = Result<(Value, Option<Stale>), String>;
 
@@ -163,8 +153,10 @@ struct Flight {
 pub struct ReviewCache {
     /// Keyed `id|status`, so a closed leaf is asked again at once.
     map: Mutex<HashMap<String, Entry>>,
-    /// The login once known; a failure is retried after `LOGIN_RETRY`.
-    login: Mutex<Option<(Instant, Option<String>)>>,
+    /// The forge login per context once known; a failure is retried after `LOGIN_RETRY`.
+    login: Mutex<HashMap<String, (Instant, Option<String>)>>,
+    /// baton's forge seam, for the login; None (baton not found) leaves it unknown.
+    pub forge: Option<crate::forge::Forge>,
     flights: Mutex<HashMap<String, Arc<Flight>>>,
     log: Throttle,
     /// `rank` processes started and log lines written, for tests.
@@ -215,17 +207,24 @@ impl ReviewCache {
         })
     }
 
-    pub fn set_login(&self, login: Option<String>) {
-        *self.login.lock().unwrap() = Some((Instant::now(), login));
+    pub fn set_login(&self, scope: &str, login: Option<String>) {
+        self.login
+            .lock()
+            .unwrap()
+            .insert(scope.to_string(), (Instant::now(), login));
     }
 
-    fn login(&self) -> Option<String> {
-        if let Some((t, l)) = self.login.lock().unwrap().as_ref()
+    fn login(&self, scope: &str, ctx_json: &str) -> Option<String> {
+        if let Some((t, l)) = self.login.lock().unwrap().get(scope)
             && (l.is_some() || t.elapsed() < LOGIN_RETRY)
         {
             return l.clone();
         }
-        let l = match gh_login() {
+        let got = match &self.forge {
+            Some(f) => f.whoami(ctx_json),
+            None => Err("baton not found".into()),
+        };
+        let l = match got {
             Ok(l) => {
                 self.emit(self.log.ok("login"));
                 Some(l)
@@ -239,7 +238,7 @@ impl ReviewCache {
                 None
             }
         };
-        self.set_login(l.clone());
+        self.set_login(scope, l.clone());
         l
     }
 
@@ -256,13 +255,17 @@ impl ReviewCache {
 
     /// Rank every `pr-review` task in `tasks` in one call, unless all are fresh or a rank of the
     /// same tasks finishes while this one waits for it. `pr` reads one PR's `{state,
-    /// reviewRequests, latestReviews}` (fermata's PR cache) and whether that is stale; a failure
+    /// review_requests, latest_reviews}` (fermata's PR cache) and whether that is stale; a failure
     /// there makes only that task unknown. A failed rank call makes them all unknown. Either way
     /// a task with a known verdict keeps it, marked stale. Returns the rank call's outcome, or
     /// None when no call was made.
+    /// `scope` and `ctx_json` name the context, whose forge answers the login.
+    #[allow(clippy::too_many_arguments)]
     pub fn refresh(
         &self,
         baton: Option<&Path>,
+        scope: &str,
+        ctx_json: &str,
         tasks: &[Task],
         force: bool,
         pr: &(dyn Fn(&str) -> PrRead + Sync),
@@ -313,7 +316,7 @@ impl ReviewCache {
             data.insert(u, v);
         }
         // No PR could be read: the login would decide nothing, so don't ask for it.
-        let login = any_read.then(|| self.login()).flatten();
+        let login = any_read.then(|| self.login(scope, ctx_json)).flatten();
         self.rank_calls.fetch_add(1, Ordering::Relaxed);
         let verdicts = match baton {
             Some(b) => rank(b, &review, login.as_deref(), &Value::Object(data)),
@@ -431,12 +434,9 @@ mod tests {
         }
     }
 
+    /// An open PR as the forge's change object carries it (`--with reviews`).
     fn open_pr(requested: &[&str]) -> Value {
-        let rr: Vec<Value> = requested
-            .iter()
-            .map(|l| serde_json::json!({ "login": l }))
-            .collect();
-        serde_json::json!({ "state": "OPEN", "reviewRequests": rr, "latestReviews": [] })
+        serde_json::json!({ "state": "open", "review_requests": requested, "latest_reviews": [] })
     }
 
     #[test]
@@ -478,6 +478,8 @@ mod tests {
         // A bogus baton path would fail loudly if it were called.
         c.refresh(
             Some(Path::new("/nonexistent")),
+            "",
+            "{}",
             std::slice::from_ref(&t),
             true,
             &|_| panic!("no PR read for a non-review task"),
@@ -490,7 +492,7 @@ mod tests {
     #[test]
     fn one_rank_call_for_many_tasks_and_none_while_fresh() {
         let c = ReviewCache::default();
-        c.set_login(Some("me".into()));
+        c.set_login("", Some("me".into()));
         let tasks: Vec<Task> = (1..=12).map(|i| rt(&format!("r{i}"), i)).collect();
         let reads = AtomicUsize::new(0);
         let pr = |u: &str| {
@@ -504,7 +506,7 @@ mod tests {
                 None,
             ))
         };
-        c.refresh(Some(&baton()), &tasks, false, &pr);
+        c.refresh(Some(&baton()), "", "{}", &tasks, false, &pr);
         assert_eq!(c.rank_calls.load(Ordering::Relaxed), 1);
         assert_eq!(reads.load(Ordering::Relaxed), 12);
         assert_eq!(
@@ -516,7 +518,7 @@ mod tests {
             Some(Verdict::Waiting("no review submitted yet".into()))
         );
         // Fresh: the next refresh asks nothing at all.
-        c.refresh(Some(&baton()), &tasks, false, &pr);
+        c.refresh(Some(&baton()), "", "{}", &tasks, false, &pr);
         assert_eq!(c.rank_calls.load(Ordering::Relaxed), 1);
         assert_eq!(reads.load(Ordering::Relaxed), 12);
     }
@@ -528,7 +530,7 @@ mod tests {
         let c = ReviewCache::default();
         let tasks = vec![rt("a", 1), rt("b", 2)];
         let pr = |_: &str| Err("error connecting to api.github.com".to_string());
-        c.refresh(Some(&baton()), &tasks, false, &pr);
+        c.refresh(Some(&baton()), "", "{}", &tasks, false, &pr);
         for t in &tasks {
             assert_eq!(
                 verdict(&c, t),
@@ -537,9 +539,9 @@ mod tests {
                 ))
             );
         }
-        // The login was never asked for (that would be a gh call), and nothing re-fires at once.
-        assert!(c.login.lock().unwrap().is_none());
-        c.refresh(Some(&baton()), &tasks, false, &pr);
+        // The login was never asked for (that would be a forge call), and nothing re-fires at once.
+        assert!(c.login.lock().unwrap().is_empty());
+        c.refresh(Some(&baton()), "", "{}", &tasks, false, &pr);
         assert_eq!(c.rank_calls.load(Ordering::Relaxed), 1);
     }
 
@@ -547,9 +549,9 @@ mod tests {
     #[test]
     fn one_unreadable_pr_spoils_only_its_task() {
         let c = ReviewCache::default();
-        c.set_login(Some("me".into()));
+        c.set_login("", Some("me".into()));
         let tasks = vec![rt("ok", 1), rt("gone", 2)];
-        c.refresh(Some(&baton()), &tasks, false, &|u: &str| {
+        c.refresh(Some(&baton()), "", "{}", &tasks, false, &|u: &str| {
             if u.ends_with("/2") {
                 Err("Could not resolve to a PullRequest".into())
             } else {
@@ -572,10 +574,12 @@ mod tests {
     #[test]
     fn failed_rank_call_reads_as_unknown() {
         let c = ReviewCache::default();
-        c.set_login(Some("me".into()));
+        c.set_login("", Some("me".into()));
         let t = rt("a", 1);
         c.refresh(
             Some(Path::new("/nonexistent")),
+            "",
+            "{}",
             std::slice::from_ref(&t),
             false,
             &|_| Ok((open_pr(&[]), None)),
@@ -609,24 +613,33 @@ mod tests {
     #[test]
     fn failed_lookup_keeps_the_last_verdict_stale() {
         let c = ReviewCache::default();
-        c.set_login(Some("me".into()));
+        c.set_login("", Some("me".into()));
         let t = rt("a", 1);
         let ts = std::slice::from_ref(&t);
-        c.refresh(Some(&baton()), ts, false, &|_| Ok((open_pr(&["me"]), None)));
+        c.refresh(Some(&baton()), "", "{}", ts, false, &|_| {
+            Ok((open_pr(&["me"]), None))
+        });
         assert_eq!(
             c.lookup(&t),
             Some((Verdict::Waiting("review requested".into()), None))
         );
         age(&c, 61);
-        c.refresh(Some(Path::new("/nonexistent")), ts, false, &|_| {
-            Ok((open_pr(&["me"]), None))
-        });
+        c.refresh(
+            Some(Path::new("/nonexistent")),
+            "",
+            "{}",
+            ts,
+            false,
+            &|_| Ok((open_pr(&["me"]), None)),
+        );
         let (v, st) = c.lookup(&t).unwrap();
         assert_eq!(v, Verdict::Waiting("review requested".into()));
         assert!(st.unwrap().error.starts_with("lookup failed"));
         // Recovery clears it.
         age(&c, 61);
-        c.refresh(Some(&baton()), ts, false, &|_| Ok((open_pr(&["me"]), None)));
+        c.refresh(Some(&baton()), "", "{}", ts, false, &|_| {
+            Ok((open_pr(&["me"]), None))
+        });
         assert_eq!(c.lookup(&t).unwrap().1, None);
     }
 
@@ -634,15 +647,20 @@ mod tests {
     #[test]
     fn stale_pr_data_marks_the_verdict_stale() {
         let c = ReviewCache::default();
-        c.set_login(Some("me".into()));
+        c.set_login("", Some("me".into()));
         let t = rt("a", 1);
         let st = Stale {
             as_of: "2026-01-01T14:02:00Z".into(),
             error: "gh: offline".into(),
         };
-        c.refresh(Some(&baton()), std::slice::from_ref(&t), false, &|_| {
-            Ok((open_pr(&["me"]), Some(st.clone())))
-        });
+        c.refresh(
+            Some(&baton()),
+            "",
+            "{}",
+            std::slice::from_ref(&t),
+            false,
+            &|_| Ok((open_pr(&["me"]), Some(st.clone()))),
+        );
         assert_eq!(
             c.lookup(&t),
             Some((
@@ -658,11 +676,11 @@ mod tests {
         let c = ReviewCache::default();
         let ts = vec![rt("a", 1)];
         let bad = |_: &str| Err::<(Value, Option<Stale>), _>("offline".to_string());
-        c.refresh(Some(&baton()), &ts, false, &bad);
+        c.refresh(Some(&baton()), "", "{}", &ts, false, &bad);
         age(&c, 21);
-        c.refresh(Some(&baton()), &ts, false, &bad);
+        c.refresh(Some(&baton()), "", "{}", &ts, false, &bad);
         age(&c, 21);
-        c.refresh(Some(&baton()), &ts, false, &bad);
+        c.refresh(Some(&baton()), "", "{}", &ts, false, &bad);
         assert_eq!(c.rank_calls.load(Ordering::Relaxed), 2);
         // Repeated failures log once.
         assert_eq!(c.logged.load(Ordering::Relaxed), 1);
@@ -672,7 +690,7 @@ mod tests {
     #[test]
     fn concurrent_refreshes_share_one_rank() {
         let c = ReviewCache::default();
-        c.set_login(Some("me".into()));
+        c.set_login("", Some("me".into()));
         let ts: Vec<Task> = (1..=3).map(|i| rt(&format!("r{i}"), i)).collect();
         let pr = |_: &str| {
             std::thread::sleep(Duration::from_millis(150));
@@ -681,7 +699,7 @@ mod tests {
         std::thread::scope(|sc| {
             for i in 0..4 {
                 let (c, ts, pr) = (&c, &ts, &pr);
-                sc.spawn(move || c.refresh(Some(&baton()), ts, i == 0, pr));
+                sc.spawn(move || c.refresh(Some(&baton()), "", "{}", ts, i == 0, pr));
             }
         });
         assert_eq!(c.rank_calls.load(Ordering::Relaxed), 1);

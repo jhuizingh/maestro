@@ -198,6 +198,26 @@ _JQ_DEFS='
   def review: {login: (.author.login // .user.login // ""), state: ((.state // "") | lc),
                submitted_at: (.submittedAt // .submitted_at // null),
                bot: ((.author // .user // {}) | bot)};
+  # Each check'"'"'s latest run, oldest first. A check is a workflow job (workflow + name) or a
+  # commit status (its context); a re-run or a concurrency-cancelled duplicate supersedes the
+  # earlier run of the same check, so only the latest one counts. Ties keep the earlier entry.
+  def check_runs:
+    [ .statusCheckRollup // [] | to_entries[] | .key as $i | .value
+      | if has("context") or .__typename == "StatusContext" then
+          {key: "ctx:\(.context // "")", name: (.context // ""),
+           state: (.state // "" | if IN("FAILURE", "ERROR") then "failing"
+                   elif IN("PENDING", "EXPECTED") then "pending" else "passing" end),
+           url: (.targetUrl // null), at: "\(.createdAt // "")|"}
+        else
+          {key: "run:\(.workflowName // "")/\(.name // "")", name: (.name // ""),
+           state: (if (.status // "COMPLETED") != "COMPLETED" then "pending"
+                   elif (.conclusion // "" | IN("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT",
+                         "ACTION_REQUIRED", "STARTUP_FAILURE")) then "failing"
+                   else "passing" end),
+           url: (.detailsUrl // null), at: "\(.startedAt // .createdAt // "")|\(.completedAt // "")"}
+        end
+      | . + {i: $i} | if (.key | test("[:/]$")) then .key += "#\($i)" else . end ]
+    | group_by(.key) | map(sort_by(.at, -.i) | last) | sort_by(.at, .i);
   def change($forge; $repo; $with):
     {forge: $forge, repo: $repo, number, url, title: (.title // ""),
      state: ((.state // "") | lc), draft: (.isDraft == true), merged_at: (.mergedAt // null),
@@ -206,15 +226,12 @@ _JQ_DEFS='
      base: {ref: (.baseRefName // null)},
      mergeable: (.mergeable // "" | if . == "MERGEABLE" then "yes" elif . == "CONFLICTING" then "no" else "unknown" end)}
     + (if ($with | any(.[]; . == "checks")) then
-        ([.statusCheckRollup[]? | select(.conclusion == "FAILURE" or .conclusion == "ERROR"
-            or .conclusion == "CANCELLED" or .conclusion == "TIMED_OUT"
-            or .state == "FAILURE" or .state == "ERROR") | (.name // .context)]) as $f
-        | ([.statusCheckRollup[]? | select(.status == "IN_PROGRESS" or .status == "QUEUED"
-            or .status == "PENDING" or .status == "WAITING" or .status == "REQUESTED"
-            or .state == "PENDING" or .state == "EXPECTED") | (.name // .context)]) as $p
+        (check_runs | map(del(.key, .at, .i))) as $r
+        | [$r[] | select(.state == "failing") | .name] as $f
+        | [$r[] | select(.state == "pending") | .name] as $p
         | {checks: {state: (if ($f | length) > 0 then "failing" elif ($p | length) > 0 then "pending"
-                            elif ([.statusCheckRollup[]?] | length) == 0 then "none" else "passing" end),
-                    failing: $f, pending: $p}}
+                            elif ($r | length) == 0 then "none" else "passing" end),
+                    failing: $f, pending: $p, runs: $r}}
        else {} end)
     + (if ($with | any(.[]; . == "reviews")) then
         {review_decision: (.reviewDecision // "" | lc | if . == "" then "none" else . end),

@@ -24,7 +24,8 @@ pub enum Source {
     Tracker,
     Tickets,
     Review,
-    Gh,
+    /// PRs, through baton's forge seam.
+    Forge,
     Sessions,
     Tmux,
 }
@@ -35,7 +36,7 @@ impl Source {
             Source::Tracker => "tracker",
             Source::Tickets => "ticket adapter",
             Source::Review => "review rank",
-            Source::Gh => "gh",
+            Source::Forge => "forge",
             Source::Sessions => "session records",
             Source::Tmux => "tmux",
         }
@@ -43,7 +44,7 @@ impl Source {
 
     /// Re-asked on a TTL while its task is visible, so a silent failing key can be dropped.
     fn forgets(self) -> bool {
-        matches!(self, Source::Tickets | Source::Review | Source::Gh)
+        matches!(self, Source::Tickets | Source::Review | Source::Forge)
     }
 }
 
@@ -97,7 +98,11 @@ impl Row {
 /// Classify a non-ticket failure message.
 pub fn kind_of(msg: &str) -> &'static str {
     let m = msg.to_ascii_lowercase();
-    if m.contains("could not resolve to a") || m.contains("no pull requests found") {
+    if m.contains("could not resolve to a")
+        || m.contains("no pull requests found")
+        || m.starts_with("no such pr: ")
+        || m.starts_with("no pr for branch ")
+    {
         "not_found"
     } else if m.contains("timed out") || m.contains("timeout") {
         "timeout"
@@ -352,11 +357,11 @@ mod tests {
     fn silent_keyed_failures_are_forgotten_but_tracker_ones_are_not() {
         let h = Health::default();
         let then = Utc::now() - Duration::hours(2);
-        h.fail_at("w", Source::Gh, "o/r#1", "error", "x", then);
+        h.fail_at("w", Source::Forge, "o/r#1", "error", "x", then);
         h.fail_at("w", Source::Tracker, "list", "error", "x", then);
         let rows = h.rows();
         let get = |s| rows.iter().find(|r| r.source == s).unwrap();
-        assert!(!get(Source::Gh).degraded);
+        assert!(!get(Source::Forge).degraded);
         assert!(get(Source::Tracker).degraded);
     }
 
@@ -381,11 +386,11 @@ mod tests {
     fn report_lists_each_source_and_the_verdict() {
         let h = Health::default();
         h.ok("work", Source::Tracker, "list");
-        h.fail("", Source::Gh, "o/r#3", "auth", "gh auth login");
+        h.fail("", Source::Forge, "o/r#3", "auth", "gh auth login");
         let out = report(&h.rows(), &[("log", "/x/fermata.log".into())]);
         assert!(out.starts_with("fermata "));
         assert!(out.contains("log    /x/fermata.log"));
-        let gh = out.lines().find(|l| l.contains(" gh ")).unwrap();
+        let gh = out.lines().find(|l| l.contains(" forge ")).unwrap();
         assert!(gh.starts_with("(all)") && gh.contains("degraded"));
         assert!(gh.contains("auth [o/r#3]: gh auth login"));
         assert!(
