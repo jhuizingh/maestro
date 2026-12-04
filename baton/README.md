@@ -495,42 +495,51 @@ when disoriented is worth nothing. So `baton:status` writes nothing at all — i
 identity carrier, which it never asks `task-identity.sh --worktree` to backfill. What it does do is `git fetch origin` and read
 GitHub, because a stale PR state is the one thing that would make the report actively misleading.
 
-The answer is one state from a closed vocabulary, produced by
-[`scripts/task-state.sh`](./scripts/task-state.sh):
+The answer is the task's **workflow state**: a phase, who has the ball, and flags, derived by
+[`scripts/workflow-state.sh`](./scripts/workflow-state.sh) and defined in
+[`references/workflow-state.md`](./references/workflow-state.md). For example
+`in-review · reviewer (sam)  ⚠ ci-failing`, or `landed · me  ⚠ needs-finish`.
 
-| | |
+| phase | |
 |---|---|
-| `unstarted` | no commits, no PR, clean tree |
-| `blocked` | an open blocker bead stands in the way |
-| `in-progress` | commits or uncommitted changes, no PR yet |
-| `waiting-on-ci` | PR open, checks still running |
-| `waiting-on-human` | PR open and needing a person: green and awaiting review, red and needing a look, or closed without merging |
-| `merged-needs-finish` | the branch landed but `baton:finish` never ran — the abandoned-session window above |
-| `done-awaiting-delete` | finished; a later `baton:cleanup-worktrees` removes the worktree |
-| `done-followups-elsewhere` | finished here, with follow-up work on another bead |
-| `reviewing` | a review of somebody else's PR, still open (see [Reviewing PRs](#reviewing-prs)) |
-| `unknown` | the signals couldn't decide, and it names which were missing |
+| `queued` | the task exists; no branch or worktree yet |
+| `active` | work underway, nothing submitted (a draft PR counts) |
+| `in-review` | a PR is open |
+| `landed` | merged, or declared `no-pr-needed`; the task is still open |
+| `done` | closed, or finished and flagged for cleanup |
+| `dropped` | closed with unmerged work left on the branch |
+| `reviewing` / `reviewed` | a review of somebody else's PR (see [Reviewing PRs](#reviewing-prs)) |
 
-Three things about that vocabulary are deliberate:
+The **ball** says who acts next: `agent`, `ci`, `me` (the driver), `reviewer` (named),
+`author`, `dependency` (another task), `external`, `date`, `nobody`, or `unknown` when the
+signals can't decide. **Flags** are the problems worth seeing in any phase: `ci-failing`,
+`conflicts`, `needs-finish`, `overdue`, `declared-stale`, `unpushed`, `stalled`, `session-dead`.
 
-- **A red check is `waiting-on-human`, not a state of its own.** It needs a person exactly as a
-  green PR awaiting review does; what differs is the message, which leads with the failing check
-  names rather than burying them.
-- **`done` splits in two.** "Finished, forget it" and "finished here, the thread continues on
-  another bead" are different answers to "can I stop thinking about this", and the signals to tell
-  them apart (`keep-task-open`, or an open bead this one blocks) already exist.
-- **A closed bead is never `unstarted`.** That sounds obvious and wasn't: "nothing outstanding in
-  git" is *also* what a task whose work landed outside the repo looks like, so an evidence-only
-  ladder describes finished work as not begun. Caught on a real worktree (`jbh-c6l`) during
-  development; now a rung of its own, and a test.
+Three things about it are deliberate:
 
-`task-state.sh` never decides whether a task is *finished* — it asks
+- **Blocked and waiting are balls, not phases.** A task can be blocked while queued, mid-work, in
+  review or landed, and "waiting on CI" and "waiting on a reviewer" are the same position with
+  different people to wait for. A phase for them would erase where the task resumes.
+- **A red check is a flag.** It needs a person, so the ball is `me`, and `ci-failing` makes sure
+  the failing check names lead the report rather than being buried under "waiting".
+- **A closed bead is never unstarted.** "Nothing outstanding in git" is *also* what a task whose
+  work landed outside the repo looks like, so an evidence-only ladder describes finished work as
+  not begun. Caught on a real worktree (`jbh-c6l`); now a rung of its own, and a test.
+
+The declared state (above) goes in as an input: it sets the ball (`paused`, `blocked on X`,
+`waiting until D`), and when the facts contradict it the facts win and `declared-stale` says so.
+The derivation is the `baton-state` library's (`baton-hook state derive`), a pure function with
+its tests in Rust, so the same answer is available to any reader, fermata included.
+[`scripts/task-state.sh`](./scripts/task-state.sh) still prints the older single token
+(`unstarted`, `waiting-on-ci`, `merged-needs-finish`, …), now as a shim over the same derivation.
+
+The derivation never decides whether a task is *finished* — it takes the verdict of
 [`scripts/cleanup-verdict.sh`](./scripts/cleanup-verdict.sh), the same script
 `baton:cleanup-worktrees` removes worktrees on. Two scripts answering "is this done" differently
 would mean status calling something done that cleanup then flags as an anomaly, or worse. So one
 owns the question and the other layers the not-yet-done states underneath it, and
-`scripts/test-task-state.sh` chains the real script into the real ladder so the two can't drift
-apart silently.
+`scripts/test-task-state.sh` chains the real script into the real derivation so the two can't
+drift apart silently.
 
 ### Is the plugin actually current?
 `align` never decides whether to update by comparing versions — it just runs the agent's update
@@ -751,7 +760,7 @@ those, never as not waiting. A submitted review, or a closed leaf, drops back in
 Where it lives: `scripts/pr-review.sh` (resolve, checkout, sync, matching a PR to its leaves,
 ranking reviews that wait on you, and posting a review),
 `scripts/review-state.sh` (our effective review, and unpushed work of ours), and `--kind review`
-on `task-identity.sh`, `cleanup-verdict.sh` and `task-state.sh`. `merge-state.sh --pr` asks GitHub
+on `task-identity.sh`, `cleanup-verdict.sh` and `task-state.sh` (`"kind": "review"` in `workflow-state.sh`'s inputs). `merge-state.sh --pr` asks GitHub
 about the PR by number, since a review branch is not named after its head. Every hook gets
 **`TASK_KIND`** (`task` or `review`), so a context's ticket glue can skip reviews without grepping
 labels (see `references/hooks.md`).
@@ -834,7 +843,9 @@ rest is shared.
 Since baton 0.37.0 `hooks.json` runs `hooks/run`, so a Claude Code install needs the binary as
 much as a kiro one: **install it before updating to 0.37.0**, or the guards are off until you do.
 The state directory's writes need a binary from 0.38.0 on; an older one leaves the guards working
-and skips them silently, and `baton:doctor` reports the version gap as a warning.
+and skips them silently, and `baton:doctor` reports the version gap as a warning. `baton:status`
+needs one from 0.39.0 on, which derives the workflow state; with an older one its answer is
+`unknown`, pointing at `baton:doctor`.
 See [docs/kiro-agent-plan.md](../docs/kiro-agent-plan.md) §4.2.
 
 ### Config-driven customization (no plugin edits)

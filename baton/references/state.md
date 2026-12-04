@@ -205,9 +205,9 @@ rather than a second copy.)
 
 ### `workflow`
 
-The workflow state model (`docs/workflow-state-model.md`, and `references/workflow-state.md` once
-W1 lands) defines the contents. This contract fixes only the envelope, so readers can rely on it
-now:
+The workflow state model ([`workflow-state.md`](./workflow-state.md)) defines the contents: its
+derivation's `phase`, `ball`, `who`, `until` and `flags`, with the inputs it was given. This
+contract fixes the envelope:
 
 ```json
 "workflow": {
@@ -418,8 +418,9 @@ missing, and treats a failure as non-fatal:
 | `baton:cleanup-worktrees` | `state remove`, after the worktree is removed |
 
 `state write --workflow <json> --cause <text>` writes the derived workflow state and appends a
-`transition` line when its phase, ball, `who` or flags changed. The derivation itself is the
-workflow state model's (W-phases), not yet built.
+`transition` line when its phase, ball, `who` or flags changed. `state derive` is the derivation
+itself (`workflow-state.md`); no skill writes its result here yet (W4 in
+`docs/workflow-state-model.md`).
 
 ## Changing this contract
 
