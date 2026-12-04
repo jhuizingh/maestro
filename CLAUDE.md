@@ -52,7 +52,11 @@ except `forge/github.sh`; `baton/scripts/test-forge.sh` enforces it.
   clone stays on `main` so git's "same branch in two worktrees" guard keeps working.
 - **Never edit the installed plugin cache** (`~/.claude/plugins/cache/maestro/...`) — that's a
   build artifact. Source of truth is this repo; changes reach a machine via the plugin update
-  mechanism described in the README.
+  mechanism described in the README. The same goes for a kiro install
+  (`~/.kiro/powers/installed/baton`, `~/.kiro/hooks/baton.json`): `agent.sh --type kiro install`
+  rebuilds both from a clone.
+- `AGENTS.md` is a symlink to this file, so kiro (which reads `AGENTS.md`, not `CLAUDE.md`) gets
+  the same instructions. Edit `CLAUDE.md`.
 - **Never `echo` captured JSON into jq** — use `jq ... <<<"$VAR"`. Skill snippets run in the
   user's shell (zsh on macOS), whose `echo` turns `\n` inside JSON strings into raw newlines and
   breaks the parse silently. `baton/scripts/test-json-reemit.sh` enforces it.

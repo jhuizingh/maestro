@@ -31,7 +31,7 @@ documented in `../../references/tracker.md`.
 
 Read `$GUIDE` if it exists and honor its preferences for the rest of this skill.
 
-**`$ARGUMENTS` starts with `--review`?** Then this is a review of somebody else's PR. Follow
+**The arguments start with `--review`?** Then this is a review of somebody else's PR. Follow
 [Review mode](#review-mode--baton-start---review-pr) below **instead of Steps 2–6**, then rejoin
 at Step 7.
 
@@ -39,13 +39,13 @@ at Step 7.
 
 Determine `LEAF` (a leaf bead id):
 
-- **`$ARGUMENTS` is a bead id** → fetch it: `"$TRK" get <id>` (exit 3 means no such task here).
+- **The argument is a bead id** → fetch it: `"$TRK" get <id>` (exit 3 means no such task here).
   - If it has open children (`"$TRK" children <id>`), it's a **parent** — list the open children
     and ask which to work, or offer to create a new child (Step 3). Do **not** worktree a parent.
   - If it's a **leaf** (no open children) → `LEAF=<id>`.
-- **`$ARGUMENTS` is free text** → create a leaf: `LEAF="$("$TRK" create "<text>")"` (`create`
+- **The arguments are free text** → create a leaf: `LEAF="$("$TRK" create "<text>")"` (`create`
   prints only the id).
-- **`$ARGUMENTS` empty** → show ready work (`"$TRK" ready`, or `"$TRK" list --status open`), let
+- **No arguments** → show ready work (`"$TRK" ready`, or `"$TRK" list --status open`), let
   the user pick a leaf; if they pick a parent, drop into the child picker; if they want something
   ad-hoc, create a stub the same way. Every worktree gets a unique leaf — never proceed without
   one.

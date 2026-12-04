@@ -81,14 +81,16 @@ _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
 [ -d "$BATON/scripts" ] || { echo "baton: cannot locate plugin scripts (set CLAUDE_PLUGIN_ROOT or install the plugin)" >&2; exit 1; }
 SKILL_DIR="$BATON/skills/cleanup-worktrees"
+BG="$("$BATON/scripts/agent.sh" capabilities 2>/dev/null | jq -r '.background_agents // false')"
+echo "background agents: $BG"   # false on an agent without them (kiro): take the inline path
 ```
 
 Parse the arguments: `--context <name>`, `--all-contexts`, and `--inline` / `--foreground`. The
 first two scope the scan (Step 1); the third picks the mode.
 
-**`--inline` given, or no `Agent` tool available** → run Steps 1–5 here, in this session. Skip
-Step 6. When the tool is missing rather than the flag given, say in one line that the scan is
-running inline for that reason.
+**`--inline` given, `$BG` not `true`, or no `Agent` tool available** → run Steps 1–5 here, in
+this session. Skip Step 6. When the agent lacks background agents or the tool is missing, rather
+than the flag being given, say in one line that the scan is running inline for that reason.
 
 **Otherwise** → launch **one** agent with the `Agent` tool: `subagent_type: "general-purpose"`
 (a fresh agent, **not** `fork` — the scan needs nothing from this conversation, and a fork would

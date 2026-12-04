@@ -140,7 +140,10 @@ agent:
   # The coding agent sessions run in. Optional; omit the block for Claude Code.
   # Every launch goes through scripts/agent.sh, which picks scripts/agent/<type>.sh from this.
   # See references/agent.md.
-  type: claude-code
+  type: claude-code           # claude-code | kiro
+  # kiro:                     # kiro only; install baton into kiro first:
+  #   agent: ""               #   <maestro clone>/baton/scripts/agent.sh --type kiro install
+  #   model: ""               # --agent / --model for launched sessions; empty = kiro's default
 
 handoff:
   # How a new worker session gets opened. Only used by the worktree-new-session work mode.

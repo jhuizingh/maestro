@@ -24,7 +24,7 @@ still matters — for `bd` run by hand, and for anything outside baton sharing t
 
 ### Step 1 — Resolve the tracker to audit
 
-If `$ARGUMENTS` is a path, use it as `TRACKER`. Otherwise resolve the active context:
+If the skill's argument is a path, use it as `TRACKER`. Otherwise resolve the active context:
 
 ```bash
 # Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)

@@ -1,5 +1,5 @@
 ---
-description: Verify this machine has every tool baton needs — its baseline (git, yq, jq), the tools the context's forge backend declares (GitHub: gh), the tools the context's task tracker backend declares and that backend's health (for beads: the context's bd_bin at exactly its pinned bd_version, able to read the tracker, with no Homebrew beads or second bd on PATH), plus tmux and any custom handoff.launcher when the context uses the worktree-new-session work mode, plus the active context's required_tools, plus the baton-hook binary that runs baton's agent hooks (installed, at the plugin's version; offers cargo install) — and validate the active context.yaml against baton's config schema, catching typo'd keys that would otherwise silently fall back to defaults. Also flags an unguarded tmux teardown in hooks.home.on_cleanup (one that can kill the home session itself) and offers the guarded rewrite. Offers to install or fix anything missing. Runs at setup and, by default, on every session start so environment drift is caught over time.
+description: Verify this machine has every tool baton needs — its baseline (git, yq, jq), the tools the context's forge backend declares (GitHub: gh), the tools the context's task tracker backend declares and that backend's health (for beads: the context's bd_bin at exactly its pinned bd_version, able to read the tracker, with no Homebrew beads or second bd on PATH), plus tmux and any custom handoff.launcher when the context uses the worktree-new-session work mode, plus the active context's required_tools, plus the baton-hook binary that runs baton's agent hooks (installed, at the plugin's version; offers cargo install), plus the coding agent's own health through the agent seam (for kiro: kiro-cli and its login, the baton power, the hooks file, the locate pointer and the trust-all-tools acceptance) — and validate the active context.yaml against baton's config schema, catching typo'd keys that would otherwise silently fall back to defaults. Also flags an unguarded tmux teardown in hooks.home.on_cleanup (one that can kill the home session itself) and offers the guarded rewrite. Offers to install or fix anything missing. Runs at setup and, by default, on every session start so environment drift is caught over time.
 allowed-tools: Bash(*)
 ---
 
@@ -185,6 +185,31 @@ Print it with the other checks (`✅` ok, `⚠️` warn, `❌` fail). `required`
 hooks run the shim yet (this plugin's `hooks.json`, or a kiro install's hooks file): until one
 does, a missing binary is only a warning.
 
+### Step 3d — Check the agent
+
+The coding agent this context runs in (`agent.type`, default `claude-code`) reports its own
+checks through the agent seam (`../../references/agent.md`, `health`), the same shape as the
+tracker's:
+
+```bash
+# Locate baton: harness env → dev clone → locate pointer → install record → newest cached (references/locating-baton.md)
+BATON="${CLAUDE_PLUGIN_ROOT:-}"; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || BATON="$HOME/code/maestro/baton"
+[ -d "$BATON/scripts" ] || BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"
+_BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
+[ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
+[ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
+[ -d "$BATON/scripts" ] || { echo "baton: cannot locate plugin scripts (set CLAUDE_PLUGIN_ROOT or install the plugin)" >&2; exit 1; }
+AHEALTH="$("$BATON/scripts/agent.sh" health 2>/dev/null)"; ARC=$?
+[ "$ARC" -eq 4 ] && echo "(agent backend has no health check)"
+[ -n "$AHEALTH" ] && jq -r '.checks[] | "\(.status)\t\(.name)\t\(.detail)\t\(.fix // "")"' <<<"$AHEALTH"
+```
+
+Print them under the other checks, with the same marks. For `claude-code` that is one line, the
+`claude` binary. For `kiro` it is the `kiro-cli` binary and its login, the `baton` power at this
+baton's version, the hooks file (`~/.kiro/hooks/baton.json`) running this baton's `hooks/run`,
+the locate pointer, and `trust-all` (whether kiro still confirms `--trust-all-tools` on every
+launch, which stops an unattended worker at a prompt).
+
 ### Step 4 — Offer to fix
 
 If everything is present and healthy, print "All required tools present." and stop.
@@ -226,6 +251,19 @@ _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 "$BATON/scripts/hook-binary.sh" install     # cargo install --locked --git <this plugin's repo> baton-hook
 ```
 
+**The agent** (Step 3d): each failing or warning check carries a `fix`. Offer it, and run it only
+on a yes:
+
+- `agent.sh install` / `agent.sh update` — run as `"$BATON/scripts/agent.sh" install` (or
+  `update`). For kiro it must run from a primary git clone of maestro; if it refuses because
+  `$BATON` is a worktree or a plugin cache, say so and give the clone's path to run it from.
+- `kiro-cli login` — a human step (it opens a browser); tell the user to run it with `! kiro-cli
+  login` rather than running it yourself.
+- `kiro-cli settings chat.disableTrustAllConfirmation true` — accepts kiro's `--trust-all-tools`
+  warning for this machine, so unattended workers launch without stopping. That is the user's
+  risk decision, so explain it and ask; never set it as part of a batch of fixes.
+- Anything else — show the `fix` and ask.
+
 When to offer the tracker's tool depends on what `health` said:
 
 - **`tool` failed (not installed)** — offer `install-tool`. Nothing else on this machine is
@@ -245,8 +283,8 @@ When to offer the tracker's tool depends on what `health` said:
 
 ### Step 5 — Re-check
 
-After any install, re-run the presence check for the affected tools, `health` and the hook
-binary check, and report the final state.
+After any install, re-run the presence check for the affected tools, `health`, the hook binary
+check and the agent's `health`, and report the final state.
 
 ### Step 6 — Validate the context's config
 

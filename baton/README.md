@@ -585,16 +585,36 @@ points `BEADS_DIR` using an older release's context resolution.
 ### The agent is behind a seam too
 baton opens sessions in a coding agent, and which agent is a per-context setting: `agent.type`
 selects a backend under [`scripts/agent/`](./scripts/agent/), reached only through
-[`scripts/agent.sh`](./scripts/agent.sh). Today there is one backend, `claude-code`, and a context
-with no `agent` block gets it, launching exactly what baton always launched. The contract (the
-`launch-argv` launch object, `capabilities`, the installer and its locate pointer, and
-`BATON_SESSION_DIR`) is [`references/agent.md`](./references/agent.md).
+[`scripts/agent.sh`](./scripts/agent.sh). There are two backends, `claude-code` and `kiro`
+(kiro-cli). A context with no `agent` block gets `claude-code`, launching exactly what baton always
+launched. The contract (the `launch-argv` launch object, `capabilities`, `health`, `sessions`, the
+installer and its locate pointer, and `BATON_SESSION_DIR`) is
+[`references/agent.md`](./references/agent.md).
 
 ```
-  baton:start, shell/baton.zsh  →  agent.sh  →  agent/claude-code.sh   ← implemented
-                                   (reads       agent/kiro.sh          ← planned
+  baton:start, shell/baton.zsh  →  agent.sh  →  agent/claude-code.sh
+                                   (reads       agent/kiro.sh
                                     agent.type)
 ```
+
+**Running a context on kiro.** kiro has no plugin marketplace, so baton is installed from a git
+clone of maestro (a primary clone; not a worktree, which cleanup deletes):
+
+```bash
+git clone https://github.com/<owner>/maestro ~/code/maestro
+~/code/maestro/baton/scripts/agent.sh --type kiro install
+cargo install --locked --git https://github.com/<owner>/maestro baton-hook   # kiro's hooks need it
+```
+
+The install puts the skills into kiro as a power named `baton`, each skill renamed `baton-<x>`
+(kiro has no `plugin:skill` namespace, so it is `/baton-start`, not `/baton:start`); writes
+`~/.kiro/hooks/baton.json`, since a power cannot carry hooks; and writes the locate pointer. Then set
+`agent: {type: kiro}` in the context and run `baton:doctor` (`baton-doctor` on kiro), which checks
+all of it, the kiro login, and whether kiro will stop an unattended worker to confirm
+`--trust-all-tools`. `baton:session-start`'s `align` keeps it current: for kiro, `update` pulls the
+clone and reinstalls. What kiro lacks degrades to paths baton already had: no background agents,
+so `cleanup-worktrees` and `requests` run inline; no in-session scheduler, so `sweep` runs once at
+session start; no live session status, so the sweep sees kiro sessions as `unknown`.
 
 Every launch path sets `BATON_SESSION_DIR` to the directory the session was launched in, on the
 agent's process alone, and the foreign-worktree guard reads the session's task from it, falling

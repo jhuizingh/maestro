@@ -57,6 +57,8 @@ TS="$BATON/scripts/tracker-sync.sh"
 SKILL_DIR="$BATON/skills/requests"
 REQS="$("$HR" scan)" || REQS="[]"
 jq -r 'length' <<<"$REQS"
+BG="$("$BATON/scripts/agent.sh" capabilities 2>/dev/null | jq -r '.background_agents // false')"
+echo "background agents: $BG"   # false on an agent without them (kiro): take the inline path
 ```
 
 If the count is 0, say nothing and stop. A `<task-id>` argument narrows the run to that one task.
@@ -67,8 +69,9 @@ fail on that. Everything up to the merge decision needs no human, so the work sp
 `baton:cleanup-worktrees` splits: an agent does Steps 1–3 and hands back what needs a yes, and
 this session asks.
 
-**`--inline` given, or no `Agent` tool** → run Steps 1–3 here, asking directly where the agent
-would hand back. Skip Step 4.
+**`--inline` given, `$BG` not `true`, or no `Agent` tool** → run Steps 1–3 here, asking directly
+where the agent would hand back. Skip Step 4. When it is the agent rather than the flag, say in one
+line that the requests are being handled inline for that reason.
 
 **Otherwise** → launch one agent: `subagent_type: "general-purpose"` (fresh, not `fork`),
 `description: "home requests"`, with this prompt (placeholders filled):
