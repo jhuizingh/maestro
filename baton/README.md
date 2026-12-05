@@ -661,12 +661,6 @@ tracker and the forge after a tracker pull, at session start, on each sweep, and
 asks. Every copied part carries the time it was observed, so a frontend shows its age rather than
 passing it off as now, and keeps working with the tracker unreachable and no network.
 
-A frontend (fermata, a statusline, a menu-bar app) reads those files and nothing else. For anything
-it does on the user's behalf (a refresh, an answer to a decision, a note, reopening a session) it
-calls one small, versioned command, `scripts/frontend.sh`
-([`references/frontend.md`](./references/frontend.md)), and never `tracker.sh`, `forge.sh`,
-`agent.sh` or a backend's own tool.
-
 The `baton-hook` binary writes the files, through the `baton-state` library that Rust readers use
 too: `baton-hook claude-code event` on every session hook, and `baton-hook state …` from
 `baton:start`, `resume`, `pr`, `finish`, `cleanup-worktrees`, the write-through and the refresh.
