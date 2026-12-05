@@ -5,23 +5,23 @@ as the tracker last showed them, their branches and change requests as the forge
 them, the questions waiting on the user, and the live state of every agent session on this
 machine. Readers (fermata, a statusline, a menu-bar app, anything) watch the directory and render
 it. **They never call the tracker or the forge, and never open an agent's own files.** Anything a
-reader does on the user's behalf (answer a decision, ask for a refresh) goes through baton's
-frontend command, never through `tracker.sh`, `forge.sh` or the backends' own tools.
+reader does on the user's behalf (answer a decision, ask for a refresh) goes through baton, never
+through `tracker.sh`, `forge.sh` or the backends' own tools.
 
 This file is the contract: where the directory is, what is in it, the shape of every file, how
 writers write and how readers read. **The format is the seam**: a reader written against this file
 works whatever tracker, forge and agent produced the state.
 
 ```
- tracker.sh write verbs ─┐   state refresh       Claude Code hooks ─┐    baton skills: start ·
- (write-through)         │   (tracker + forge    kiro hooks ────────┤    resume · pr · finish ·
-                         │    projection)                           │    cleanup
-                         ▼        ▼                                 ▼            ▼
-                  baton-hook state …                  baton-hook <agent> event   baton-hook state write
-                  (tracker parts, summary)            (the agent's payload        (lifecycle facts)
-                         │                             decoded here, nowhere else)     │
-                         └───────────────────┬─────────────────────┴───────────────────┘
-                                             ▼
+ tracker + forge reads ─┐                       Claude Code hooks ─┐    baton skills: start ·
+                        │                       kiro hooks ────────┤    resume · pr · finish ·
+                        │                                          │    cleanup
+                        ▼                                          ▼            ▼
+                 baton-state Store                   baton-hook <agent> event   baton-hook state write
+                 (tracker parts, summary)            (the agent's payload        (lifecycle facts)
+                        │                             decoded here, nowhere else)     │
+                        └──────────────────┬───────────────────┴──────────────────────┘
+                                           ▼
         ${XDG_STATE_HOME:-~/.local/state}/baton/contexts/<context>/    ← THIS CONTRACT
           context.json               the context: who you are, counts, the active tasks
           tasks/<leaf>.json          each active task: tracker record, questions, branches, local work
@@ -39,11 +39,9 @@ reader, through the same library. baton's own reader is `baton-hook state sessio
 `agent.sh sessions` and the sweep use. Where this file says "the writer", it means that library; a
 writer in any other language has to follow the same rules.
 
-Schema 2 is the cutover to "baton owns the tracker" (epic `jbh-bae6`): the tracker's view of each
-task, its questions and its branches are copied in, so a reader needs nothing else. The parts that
-fill them in land one at a time: the format and library first (this), then write-through from
-`tracker.sh`'s write verbs, the `state refresh` projection, and the frontend command. Until each
-lands, the part it writes stays `null`.
+Schema 2 makes baton the owner of the tracker for its readers: the tracker's view of each task,
+its questions and its branches are copied in, so a reader needs nothing else. A part no writer has
+filled in yet is `null` ("never observed", below).
 
 ## What belongs here, and what doesn't
 
@@ -183,7 +181,7 @@ one wrote a field. The owners:
 
 | owner | writes | through |
 |---|---|---|
-| **tracker** | the parts copied from the tracker and the forge, and `context.json` | `tracker.sh`'s write-through after each write verb, and `state refresh` |
+| **tracker** | the parts copied from the tracker and the forge, and `context.json` | whatever read the tracker or the forge: `baton-hook state write --tracker` (from `baton:start` and `baton:resume`), and the `baton-state` library's `Store` for any other baton writer |
 | **hook** | what a session is doing | `baton-hook <agent> event` |
 | **skill** | the lifecycle facts baton's skills observed | `baton-hook state write` |
 | **derive** | the workflow state | the workflow derivation, from either of the last two |
@@ -349,9 +347,9 @@ The task object `tracker.sh get` returns (`tracker.md`, "Task object"), without 
 `resolved_at`, `resolved_by`, `outcome`, `updated_at`. `question` and each reply's `text` are
 capped. A task with no decisions has `"items": []` once read.
 
-The task is waiting on the user while any item is `open`. A reader that answers one sends it
-through the frontend command; the answer reaches this file through write-through, never by the
-reader editing it.
+The task is waiting on the user while any item is `open`. A reader that answers one sends the
+answer through baton; it reaches this file when baton next writes the part, never by the reader
+editing it.
 
 ### `branches`
 
@@ -528,7 +526,7 @@ kilobytes.
 - **A task's files go when its worktree goes.** `baton:cleanup-worktrees`, after removing the
   worktree, deletes in this order: the task's session files, `events/<leaf>.jsonl`, then
   `tasks/<leaf>.json`. Its locks (`.<name>.lock`) go with them. If the task is still active (left
-  open on purpose, say), the next refresh writes a new task file for it, with no local work.
+  open on purpose, say), the next write of its tracker parts makes a new task file for it, with no local work.
 - **A task that stops being active** (closed, or no longer meeting the rule above) and has no local
   work here has its task file and event log deleted by the tracker owner, when `context.json`'s
   `active` list is rewritten without it.
@@ -556,20 +554,20 @@ A reader:
 5. Watches the directories (FSEvents, inotify, or polling) and re-reads a file when a rename lands
    on it. Event logs are read from the last offset.
 
-A reader writes nothing here, and calls nothing but baton's frontend command. Anything it does on
-the person's behalf (typing into a pane, answering a decision) is recorded by the hooks, skills and
-write-through that see it happen, so the directory stays a record of what happened rather than of
-what a reader intended.
+A reader writes nothing here. Anything it does on the person's behalf (typing into a pane,
+answering a decision) is recorded by the hooks and baton writers that see it happen, so the
+directory stays a record of what happened rather than of what a reader intended.
 
 ## How baton writes it
 
 Not part of the contract (a reader needs none of this), but where each value comes from.
 
-**The tracker owner.** `tracker.sh`'s write verbs write through to the task's parts once the
-tracker accepted the write, and `state refresh` projects the whole context from `list`, `get`,
-`whoami`, `decisions` and `list-branches`, and from `forge.sh change-get` for each branch's change
-request. Both are later steps of epic `jbh-bae6`; until they land these parts stay null, except
-`tracker`, which `baton:start` and `baton:resume` write from the `get` they already did.
+**The tracker owner.** `baton:start` and `baton:resume` write the `tracker` part from the `get`
+they already did (`state write --tracker`). The library builds every part from the seams' own
+output: `TrackerTask::from_get` (`get`, `list`), `Decision::observe` (`decisions --all`),
+`BranchEntry::observe` (`list-branches`) with `ObservedChange::from_change` (`forge.sh
+change-get`) for each change request, and `Whoami::from_whoami`; `Store::update_summary` writes
+`context.json`, and `Store::drop_inactive` deletes the task files that stopped being active.
 
 **Session hooks.** Claude Code runs `hooks/run claude-code event` on `SessionStart`,
 `UserPromptSubmit`, `PreToolUse` (every tool), `PermissionRequest`, `Notification`,
