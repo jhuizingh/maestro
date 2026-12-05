@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # baton — tests for fermata-check.sh, baton:doctor's check of an installed fermata binary: silent
-# when fermata is absent, a warning (never a failure) below 0.4.0, ok from 0.4.0, and a reinstall
+# when fermata is absent, a warning (never a failure) below 0.5.0, ok from 0.5.0, and a reinstall
 # pinned to the plugin's installed commit (main HEAD, said in `pin`, when none is recorded).
 # Hermetic: fermata is a stub. Exit 0 = all passed.
 
@@ -21,7 +21,8 @@ _stub() { mkdir -p "$TMP/$1"; printf '#!/bin/sh\n%s\n' "$2" >"$TMP/$1/fermata"; 
 echo "fermata-check.sh"
 _eq "no fermata: nothing to say" "$(PATH=/usr/bin:/bin "$FC")" '{"checks":[]}'
 _stub old  'echo "fermata 0.2.0 (ed4c508cbb02, built 2026-11-29 20:50 UTC)"'
-_stub min  'echo "fermata 0.4.0 (abc)"'
+_stub min  'echo "fermata 0.5.0 (abc)"'
+_stub v4   'echo "fermata 0.4.1 (abc)"'
 _stub new  'echo "fermata 0.10.1"'
 _stub none 'exit 2'
 _eq "0.2.0: warn, with the reinstall" "$(PATH="$TMP/old:/usr/bin:/bin" "$FC" | jq -c '.checks[] | [.status, .fix]')" \
@@ -44,7 +45,8 @@ _eq "a non-hex BATON_HOOK_REV is never put in the command" \
     "$(BATON_HOOK_REV='abc1234;touch x' PATH="$TMP/old:/usr/bin:/bin" "$FC" | jq -r '.checks[].fix')" \
     "cargo install --locked --force --git https://example.com/r fermata"
 rm "$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json"
-_eq "0.4.0: ok" "$(PATH="$TMP/min:/usr/bin:/bin" "$FC" | jq -r '.checks[].status')" ok
+_eq "0.5.0: ok" "$(PATH="$TMP/min:/usr/bin:/bin" "$FC" | jq -r '.checks[].status')" ok
+_eq "0.4.1 (reads schema 1): warn" "$(PATH="$TMP/v4:/usr/bin:/bin" "$FC" | jq -r '.checks[].status')" warn
 _eq "0.10.1: ok (numeric, not lexical)" "$(PATH="$TMP/new:/usr/bin:/bin" "$FC" | jq -r '.checks[].status')" ok
 _eq "no version (pre-0.2): warn" "$(PATH="$TMP/none:/usr/bin:/bin" "$FC" | jq -r '.checks[].status')" warn
 _eq "FERMATA_BIN is used first" "$(FERMATA_BIN="$TMP/min/fermata" PATH="$TMP/old:/usr/bin:/bin" "$FC" | jq -r '.checks[].status')" ok

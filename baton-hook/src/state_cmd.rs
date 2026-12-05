@@ -3,8 +3,8 @@
 //! one way they write them, so the format stays in `baton-state`.
 //!
 //! ```text
-//! baton-hook state write --context C --leaf L [--step S] [--detail D] [--title T] [--kind K]
-//!     [--driver D] [--agent A] [--repo R] [--branch B] [--worktree W] [--change JSON]
+//! baton-hook state write --context C --leaf L [--step S] [--detail D] [--kind K]
+//!     [--agent A] [--repo R] [--branch B] [--worktree W] [--tracker JSON]
 //!     [--workflow JSON --cause C] [--no-create]
 //! baton-hook state remove --context C --leaf L
 //! baton-hook state prune --context C
@@ -20,27 +20,29 @@
 //! as the `{id, name, cwd, status, waiting_for}` array `agent.sh sessions` promises
 //! (baton/references/sweep.md), plus `leaf`, `context`, `agent` and `role`. It writes nothing.
 //!
+//! `--tracker` takes the task object `tracker.sh get` printed, as it is, and writes the task
+//! file's `tracker` part with `observed_at` now.
+//!
 //! Prints one JSON object (`result`, and what was written); exit 0 on success, 1 on a usage or
 //! write error. Callers in skills treat a failure as non-fatal: the state is a view, not a record.
 
 use baton_state::model::Body;
-use baton_state::{Change, Event, Store, Workflow};
+use baton_state::{Event, Store, TrackerTask, Workflow};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-pub const USAGE: &str =
-    "usage: baton-hook state write --context C --leaf L [--step S] [--detail D] [--title T]
-           [--kind task|review] [--driver D] [--agent A] [--repo R] [--branch B] [--worktree W]
-           [--change JSON] [--workflow JSON --cause C] [--no-create]
+pub const USAGE: &str = "usage: baton-hook state write --context C --leaf L [--step S] [--detail D]
+           [--kind task|review] [--agent A] [--repo R] [--branch B] [--worktree W]
+           [--tracker JSON] [--workflow JSON --cause C] [--no-create]
        baton-hook state remove --context C --leaf L
        baton-hook state prune --context C
        baton-hook state derive [--now <RFC 3339>] < inputs.json
        baton-hook state sessions [--context C]";
 
 const VALUED: &[&str] = &[
-    "context", "leaf", "step", "detail", "title", "kind", "driver", "agent", "repo", "branch",
-    "worktree", "change", "workflow", "cause",
+    "context", "leaf", "step", "detail", "kind", "agent", "repo", "branch", "worktree", "tracker",
+    "workflow", "cause",
 ];
 
 struct Opts {
@@ -164,12 +166,17 @@ fn run(o: &Opts, root: Option<PathBuf>) -> Result<Value, String> {
 
 fn write(o: &Opts, store: &Store, leaf: &str) -> Result<Value, String> {
     let get = |k: &str| o.v.get(k).filter(|s| !s.is_empty()).cloned();
-    let change: Option<Option<Change>> = match o.v.get("change") {
+    let now = store.now();
+    // An empty or unparseable `get` (the tracker failed) leaves the part as it was.
+    let tracker: Option<TrackerTask> = match get("tracker") {
         None => None,
-        Some(s) if s.is_empty() || s == "null" => Some(None),
-        Some(s) => Some(Some(
-            serde_json::from_str(s).map_err(|e| format!("--change: {e}"))?,
-        )),
+        Some(s) => {
+            let v: Value = serde_json::from_str(&s).map_err(|e| format!("--tracker: {e}"))?;
+            match &v {
+                Value::Object(m) if m.is_empty() => None,
+                _ => Some(TrackerTask::from_get(&v, &now).map_err(|e| format!("--tracker: {e}"))?),
+            }
+        }
     };
     let workflow: Option<Workflow> = match o.v.get("workflow") {
         None => None,
@@ -186,20 +193,13 @@ fn write(o: &Opts, store: &Store, leaf: &str) -> Result<Value, String> {
         (Some(s), false) => format!("{s}: {detail}"),
         (None, _) => "update".into(),
     };
-    let now = store.now();
     let written = store
         .update_task(leaf, !o.no_create, |t| {
-            if let Some(v) = get("title") {
-                t.title = v;
-            }
             if let Some(v) = get("kind") {
                 t.kind = v;
             }
-            if let Some(v) = get("agent") {
-                t.agent = v;
-            }
             for (k, f) in [
-                ("driver", &mut t.driver),
+                ("agent", &mut t.agent),
                 ("repo", &mut t.repo),
                 ("branch", &mut t.branch),
                 ("worktree", &mut t.worktree),
@@ -208,8 +208,8 @@ fn write(o: &Opts, store: &Store, leaf: &str) -> Result<Value, String> {
                     *f = Some(v);
                 }
             }
-            if let Some(c) = change {
-                t.change = c;
+            if let Some(tr) = tracker {
+                t.tracker = Some(tr);
             }
             t.last_activity = baton_state::Activity {
                 at: now.clone(),
@@ -425,8 +425,8 @@ mod tests {
                 "jbh",
                 "--leaf",
                 "l",
-                "--title",
-                "T"
+                "--tracker",
+                "{}"
             ]))
             .is_ok()
         );
@@ -436,7 +436,8 @@ mod tests {
             &["write", "--context", "jbh"],
             &["write", "--context", "jbh", "--leaf", ""],
             &["write", "--context", "jbh", "--leaf", "l", "--bogus", "x"],
-            &["write", "--context", "jbh", "--leaf", "l", "--title"],
+            &["write", "--context", "jbh", "--leaf", "l", "--tracker"],
+            &["write", "--context", "jbh", "--leaf", "l", "--title", "T"],
             &[
                 "write",
                 "--context",
@@ -488,8 +489,8 @@ mod tests {
                 "start",
                 "--detail",
                 "worktree created",
-                "--title",
-                "Do it",
+                "--tracker",
+                r#"{"id":"l","title":"Do it","status":"in_progress","assignee":"Sam"}"#,
                 "--branch",
                 "l-do-it",
                 "--worktree",
@@ -498,13 +499,10 @@ mod tests {
                 "claude-code",
                 "--repo",
                 "",
-                "--driver",
-                "Sam",
             ]),
             root.clone(),
         );
         assert_eq!(rc, 0);
-        let change = r#"{"forge":"github","repo":"o/r","number":91,"url":"https://x/91","opened_at":"2026-12-03T20:15:00Z"}"#;
         let wf = r#"{"phase":"in-review","ball":"reviewer","who":[],"flags":[],"inputs":{},"observed_at":{},"derived_at":"2026-12-03T20:16:02Z"}"#;
         assert_eq!(
             main(
@@ -516,8 +514,6 @@ mod tests {
                     "l",
                     "--step",
                     "pr",
-                    "--change",
-                    change,
                     "--workflow",
                     wf,
                     "--cause",
@@ -528,23 +524,32 @@ mod tests {
             0
         );
         let t: baton_state::Task = read::snapshot(&store.task_path("l")).unwrap();
+        let tr = t.tracker.as_ref().unwrap();
         assert_eq!(
             (
-                t.title.as_str(),
+                tr.title.as_str(),
+                tr.assignee.as_deref(),
                 t.branch.as_deref(),
                 t.repo.as_deref(),
-                t.driver.as_deref()
+                t.agent.as_deref()
             ),
-            ("Do it", Some("l-do-it"), None, Some("Sam"))
+            (
+                "Do it",
+                Some("Sam"),
+                Some("l-do-it"),
+                None,
+                Some("claude-code")
+            )
         );
-        assert_eq!(t.change.unwrap().number, 91);
+        assert!(!tr.observed_at.is_empty());
         assert_eq!(t.workflow.unwrap().phase, "in-review");
+        // The pr write changed only the activity stamp, within the minute: coalesced.
         assert_eq!(
             (
                 t.last_activity.what.as_str(),
                 t.last_activity.source.as_str()
             ),
-            ("pr", "skill:pr")
+            ("start: worktree created", "skill:start")
         );
         let evs: Vec<_> = read::Cursor::new(store.log_path(Some("l")))
             .read_new()
@@ -562,18 +567,22 @@ mod tests {
                     "jbh",
                     "--leaf",
                     "l",
-                    "--change",
-                    "null"
+                    "--tracker",
+                    "{}"
                 ]),
                 root.clone()
             ),
             0
         );
         let t: baton_state::Task = read::snapshot(&store.task_path("l")).unwrap();
-        assert!(t.change.is_none());
+        assert_eq!(
+            t.tracker.unwrap().title,
+            "Do it",
+            "an empty get leaves the part as it was"
+        );
         assert_eq!(
             main(
-                &a(&["write", "--context", "jbh", "--leaf", "l", "--change", "{"]),
+                &a(&["write", "--context", "jbh", "--leaf", "l", "--tracker", "{"]),
                 root.clone()
             ),
             1

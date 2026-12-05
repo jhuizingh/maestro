@@ -5,16 +5,17 @@
 #                        (pin: where fix's install pins to, as hook-binary.sh check reports it)
 #
 # fermata is optional: with no `fermata` on PATH (or $FERMATA_BIN) the list is empty and doctor
-# says nothing. From 0.4.0 fermata reads its sessions from baton's state directory; an older one
-# still reads the retired fermata plugin's session records, which nothing writes any more, so it
-# shows no sessions. That is a warning, never a failure: baton works without fermata.
+# says nothing. From 0.5.0 fermata reads schema 2 of baton's state directory (references/state.md).
+# 0.4.x reads schema 1, which nothing writes any more, and skips every newer file; older still reads
+# the retired fermata plugin's session records. Either way it shows no sessions. That is a warning,
+# never a failure: baton works without fermata.
 #
 # The retired fermata *plugin* is the agent's business (agent.sh health, for claude-code).
 
 set -uo pipefail
 
 HERE="$(cd -P "$(dirname "$0")" && pwd)"
-MIN=0.4.0
+MIN=0.5.0
 
 BIN="${FERMATA_BIN:-$(command -v fermata 2>/dev/null)}"
 [ -n "$BIN" ] && [ -x "$BIN" ] || { jq -cn '{checks: []}'; exit 0; }
@@ -38,7 +39,7 @@ case "$HAVE" in
     if _ge "$HAVE" "$MIN"; then
       jq -cn --arg d "fermata $HAVE → $BIN" '{checks: [{name: "fermata", status: "ok", detail: $d}]}'
     else
-      jq -cn --arg d "fermata $HAVE → $BIN is older than $MIN: it reads the retired plugin's session records, so it shows no sessions" \
+      jq -cn --arg d "fermata $HAVE → $BIN is older than $MIN: it cannot read this baton's state directory (schema 2), so it shows no sessions" \
         --arg f "$FIX" --arg p "$PIN" '{checks: [{name: "fermata", status: "warn", detail: $d, fix: $f, pin: $p}]}'
     fi ;;
   *)

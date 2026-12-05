@@ -118,8 +118,8 @@ if [ -z "$OUT" ] && [ ! -e "$SD/sessions/ev2.json" ]; then _ok "event: outside e
 else _bad "event: outside every context" "$OUT"; fi
 OUT="$(BATON_HOOK_BIN=/usr/bin/false "$SHIM" claude-code event <<<'{}' 2>&1)"; RC=$?
 if [ "$RC" = 0 ] && [ -z "$OUT" ]; then _ok "event: a failing binary never surfaces as a hook error"; else _bad "event: a failing binary" "rc $RC: $OUT"; fi
-OUT="$("$SHIM" state write --context one --leaf t-1 --step start --title "A task")"; RC=$?
-if [ "$RC" = 0 ] && [ "$(jq -r .result <<<"$OUT")" = created ] && [ "$(jq -r .title "$SD/tasks/t-1.json")" = "A task" ]
+OUT="$("$SHIM" state write --context one --leaf t-1 --step start --tracker '{"id":"t-1","title":"A task","status":"open"}')"; RC=$?
+if [ "$RC" = 0 ] && [ "$(jq -r .result <<<"$OUT")" = created ] && [ "$(jq -r .tracker.title "$SD/tasks/t-1.json")" = "A task" ]
 then _ok "state write: creates the task file"; else _bad "state write" "rc $RC: $OUT"; fi
 OUT="$("$SHIM" state remove --context one --leaf t-1)"; RC=$?
 if [ "$RC" = 0 ] && [ ! -e "$SD/tasks/t-1.json" ] && [ ! -e "$SD/events/t-1.jsonl" ]; then _ok "state remove: the task's files go"

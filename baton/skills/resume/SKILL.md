@@ -283,8 +283,8 @@ _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 CTX="$("$BATON/scripts/resolve-context.sh")" || CTX='{}'
 CNAME="$(jq -r '.name // ""' <<<"$CTX")"
 "$BATON/hooks/run" state write --context "$CNAME" --leaf "$LEAF" \
-  --step resume --title "$(jq -r '.title // ""' <<<"$BEAD")" --kind "${TASK_KIND:-task}" \
-  --driver "$(jq -r '.assignee // ""' <<<"$BEAD")" --branch "$BR" --worktree "$(git rev-parse --show-toplevel)" >/dev/null \
+  --step resume --tracker "$BEAD" --kind "${TASK_KIND:-task}" \
+  --branch "$BR" --worktree "$(git rev-parse --show-toplevel)" >/dev/null \
   || echo "baton:resume: could not write the state directory (carrying on)"
 ```
 

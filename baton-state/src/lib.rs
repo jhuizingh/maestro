@@ -5,6 +5,8 @@
 //! differ, the file wins, and a change to either is made to both in one change.
 //!
 //! - [`model`]: the task, session and event shapes, keeping fields this version doesn't know.
+//! - [`observed`]: the parts copied from the tracker and the forge, each with `observed_at`, and
+//!   the context summary (`context.json`).
 //! - [`Store`]: the writer for one context. Snapshots are rewritten under a lock, atomically, and
 //!   only when something a reader shows changed; events are appended one line per write.
 //! - [`read`]: the reader: snapshots, and event logs read incrementally from an offset.
@@ -12,17 +14,23 @@
 //!   phase, ball and flags from the facts a caller gathered.
 
 pub mod model;
+pub mod observed;
 pub mod paths;
 pub mod read;
 mod store;
 pub mod text;
 pub mod workflow;
 
-pub use model::{Activity, Change, Event, Session, Task, Tmux, Waiting, Workflow};
+pub use model::{Activity, Event, Session, Task, Tmux, Waiting, Workflow};
+pub use observed::{
+    BranchEntry, Checks, Counts, Decision, Observed, ObservedChange, Summary, TaskList,
+    TrackerTask, Whoami,
+};
 pub use store::{Store, Written};
 
-/// The schema version this crate reads and writes. Fields are only ever added within it.
-pub const SCHEMA: u32 = 1;
+/// The schema version this crate reads and writes. Fields are only ever added within it; files
+/// of any other version are not read (state.md, "Schema version").
+pub const SCHEMA: u32 = 2;
 
 /// A time as the contract writes it: RFC 3339, UTC, second precision, with a `Z`.
 pub fn stamp(t: chrono::DateTime<chrono::Utc>) -> String {

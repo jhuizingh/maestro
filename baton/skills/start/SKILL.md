@@ -251,8 +251,7 @@ T="$("$TRK" get "$LEAF")" || T='{}'
 CNAME="$(jq -r .name <<<"$CTX")"
 AGENT_TYPE="$(jq -r '.agent.type // "claude-code"' <<<"$CTX")"
 "$BATON/hooks/run" state write --context "$CNAME" --leaf "$LEAF" \
-  --step start --detail "worktree $WT" --kind task --title "$(jq -r '.title // ""' <<<"$T")" \
-  --driver "$(jq -r '.assignee // ""' <<<"$T")" --agent "$AGENT_TYPE" \
+  --step start --detail "worktree $WT" --kind task --tracker "$T" --agent "$AGENT_TYPE" \
   --repo "<repo-name>" --branch "$BR" --worktree "$WT" >/dev/null \
   || echo "baton:start: could not write the state directory (carrying on)"
 ```

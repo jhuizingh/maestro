@@ -251,7 +251,7 @@ The derived workflow state is written into the state directory's `tasks/<leaf>.j
 
 ```json
 {
-  "schema": 1, "leaf": "ctx-42", "title": "…", "driver": "pat",
+  "schema": 2, "leaf": "ctx-42", "tracker": {"title": "…", "assignee": "pat", …},
   "last_activity": {"at": "…", "what": "session: tool call", "source": "hook"},
   "workflow": {
     "phase": "in-review", "ball": "reviewer", "who": ["sam"], "until": null,
