@@ -20,7 +20,7 @@ prints nothing.
 
 | kind | reported when |
 |---|---|
-| `unreadable` | something could not be read, so one of the checks below is incomplete; the id is `-` when no single task is at fault |
+| `unreadable` | something could not be read, or was never read into the state directory, so one of the checks below is incomplete; the id is `-` when no single task is at fault |
 | `answered` | a decision is `answered` but not resolved: the user is done, nobody has acted |
 | `prompt` | a live session in a task's worktree is waiting at a prompt (a permission, a question) |
 | `overdue` | an `until` before today: on a declared `blocked` or `waiting-until`, or on the registry entry of a `keep-task-open` task (read through `parked.sh`) |
@@ -39,17 +39,32 @@ recurring report. The default is a line each.
 | 1 | it could not run at all: usage, or no context |
 | 2 | it ran, but something was `unreadable`; the output says what |
 
-**A failed read is a line, never a silence.** If the task list cannot be read there is one
-`unreadable` line and nothing else. If sessions cannot be listed, `stalled` and `unknown` are
-judged as if none were live, and the `unreadable` line says so.
+**What it reads.** baton's state directory (`references/state.md`), through `hooks/run state
+read`: the context's `context.json` and its task records, each with the task as the tracker last
+showed it, its decisions and its branches. The tracker itself is read once, `tracker.sh list
+--status active`, for the backlog: an open task that is not active has no record. It judges what
+the state directory holds, however old; keeping it current is the refresh's job, not the sweep's.
 
-**Read-only.** Tracker verbs used: `list`, `whoami`, `get`, `decisions`, `list-branches`. It does
-not sync the tracker, never backfills an identity carrier, and touches no session. On a
-backend without `decisions` (exit 4) every `needs-decision` task is reported as `unknown`.
+**A failed read is a line, never a silence.** If the state directory cannot be read (no
+`baton-hook` binary) there is one `unreadable` line and nothing else. Also `unreadable`, and the
+rest still judged:
+
+- a task file that does not parse (named by its file), or a record whose tracker part was never
+  read;
+- no `context.json` task list yet (only the tasks with a record are checked);
+- a `needs-decision` task whose decisions were never read, or a parked one whose branches weren't;
+- a task the tracker's list shows as active (in progress, declared, or `needs-decision`) that has
+  no record: the state directory has not caught up with it;
+- the tracker's list failing (the backlog is not checked);
+- sessions that cannot be listed: `stalled` and `unknown` are then judged as if none were live.
+
+**Read-only.** Tracker verbs used: `list`. It writes nothing to the state directory, does not
+sync the tracker, never reads or backfills an identity carrier, and touches no session.
 
 **Whose tasks.** Tasks assigned to somebody else are left out unless they carry `needs-decision`.
-If `whoami` cannot be read, nothing is left out. A `prompt` is reported for any task in this
-context, closed ones included, because the session is on this machine.
+`context.json`'s `whoami.user` says who you are; if it is unknown, nothing is left out. A `prompt`
+is reported for any task in this context, closed ones included, because the session is on this
+machine.
 
 **What it cannot see.** A background sub-agent has no session of its own, so a task that only a
 sub-agent is working reads as `stalled` once nothing has changed for 4 hours. fermata reads
@@ -74,6 +89,12 @@ Prints a JSON array, one object per live session on this machine:
 | `cwd` | its working directory |
 | `status` | `working`, `idle`, `waiting` (at a prompt) or `unknown` |
 | `waiting_for` | what it waits for (`permission: Bash: make`), when the backend says; else `null` |
+| `leaf`, `context` | the task it works on, and that task's context; `null` when nothing places it |
+
+A session is placed on its task by the session file's own `leaf` (baton's hooks set it from the
+identity carrier at session start), else by the task record whose `worktree` holds the session's
+cwd, the deepest one (`hooks/run state read`, every context). Without the `baton-hook` binary
+nothing places a session the backend didn't, and it is listed with `leaf: null`.
 
 Exit 0 with the array (`[]` means none are live), 1 when it cannot tell, 4 for no such backend. A
 failure is never `[]`.

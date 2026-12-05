@@ -62,6 +62,7 @@ cat >"$HOOKBIN/baton-hook" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
   *"state sessions"*) [ "${STUB_STATE_RC:-0}" = 0 ] || exit "$STUB_STATE_RC"; printf '%s\n' "${STUB_STATE:-[]}" ;;
+  *"state read"*) printf '%s\n' "${STUB_READ:-[]}" ;;
   *) exit 1 ;;
 esac
 STUB
@@ -150,7 +151,7 @@ _eq "skill-ref" "$("$AGENT" --context - skill-ref finish <<<"$CTX_CC")" "baton:f
 "$AGENT" --context - skill-ref 'x; rm' <<<"$CTX_CC" >/dev/null 2>&1; _eq "skill-ref refuses a non-name" "$?" 1
 export STUB_STATE='[{"id":"s9","name":"jbh-1","cwd":"/wt","status":"waiting","waiting_for":"permission: Bash","leaf":"jbh-1"}]'
 _eq "sessions: baton's state directory, normalised" "$("$AGENT" --context - sessions <<<"$CTX_CC")" \
-    '[{"id":"s9","name":"jbh-1","cwd":"/wt","status":"waiting","waiting_for":"permission: Bash"}]'
+    '[{"id":"s9","name":"jbh-1","cwd":"/wt","status":"waiting","waiting_for":"permission: Bash","leaf":"jbh-1","context":null}]'
 : >"$STUB_LOG"; "$AGENT" --context - sessions <<<"$CTX_CC" >/dev/null
 _eq "sessions: claude is not asked" "$(cat "$STUB_LOG")" ""
 _eq "sessions: no agent block reads the state directory too" "$("$AGENT" --context - sessions <<<"$CTX_NONE" | jq -c 'map(.id)')" '["s9"]'
@@ -160,7 +161,11 @@ _eq "sessions: no baton-hook binary → exit 1, never []" "$RC" 1
 _has "  … and says why" "$OUT" "not installed"
 _eq "sessions: BATON_SESSIONS_TYPE=claude-code still reads claude agents --json" \
     "$(BATON_SESSIONS_TYPE=claude-code "$AGENT" --context - sessions <<<"$CTX_CC")" \
-    '[{"id":"s1","name":"n","cwd":"/w","status":"working","waiting_for":null}]'
+    '[{"id":"s1","name":"n","cwd":"/w","status":"working","waiting_for":null,"leaf":null,"context":null}]'
+_eq "sessions: an unplaced session is placed by the task record whose worktree holds its cwd" \
+    "$(STUB_READ='[{"context":"c","tasks":[{"leaf":"c-1","worktree":"/w"},{"leaf":"c-2","worktree":"/wx"}]}]' \
+       BATON_SESSIONS_TYPE=claude-code "$AGENT" --context - sessions <<<"$CTX_CC" | jq -c 'map([.leaf, .context])')" \
+    '[["c-1","c"]]'
 unset STUB_STATE
 export CLAUDE_CONFIG_DIR="$TMP/claude-config"; mkdir -p "$CLAUDE_CONFIG_DIR/plugins"
 _eq "health: the claude binary" "$("$AGENT" --context - health <<<"$CTX_CC" | jq -c '[.checks[] | [.name, .status]]')" \

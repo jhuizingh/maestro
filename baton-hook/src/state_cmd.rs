@@ -12,6 +12,7 @@
 //! baton-hook state prune --context C
 //! baton-hook state derive [--now T] < inputs.json
 //! baton-hook state sessions [--context C]
+//! baton-hook state read [--context C]
 //! baton-hook state refresh --context C [--plan | --task L] < JSON
 //! ```
 //!
@@ -22,9 +23,12 @@
 //! object on stdin, the derived phase, ball, flags and compatibility rendering on stdout. It
 //! touches no state directory.
 //!
-//! `sessions` is the one reader here: the live sessions on this machine (every context, or one),
-//! as the `{id, name, cwd, status, waiting_for}` array `agent.sh sessions` promises
-//! (baton/references/sweep.md), plus `leaf`, `context`, `agent` and `role`. It writes nothing.
+//! `sessions` and `read` are the readers here, for baton's own scripts; neither writes anything.
+//! `sessions` lists the live sessions on this machine (every context, or one), as the `{id, name,
+//! cwd, status, waiting_for}` array `agent.sh sessions` promises (baton/references/sweep.md), plus
+//! `leaf`, `context`, `agent` and `role`. `read` prints each context's `context.json` and task
+//! files as they are: `[{context, summary, tasks, unreadable}]`, `summary` null when there is none
+//! to read.
 //!
 //! `--tracker` takes the task object `tracker.sh get` printed, as it is, and writes the task
 //! file's `tracker` part with `observed_at` now.
@@ -57,6 +61,7 @@ pub const USAGE: &str = "usage: baton-hook state write --context C --leaf L [--s
        baton-hook state prune --context C
        baton-hook state derive [--now <RFC 3339>] < inputs.json
        baton-hook state sessions [--context C]
+       baton-hook state read [--context C]
        baton-hook state refresh --context C [--plan | --task L] < JSON";
 
 const VALUED: &[&str] = &[
@@ -156,14 +161,19 @@ pub fn main(args: &[String], root: Option<PathBuf>) -> u8 {
             }
         };
     }
-    if args.first().map(String::as_str) == Some("sessions") {
-        return match sessions(&args[1..], root) {
+    if let Some(verb @ ("sessions" | "read")) = args.first().map(String::as_str) {
+        let r = if verb == "sessions" {
+            sessions(&args[1..], root)
+        } else {
+            read_state(&args[1..], root)
+        };
+        return match r {
             Ok(out) => {
                 println!("{out}");
                 0
             }
             Err(e) => {
-                eprintln!("baton-hook state sessions: {e}");
+                eprintln!("baton-hook state {verb}: {e}");
                 1
             }
         };
@@ -361,9 +371,11 @@ fn write(o: &Opts, store: &Store, leaf: &str) -> Result<Value, String> {
     Ok(out)
 }
 
-/// `state sessions`: the live sessions, normalised for `agent.sh sessions`. A file that can't be
-/// read is skipped and named on stderr; the rest are still listed.
-fn sessions(args: &[String], root: Option<PathBuf>) -> Result<String, String> {
+/// The readers' arguments: an optional `--context C`, and the contexts root.
+fn reader_args(
+    args: &[String],
+    root: Option<PathBuf>,
+) -> Result<(Option<String>, PathBuf), String> {
     let mut context = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -381,6 +393,55 @@ fn sessions(args: &[String], root: Option<PathBuf>) -> Result<String, String> {
     let root = root
         .or_else(baton_state::paths::contexts_root)
         .ok_or("neither XDG_STATE_HOME nor HOME is set")?;
+    Ok((context, root))
+}
+
+/// `state read`: each context's summary and task files, as written, for baton's scripts (the
+/// sweep, `agent.sh sessions`). One entry per context with a directory, or exactly one for
+/// `--context`. A missing `context.json` is `summary: null`. A file that can't be used is left
+/// out and listed in `unreadable` (`{file, error}`), except an older schema's, which is history
+/// (state.md, "Schema version").
+fn read_state(args: &[String], root: Option<PathBuf>) -> Result<String, String> {
+    use baton_state::read::{Context, ReadError};
+    let (context, root) = reader_args(args, root)?;
+    let names = match context {
+        Some(c) => vec![c],
+        None => baton_state::read::contexts(&root),
+    };
+    let mut out = Vec::new();
+    for name in names {
+        let c = Context::new(&root, &name);
+        let mut unreadable = Vec::new();
+        let mut skip = |p: &std::path::Path, e: ReadError| {
+            unreadable.push(json!({"file": p.display().to_string(), "error": e.to_string()}));
+        };
+        let summary = match c.summary() {
+            Ok(s) => Some(s),
+            Err(ReadError::Missing | ReadError::OlderSchema(_)) => None,
+            Err(e) => {
+                skip(&c.dir.join(baton_state::paths::SUMMARY), e);
+                None
+            }
+        };
+        let mut tasks = Vec::new();
+        for (p, r) in c.tasks() {
+            match r {
+                Ok(t) => tasks.push(t),
+                Err(ReadError::OlderSchema(_)) => {}
+                Err(e) => skip(&p, e),
+            }
+        }
+        out.push(
+            json!({"context": name, "summary": summary, "tasks": tasks, "unreadable": unreadable}),
+        );
+    }
+    serde_json::to_string(&out).map_err(|e| e.to_string())
+}
+
+/// `state sessions`: the live sessions, normalised for `agent.sh sessions`. A file that can't be
+/// read is skipped and named on stderr; the rest are still listed.
+fn sessions(args: &[String], root: Option<PathBuf>) -> Result<String, String> {
+    let (context, root) = reader_args(args, root)?;
     let (live, bad) =
         baton_state::read::live_sessions(&root, context.as_deref(), baton_state::pid_alive);
     for (p, e) in bad {
@@ -598,6 +659,74 @@ mod tests {
             })["waiting_for"],
             format!("question: {}…", "q".repeat(80))
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reads_summary_and_tasks() {
+        let dir = std::env::temp_dir().join(format!("baton-hook-read-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::new(&dir, "jbh").unwrap();
+        store
+            .update_task("jbh-1", true, |t| t.worktree = Some("/wt/jbh-1".into()))
+            .unwrap();
+        store
+            .update_task("jbh-2", true, |t| t.kind = "review".into())
+            .unwrap();
+        std::fs::write(store.task_path("bad"), "{").unwrap();
+        std::fs::write(
+            store.task_path("old"),
+            r#"{"schema":1,"leaf":"old","context":"jbh"}"#,
+        )
+        .unwrap();
+        let v: Value = serde_json::from_str(
+            &read_state(&a(&["--context", "jbh"]), Some(dir.clone())).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(v.as_array().unwrap().len(), 1);
+        assert_eq!(v[0]["context"], "jbh");
+        assert_eq!(v[0]["summary"], Value::Null);
+        let leaves: Vec<_> = v[0]["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["leaf"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(leaves, ["jbh-1", "jbh-2"]);
+        assert_eq!(v[0]["tasks"][0]["worktree"], "/wt/jbh-1");
+        assert_eq!(v[0]["tasks"][0]["schema"], 2);
+        let bad = &v[0]["unreadable"];
+        assert_eq!(
+            bad.as_array().unwrap().len(),
+            1,
+            "the old schema is not listed"
+        );
+        assert!(bad[0]["file"].as_str().unwrap().ends_with("tasks/bad.json"));
+        assert!(
+            bad[0]["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("does not parse")
+        );
+        store
+            .update_summary(|s| {
+                s.whoami = None;
+            })
+            .unwrap();
+        std::fs::create_dir_all(dir.join("other")).unwrap();
+        let v: Value = serde_json::from_str(&read_state(&[], Some(dir.clone())).unwrap()).unwrap();
+        assert_eq!(v[0]["context"], "jbh");
+        assert_eq!(v[0]["summary"]["context"], "jbh");
+        assert_eq!(
+            v[1],
+            json!({"context": "other", "summary": null, "tasks": [], "unreadable": []})
+        );
+        assert_eq!(
+            read_state(&a(&["--context", "none"]), Some(dir.clone())).unwrap(),
+            r#"[{"context":"none","summary":null,"tasks":[],"unreadable":[]}]"#
+        );
+        assert!(read_state(&a(&["--context", "Bad"]), Some(dir.clone())).is_err());
+        assert!(read_state(&a(&["extra"]), Some(dir.clone())).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

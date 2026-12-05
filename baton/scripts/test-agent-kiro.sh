@@ -68,6 +68,7 @@ cat >"$HOOKBIN/baton-hook" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
   *"state sessions"*) [ "${STUB_STATE_RC:-0}" = 0 ] || exit "$STUB_STATE_RC"; printf '%s\n' "${STUB_STATE:-[]}" ;;
+  *"state read"*) printf '%s\n' "${STUB_READ:-[]}" ;;
   *) exit 1 ;;
 esac
 STUB
@@ -262,7 +263,10 @@ S="$("$A" --context - sessions <<<"$CTX")"; RC=$?
 _eq "sessions → exit 0" "$RC" 0
 _eq "live leases only; title and directory from session.json; status unknown" \
     "$(jq -c 'sort_by(.id)' <<<"$S")" \
-    '[{"id":"sess_bare","name":null,"cwd":"","status":"unknown","waiting_for":null},{"id":"sess_live","name":"Fix it","cwd":"/w/x","status":"unknown","waiting_for":null}]'
+    '[{"id":"sess_bare","name":null,"cwd":"","status":"unknown","waiting_for":null,"leaf":null,"context":null},{"id":"sess_live","name":"Fix it","cwd":"/w/x","status":"unknown","waiting_for":null,"leaf":null,"context":null}]'
+_eq "a lease is placed on the task whose record's worktree holds its directory" \
+    "$(STUB_READ='[{"context":"k","tasks":[{"leaf":"k-1","worktree":"/w/x"}]}]' "$A" --context - sessions <<<"$CTX" | jq -c 'sort_by(.id) | map(.leaf)')" \
+    '[null,"k-1"]'
 export STUB_STATE='[{"id":"sess_live","name":"jbh-2","cwd":"/w/x","status":"waiting","waiting_for":"question: Which?"},{"id":"sess_st","cwd":"/w/y","status":"idle"}]'
 _eq "the state directory wins for a session both know; leases it lacks are added" \
     "$("$A" --context - sessions <<<"$CTX" | jq -c 'sort_by(.id) | map([.id, .status, .name])')" \
