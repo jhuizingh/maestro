@@ -137,11 +137,60 @@ BATON_TRACKER_CONFIG="{}"
 export BATON_TRACKER_CONFIG
 export BATON_TRACKER_LIB="$BACKEND_DIR"
 
+# WRITE-THROUGH. After a write verb succeeds, the task's file in baton's state directory
+# (references/state.md) is brought up to what the tracker shows now: its `tracker` part from `get`,
+# plus `decisions` after a decision verb and `branches` after a registry verb. Done here, once, so
+# every backend and every caller (skills, relay replay, a frontend's answer) gets it, and no
+# caller has to remember. The state is a view, not a record: a failed state write is reported on
+# stderr and never changes the verb's output or exit status. Without the baton-hook binary
+# `hooks/run` skips it silently. Skipped with no resolved context (nothing names the directory),
+# and when BATON_STATE_WRITE_THROUGH=off (tests that are not about it).
+_write_through() { # $1 = verb, $2 = the verb's output, then the verb's args
+  local verb="$1" out="$2"; shift 2
+  [ "${BATON_STATE_WRITE_THROUGH:-}" = off ] && return 0
+  [ -n "$CTX" ] || return 0
+  local cname leaf parts get dec="" br="" res
+  cname="$(printf '%s' "$CTX" | jq -r '.name // empty' 2>/dev/null)"
+  [ -n "$cname" ] || return 0
+  case "$verb" in
+    create) leaf="$(printf '%s' "$out" | tail -1 | tr -d '[:space:]')" ;;
+    *) leaf="${1:-}" ;;
+  esac
+  [ -n "$leaf" ] || return 0
+  get="$(bash "$BACKEND" get "$leaf" </dev/null 2>/dev/null)" || get=""
+  case "$verb" in
+    decide|reply|resolve) dec="$(bash "$BACKEND" decisions "$leaf" --all </dev/null 2>/dev/null)" || dec="" ;;
+    record-branch|update-branch|rename-branch) br="$(bash "$BACKEND" list-branches "$leaf" </dev/null 2>/dev/null)" || br="" ;;
+  esac
+  [ -n "$get$dec$br" ] || { echo "tracker: state write-through for $leaf skipped: could not read it back" >&2; return 0; }
+  parts=()
+  [ -n "$get" ] && parts+=(--tracker "$get")
+  [ -n "$dec" ] && parts+=(--decisions "$dec")
+  [ -n "$br" ] && parts+=(--branches "$br")
+  res="$("$HERE/../hooks/run" state observe </dev/null --context "$cname" --leaf "$leaf" "${parts[@]}" 2>&1 >/dev/null)" && return 0
+  # A binary older than this plugin has no `observe`: skipped silently, as with no binary at all.
+  # baton:doctor reports the stale binary; repeating it on every tracker write would be noise.
+  case "$res" in *"unknown state verb 'observe'"*) return 0 ;; esac
+  echo "tracker: state write-through for $leaf failed (the $verb itself succeeded): ${res:-no detail}" >&2
+  return 0
+}
+
+# Runs a write verb, then writes it through. Output and exit status are the verb's own.
+_write() { # $1 = verb, then its args
+  local verb="$1" out rc; shift
+  out="$(bash "$BACKEND" "$verb" "$@")"; rc=$?
+  [ -n "$out" ] && printf '%s\n' "$out"
+  [ "$rc" -eq 0 ] && _write_through "$verb" "$out" "$@"
+  return "$rc"
+}
+
+WRITE_VERBS=" create update claim close reopen label-add label-remove link note state record-branch update-branch rename-branch decide reply resolve "
+
 # RELAY MODE: a session that cannot push its tracker still applies each write locally, and also
 # records it on a relay branch for a machine that can push to apply. See tracker-relay.sh.
 RELAY="$HERE/tracker-relay.sh"
-case "$1" in
-  create|update|claim|close|reopen|label-add|label-remove|link|note|state|record-branch|update-branch|rename-branch|decide|reply|resolve)
+case "$WRITE_VERBS" in
+  *" $1 "*)
     if [ -x "$RELAY" ] && "$RELAY" active; then
       VERB="$1"; shift
       ARGS=()
@@ -167,11 +216,14 @@ case "$1" in
       OUT="$(bash "$BACKEND" "$VERB" ${ARGS[@]+"${ARGS[@]}"})"; RC=$?
       [ -n "$OUT" ] && printf '%s\n' "$OUT"
       if [ "$RC" -eq 0 ]; then
+        _write_through "$VERB" "$OUT" ${ARGS[@]+"${ARGS[@]}"}
         "$RELAY" record --tracker "$TRACKER_DIR" --result "$OUT" -- "$VERB" ${ARGS[@]+"${ARGS[@]}"} \
           || echo "tracker: WARNING this $VERB was applied locally but NOT relayed — it will be lost when this session ends" >&2
       fi
       exit "$RC"
     fi
+    _write "$@"
+    exit $?
     ;;
 esac
 

@@ -84,6 +84,16 @@ impl TrackerTask {
         self.labels.iter().any(|x| x == l)
     }
 
+    /// Active by what the tracker alone says (state.md, "context.json"): not closed, and
+    /// `in_progress`, or with a declared state, or labelled `needs-decision`. The rule's last
+    /// arm, local work on this machine, is the task file's `worktree`, not the tracker's.
+    pub fn active(&self) -> bool {
+        self.status != "closed"
+            && (self.status == "in_progress"
+                || self.declared().is_some()
+                || self.has_label("needs-decision"))
+    }
+
     /// The declared state's name (`waiting-on-me`, `paused`, …), if one is declared.
     pub fn declared(&self) -> Option<&str> {
         self.state
@@ -497,6 +507,21 @@ mod tests {
         assert_eq!(v["observed_at"], AT);
         assert_eq!(serde_json::from_value::<TrackerTask>(v).unwrap(), t);
         assert!(TrackerTask::from_get(&json!([]), AT).is_err());
+        let active = |g: Value| TrackerTask::from_get(&g, AT).unwrap().active();
+        assert!(active(json!({"title": "t", "status": "in_progress"})));
+        assert!(active(
+            json!({"title": "t", "status": "open", "labels": ["needs-decision"]})
+        ));
+        assert!(active(
+            json!({"title": "t", "status": "open", "state": {"state": "paused"}})
+        ));
+        assert!(!active(
+            json!({"title": "t", "status": "open", "labels": ["x"]})
+        ));
+        assert!(!active(
+            json!({"title": "t", "status": "closed", "labels": ["needs-decision"],
+                               "state": {"state": "done-pending-cleanup"}})
+        ));
         assert!(
             TrackerTask::from_get(&json!({"status": "open"}), AT).is_err(),
             "no title"

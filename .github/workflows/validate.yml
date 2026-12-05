@@ -132,6 +132,10 @@ jobs:
       #
       # Hermetic: the tests stub `bd`, so this job needs no beads install and never touches a
       # real tracker or the network.
+      # The state write-through tests run the real baton-hook binary, built from this checkout.
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
       - name: tracker.sh dispatch, normalization and the registry fold
         run: bash baton/scripts/test-tracker.sh
 
