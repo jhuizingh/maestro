@@ -84,7 +84,7 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect) {
         tab(View::Tasks, "t Tasks"),
         tab(
             View::Decisions,
-            &format!("d Decisions ({})", app.open_decisions()),
+            &format!("d Decisions ({})", app.decision_count(None).short()),
         ),
         tab(
             View::Sessions,
@@ -281,6 +281,16 @@ fn list_title(name: &str, shown: usize, total: usize, flt: &Filter) -> String {
         format!(" {name} ({shown}/{total}) · /{} ", flt.query)
     } else {
         format!(" {name} ({total}) ")
+    }
+}
+
+/// The Decisions list's title: as [`list_title`], but naming answered ones as the tab does.
+fn decisions_title(app: &App, name: &str, shown: usize) -> String {
+    let n = app.decision_count(None);
+    if app.dfilter.is_on() {
+        list_title(name, shown, n.total(), &app.dfilter)
+    } else {
+        format!(" {name} ({}) ", n.label())
     }
 }
 
@@ -520,12 +530,7 @@ fn draw_contexts(f: &mut Frame, app: &App, area: Rect) {
                 } else {
                     theme::muted()
                 }),
-                Cell::from(
-                    ts.iter()
-                        .map(|t| t.open_decisions().count())
-                        .sum::<usize>()
-                        .to_string(),
-                ),
+                Cell::from(app.decision_count(Some(&c.name)).label()),
                 Cell::from(c.counts.sessions.to_string()),
             ])
         })
@@ -535,7 +540,7 @@ fn draw_contexts(f: &mut Frame, app: &App, area: Rect) {
         Constraint::Min(16),
         Constraint::Length(11),
         Constraint::Length(9),
-        Constraint::Length(10),
+        Constraint::Length(20),
         Constraint::Length(9),
     ];
     let header = Row::new(["", "context", "tasks", "need you", "decisions", "sessions"])
@@ -1013,7 +1018,7 @@ fn draw_list_column(f: &mut Frame, app: &App, area: Rect, focused: bool) {
                 View::Decisions,
                 format!("Decisions · {}", scope_label(app)),
             );
-            let title = list_title(&name, ds.len(), app.decisions().len(), &app.dfilter);
+            let title = decisions_title(app, &name, ds.len());
             let (items, at) = decision_list(app, &ds, app.dsel);
             (items, at, title)
         }
@@ -1063,7 +1068,7 @@ fn draw_decisions(f: &mut Frame, app: &App, area: Rect) {
             .block(
                 Block::bordered()
                     .border_style(theme::border(true))
-                    .title(list_title(&name, ds.len(), total, &app.dfilter)),
+                    .title(decisions_title(app, &name, ds.len())),
             )
             .highlight_style(theme::selected()),
         left,
@@ -1473,6 +1478,27 @@ mod tests {
         app.sorting = true;
         let s = screen(&mut app, 160);
         assert!(s.contains("sort: [t]ask [q]uestion [s]tate [a]ge"), "{s}");
+    }
+
+    /// An answered decision is listed, so the tab and the list title both name it.
+    #[test]
+    fn decisions_tab_and_title_agree_on_answered_ones() {
+        use crate::model::{Decision, DecisionStatus};
+        let mut app = fix();
+        let mut t = jt("ctx-1");
+        t.decisions = vec![Decision {
+            status: DecisionStatus::Answered,
+            ..Default::default()
+        }];
+        app.m.tasks = vec![t];
+        app.load();
+        app.view = View::Decisions;
+        let s = screen(&mut app, 160);
+        assert!(s.contains("d Decisions (0 +1 answered)"), "{s}");
+        assert!(
+            s.contains("Decisions · all contexts (0 open · 1 answered)"),
+            "{s}"
+        );
     }
 
     #[test]

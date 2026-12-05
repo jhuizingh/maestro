@@ -765,12 +765,26 @@ impl App {
         v
     }
 
-    /// Decisions waiting on you, across the scope (answered ones wait on the orchestrator).
-    pub fn open_decisions(&self) -> usize {
-        self.decisions()
+    /// The Decisions view's rows, counted: in the scope, or in context `ctx` when given, under
+    /// the mine/everyone setting. The one definition the tab, list title and picker all use.
+    pub fn decision_count(&self, ctx: Option<&str>) -> DecisionCount {
+        self.snap
+            .tasks
             .iter()
-            .filter(|r| r.decision.status == DecisionStatus::Open)
-            .count()
+            .filter(|t| self.shown_to_you(t))
+            .filter(|t| match ctx {
+                Some(c) => t.context == c,
+                None => self.in_scope(Some(&t.context)),
+            })
+            .flat_map(|t| &t.decisions)
+            .fold(DecisionCount::default(), |mut n, d| {
+                if d.status == DecisionStatus::Open {
+                    n.open += 1;
+                } else {
+                    n.answered += 1;
+                }
+                n
+            })
     }
 
     /// Tasks needing you outside the scope (always 0 in all-contexts mode).
@@ -2047,6 +2061,38 @@ pub fn run(
     res
 }
 
+/// Unresolved decisions, split by who owes the next move. Every row of the Decisions view is
+/// one of the two, so `total()` always equals the rows listed under the same scope and owner.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct DecisionCount {
+    /// Waiting on you.
+    pub open: usize,
+    /// You replied; waiting on the orchestrator to resolve it (or to reopen it).
+    pub answered: usize,
+}
+
+impl DecisionCount {
+    pub fn total(&self) -> usize {
+        self.open + self.answered
+    }
+
+    /// `3`, or `0 open · 1 answered` when some are answered, so the number never hides a row.
+    pub fn label(&self) -> String {
+        match self.answered {
+            0 => self.open.to_string(),
+            a => format!("{} open · {a} answered", self.open),
+        }
+    }
+
+    /// [`Self::label`] for the header tab, where width is short: `0 +1 answered`.
+    pub fn short(&self) -> String {
+        match self.answered {
+            0 => self.open.to_string(),
+            a => format!("{} +{a} answered", self.open),
+        }
+    }
+}
+
 /// A Decisions view row: one decision and the task posing it.
 #[derive(Clone, Copy)]
 pub struct DecisionRow<'a> {
@@ -3173,6 +3219,67 @@ pub mod tests {
         ]);
         app.load();
         app
+    }
+
+    /// The decision count is the rows the list shows, whatever the scope and owner setting.
+    #[test]
+    fn decision_count_matches_the_listed_rows() {
+        use crate::model::{Decision, DecisionStatus::*};
+        let mut app = owned_app();
+        let d = |s| Decision {
+            status: s,
+            ..Default::default()
+        };
+        let set = |app: &mut Fix, id: &str, ds: Vec<Decision>| {
+            let t = app.m.tasks.iter_mut().find(|t| t.task.id == id).unwrap();
+            t.decisions = ds;
+        };
+        set(&mut app, "a-1", vec![d(Open)]);
+        // Answered but unresolved: listed, so counted, but not as open.
+        set(&mut app, "b-1", vec![d(Answered)]);
+        set(&mut app, "b-2", vec![d(Open), d(Answered)]);
+        // Someone else's: hidden under mine, along with its decision.
+        set(&mut app, "a-theirs", vec![d(Answered)]);
+        // A closed task still holding an unresolved decision is listed and counted.
+        set(&mut app, "a-mine", vec![d(Answered)]);
+        app.m
+            .tasks
+            .iter_mut()
+            .find(|t| t.task.id == "a-mine")
+            .unwrap()
+            .task
+            .status = "closed".into();
+        app.load();
+        let agree = |app: &App| {
+            let n = app.decision_count(None);
+            assert_eq!(n.total(), app.decisions().len(), "{:?}", app.scope);
+            assert_eq!(n.total(), app.visible_decisions().len());
+            n
+        };
+        let n = agree(&app);
+        assert_eq!((n.open, n.answered), (2, 3));
+        assert_eq!(n.label(), "2 open · 3 answered");
+        assert_eq!(n.short(), "2 +3 answered");
+        assert_eq!(
+            app.decision_count(Some("beta")).label(),
+            "1 open · 2 answered"
+        );
+        app.toggle_everyone();
+        assert_eq!(agree(&app).answered, 4);
+        assert_eq!(app.decision_count(Some("alpha")).total(), 3);
+        app.toggle_everyone();
+        app.set_scope(Scope::One("alpha".into()));
+        assert_eq!(agree(&app).label(), "1 open · 1 answered");
+        app.set_scope(Scope::One("beta".into()));
+        agree(&app);
+        // Only open ones: the plain number, as before.
+        set(&mut app, "b-1", vec![]);
+        set(&mut app, "b-2", vec![d(Open)]);
+        app.load();
+        assert_eq!(
+            (agree(&app).label(), app.decision_count(None).short()),
+            ("1".into(), "1".into())
+        );
     }
 
     #[test]
