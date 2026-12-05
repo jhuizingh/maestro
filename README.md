@@ -25,7 +25,7 @@ installs none of them.
 
 | Tool | What it does |
 |------|--------------|
-| [**fermata**](./fermata) | A terminal dashboard (Rust, ratatui) for one-orchestrator, many-workers work: every in-flight baton task across contexts, sorted by what is waiting on you, with PRs, checks, sessions, history and transcripts, and an input bar for answering decisions without switching sessions. Reads baton through its tracker seam, and its sessions (Claude Code and kiro) from baton's state directory. Can serve the same data and actions to other frontends over a [local HTTP API](./fermata/API.md). See its [design doc](./fermata/DESIGN.md). |
+| [**fermata**](./fermata) | A terminal dashboard (Rust, ratatui) for one-orchestrator, many-workers work: every in-flight baton task across contexts, sorted by what is waiting on you, with PRs, checks, sessions, history and transcripts, and an input bar for answering decisions without switching sessions. A frontend for baton: it reads everything it shows (tasks, decisions, PRs, sessions for Claude Code and kiro) from baton's state directory, never the tracker or the forge, and acts through baton's `frontend.sh`, so it keeps working offline, showing each view's age. Can serve the same data and actions to other frontends over a [local HTTP API](./fermata/API.md). See its [design doc](./fermata/DESIGN.md). |
 
 ## 🎼 What it looks like
 
@@ -126,7 +126,7 @@ The tools build from source with their own toolchain. For fermata, see
 cargo install --locked --git https://github.com/<you>/maestro fermata
 ```
 
-fermata reads its sessions from baton's state directory, which `baton-hook` writes. The old
+fermata reads everything it shows from baton's state directory, which `baton-hook` writes, and calls baton's `frontend.sh` for the rest. The old
 `fermata` plugin's hooks are retired: `claude plugins uninstall fermata@maestro` removes them.
 
 baton's hooks run in a binary too, `baton-hook` (see

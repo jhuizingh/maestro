@@ -132,6 +132,10 @@ jobs:
       #
       # Hermetic: the tests stub `bd`, so this job needs no beads install and never touches a
       # real tracker or the network.
+      # The state write-through tests run the real baton-hook binary, built from this checkout.
+      - name: Install Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
       - name: tracker.sh dispatch, normalization and the registry fold
         run: bash baton/scripts/test-tracker.sh
 
@@ -361,6 +365,20 @@ jobs:
         run: |
           git config --global init.defaultBranch main
           bash baton/scripts/test-forge.sh
+
+  frontend:
+    name: Frontend command
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # scripts/frontend.sh is the only baton surface a frontend calls (references/frontend.md).
+      # These tests pin its versioned verb list against the dispatch and the reference, context
+      # resolution by name (an unknown name is 5, never the caller's cwd context), each write's
+      # pass-through to the tracker seam with its 3/4 exit statuses, decide's retry safety, and
+      # the refresh rate limit. The seams behind it are stubs.
+      - name: frontend.sh verbs, version and refresh throttle
+        run: bash baton/scripts/test-frontend.sh
 
   json-reemit:
     name: JSON re-emit

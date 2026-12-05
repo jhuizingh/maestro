@@ -10,7 +10,7 @@ has to implement. Read it before adding a verb, a backend, or a caller. It is th
 the tracker seam ([tracker.md](./tracker.md)), on purpose.
 
 ```
-  skills, scripts, hooks, shell/baton.zsh, fermata
+  skills, scripts, hooks, shell/baton.zsh, frontend.sh (for fermata)
           │
           │  agent.sh <verb> …                  ← the only thing callers may use
           ▼
