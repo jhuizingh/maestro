@@ -181,6 +181,14 @@ always starts on mine.
   Open ones need you. An answered one stays listed, dimmed, as "answered N ago, waiting on the
   orchestrator" (yellow after 30 minutes) until the orchestrator resolves it. Number keys pick an
   option; `a` types a free-form answer; `Q` asks a question instead.
+  **The count is the rows.** One definition (`App::decision_count`) counts the decisions the
+  list would show under the same scope and mine/everyone setting, split into open (waiting on
+  you) and answered (waiting on the orchestrator), and the tab, the list title and the context
+  picker all use it. With none answered it is a plain number; otherwise the tab reads
+  `d Decisions (0 +1 answered)` and the list title and picker `0 open · 1 answered`. A count
+  never disagrees with the rows below it: an answer can be a reply about something else, so an
+  answered decision is not proof you no longer owe one, and hiding it from the count hid exactly
+  that case.
 - **Sessions.** ccmon parity: status, repo, branch, tool, age and calls, now with the task each
   session belongs to, grouped by context like the other lists. Keys as in ccmon: jump, quick reply, send prompt, log view, describe, close,
   reopen, snapshot and restore. Each row starts with an **index key**, tmux choose-tree style:
