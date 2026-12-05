@@ -148,13 +148,12 @@ _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 [ -d "$_DEV/scripts" ] && { _IV="$(jq -r '.version // empty' "$BATON/.claude-plugin/plugin.json" 2>/dev/null)"; [ "$(printf '%s\n' "$_IV" "$(jq -r '.version // empty' "$_DEV/.claude-plugin/plugin.json" 2>/dev/null)" | sort -V | head -1)" = "$_IV" ]; } && BATON="$_DEV"
 [ -d "$BATON/scripts" ] || { echo "baton: cannot locate plugin scripts (set CLAUDE_PLUGIN_ROOT or install the plugin)" >&2; exit 1; }
 TS="$BATON/scripts/tracker-sync.sh"
-# The state directory (references/state.md): the change's identity, for readers. Best-effort.
-CHG="$("$FORGE" change-get "$BR" 2>/dev/null)" || CHG=""
+# The state directory (references/state.md): the step, for readers. Best-effort. The change
+# itself reaches the task file's branches through the registry entry above.
 CNAME="$(jq -r .name <<<"$CTX")"
-if [ -n "$LEAF" ] && [ -n "$CHG" ]; then
+if [ -n "$LEAF" ]; then
   "$BATON/hooks/run" state write --context "$CNAME" --leaf "$LEAF" \
     --step pr --detail "opened #$PR_NUM" \
-    --change "$(jq -c --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{forge, repo, number, url, opened_at: $t}' <<<"$CHG")" \
     >/dev/null || echo "baton:pr: could not write the state directory (carrying on)"
 fi
 [ -n "$LEAF" ] && [ -x "$TS" ] && "$TS" push

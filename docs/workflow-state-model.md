@@ -251,7 +251,7 @@ The derived workflow state is written into the state directory's `tasks/<leaf>.j
 
 ```json
 {
-  "schema": 1, "leaf": "ctx-42", "title": "…", "driver": "pat",
+  "schema": 2, "leaf": "ctx-42", "tracker": {"title": "…", "assignee": "pat", …},
   "last_activity": {"at": "…", "what": "session: tool call", "source": "hook"},
   "workflow": {
     "phase": "in-review", "ball": "reviewer", "who": ["sam"], "until": null,
@@ -280,13 +280,13 @@ The derived workflow state is written into the state directory's `tasks/<leaf>.j
 - **`last_activity`** is the newest activity of any kind on the task (a session event, a
   lifecycle step, a tracker or PR change seen on refresh), with what it was. Readers show it as a
   column, and the `stalled` flag is computed from it (`jbh-2t9p`).
-- **The title is the only descriptive tracker field copied**, for display. Descriptions, notes and
-  decisions stay in the tracker, and readers that want them go through `tracker.sh`. This
-  supersedes the earlier "no tracker facts in the directory" recommendation: the facts the phase
-  is derived from have to sit next to it, or the state can't be audited.
-- **Machine-local by design.** The directory holds tasks with a worktree or session on this
-  machine. A team-wide view (others' tasks) comes from the tracker and the forge, with the same
-  pure function computing phase and ball for those tasks.
+- **The tracker's view of each task is copied in** (schema 2): its record, decisions and
+  branches, each dated with `observed_at`, so a reader needs no tracker of its own. This
+  supersedes both the earlier "no tracker facts in the directory" recommendation and schema 1's
+  "only the title" rule: the facts the phase is derived from have to sit next to it, or the state
+  can't be audited.
+- **Every active task of the context**, not only those with a worktree or session on this
+  machine, has a task file (state.md, `context.json`); sessions stay machine-local.
 
 ## Transitions are tracked
 

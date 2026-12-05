@@ -3,6 +3,7 @@
 //! Every struct keeps the fields it doesn't know in `extra`, so a write by this version never
 //! drops a field a newer writer of the same schema added.
 
+use crate::observed::{BranchEntry, Decision, Observed, TrackerTask};
 use crate::text;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -15,18 +16,6 @@ pub struct Activity {
     pub what: String,
     /// As in events: `hook:<agent>`, `skill:<name>` or `refresh`.
     pub source: String,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-/// The change request baton opened or adopted: its identity only.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Change {
-    pub forge: String,
-    pub repo: String,
-    pub number: u64,
-    pub url: String,
-    pub opened_at: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -67,13 +56,16 @@ pub struct Task {
     pub context: String,
     /// `task` or `review`.
     pub kind: String,
-    pub title: String,
-    pub driver: Option<String>,
-    pub agent: String,
+    /// The `agent.type` that owns the worktree; none without local work.
+    pub agent: Option<String>,
     pub repo: Option<String>,
     pub branch: Option<String>,
+    /// Set means the task has local work on this machine.
     pub worktree: Option<String>,
-    pub change: Option<Change>,
+    /// The task as the tracker holds it; none until observed.
+    pub tracker: Option<TrackerTask>,
+    pub decisions: Option<Observed<Decision>>,
+    pub branches: Option<Observed<BranchEntry>>,
     pub last_prompt: Option<String>,
     pub last_message: Option<String>,
     pub last_tool: Option<String>,
@@ -93,13 +85,13 @@ impl Task {
             leaf: leaf.into(),
             context: context.into(),
             kind: "task".into(),
-            title: String::new(),
-            driver: None,
-            agent: String::new(),
+            agent: None,
             repo: None,
             branch: None,
             worktree: None,
-            change: None,
+            tracker: None,
+            decisions: None,
+            branches: None,
             last_prompt: None,
             last_message: None,
             last_tool: None,
@@ -308,7 +300,7 @@ pub struct Event {
     pub fields: Map<String, Value>,
 }
 
-/// The event kinds of schema 1, with their own fields (state.md, the kinds table).
+/// The event kinds of schema 2, with their own fields (state.md, the kinds table).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Body {
@@ -422,7 +414,7 @@ mod tests {
 
     #[test]
     fn task_round_trips_and_keeps_unknown_fields() {
-        let mut t = Task::new("jbh-1", "jbh", "2026-12-03T18:10:00Z", "skill:start");
+        let mut t = Task::new("wk-1", "work", "2026-12-03T18:10:00Z", "skill:start");
         t.extra.insert("future".into(), json!({"x": 1}));
         let v = serde_json::to_value(&t).unwrap();
         for k in [
@@ -430,13 +422,13 @@ mod tests {
             "leaf",
             "context",
             "kind",
-            "title",
-            "driver",
             "agent",
             "repo",
             "branch",
             "worktree",
-            "change",
+            "tracker",
+            "decisions",
+            "branches",
             "last_prompt",
             "last_message",
             "last_tool",
@@ -455,8 +447,8 @@ mod tests {
     #[test]
     fn session_matches_the_contract_example() {
         let v = json!({
-          "schema": 1, "session_id": "9a1c", "agent": "claude-code", "role": "worker",
-          "leaf": "jbh-ljp4.1", "context": "jbh", "pid": 41234, "launch_dir": "/w", "cwd": "/w",
+          "schema": 2, "session_id": "9a1c", "agent": "claude-code", "role": "worker",
+          "leaf": "wk-12.3", "context": "work", "pid": 41234, "launch_dir": "/w", "cwd": "/w",
           "branch": "b", "tmux": {"session": "s", "window": "0", "pane": "0", "pane_id": "%17"},
           "status": "needs_input",
           "waiting": {"kind": "question", "text": "Which layout?", "since": "2026-12-03T20:10:00Z"},
@@ -495,13 +487,13 @@ mod tests {
             "2026-12-03T18:10:00Z",
             "hook:claude-code",
             Some("s1"),
-            Some("jbh-1"),
+            Some("wk-1"),
         );
         let line = serde_json::to_string(&e).unwrap();
         let v: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(v["kind"], "prompt");
         assert_eq!(v["text"], "hi");
-        assert_eq!(v["schema"], 1);
+        assert_eq!(v["schema"], crate::SCHEMA);
         let back: Event = serde_json::from_str(&line).unwrap();
         assert_eq!(
             back.body(),
@@ -525,7 +517,7 @@ mod tests {
         );
         assert!(v["leaf"].is_null() && v["session_id"].is_null());
 
-        let unknown: Event = serde_json::from_value(json!({"schema": 1, "kind": "later",
+        let unknown: Event = serde_json::from_value(json!({"schema": 2, "kind": "later",
             "at": "t", "source": "s", "session_id": null, "leaf": null, "x": 1}))
         .unwrap();
         assert!(unknown.body().is_none());

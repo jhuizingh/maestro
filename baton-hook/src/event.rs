@@ -432,9 +432,10 @@ pub fn apply(
         && let Some(what) = activity
     {
         store.update_task(leaf, true, |t| {
-            if t.agent.is_empty() {
-                // Created by the hook, before baton:start wrote it: fill what the worktree says.
-                t.agent = agent.name().into();
+            if t.agent.is_none() {
+                // Created by the hook, before baton:start wrote it (or by the tracker owner, with
+                // no local work yet): fill what the worktree says.
+                t.agent = Some(agent.name().into());
                 t.kind = who.kind.clone();
                 t.branch = t.branch.take().or_else(|| who.branch.clone());
                 t.worktree = t.worktree.take().or_else(|| who.worktree.clone());
@@ -876,8 +877,12 @@ mod tests {
         assert_eq!(s.transcript.unwrap()["path"], "/t/s1.jsonl");
         let t = w.task("jbh-1");
         assert_eq!(
-            (t.agent.as_str(), t.branch.as_deref(), t.worktree.as_deref()),
-            ("claude-code", Some("jbh-1-x"), Some("/wt/jbh-1"))
+            (
+                t.agent.as_deref(),
+                t.branch.as_deref(),
+                t.worktree.as_deref()
+            ),
+            (Some("claude-code"), Some("jbh-1-x"), Some("/wt/jbh-1"))
         );
         assert_eq!(t.last_activity.what, "session start");
 

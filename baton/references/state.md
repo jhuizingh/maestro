@@ -1,53 +1,65 @@
 # The baton state directory
 
-baton keeps the **live, machine-local** state of its tasks and sessions in a directory of plain
-files. Agent hooks write what each session is doing; baton's lifecycle skills write what each task
-is doing. Readers (fermata, a statusline, a menu-bar app, anything) watch the directory and render
-it. They never open an agent's own files, and they never call into baton to do it.
+baton keeps everything a frontend shows in a directory of plain files: the tasks of each context
+as the tracker last showed them, their branches and change requests as the forge last showed
+them, the questions waiting on the user, and the live state of every agent session on this
+machine. Readers (fermata, a statusline, a menu-bar app, anything) watch the directory and render
+it. **They never call the tracker or the forge, and never open an agent's own files.** Anything a
+reader does on the user's behalf (answer a decision, ask for a refresh) goes through baton, never
+through `tracker.sh`, `forge.sh` or the backends' own tools.
 
 This file is the contract: where the directory is, what is in it, the shape of every file, how
 writers write and how readers read. **The format is the seam**: a reader written against this file
-works whatever agent produced the state, which is the point (`docs/kiro-agent-plan.md` §4.1).
+works whatever tracker, forge and agent produced the state.
 
 ```
- Claude Code hooks ─┐                          baton skills: start · resume · pr · finish · cleanup
- kiro hooks ────────┤                                         │
-                    ▼                                         ▼
-          baton-hook <agent> event              baton-hook state write …
-          (the agent's payload decoded here,    (lifecycle facts)
-           and nowhere else)                                  │
-                    └──────────────┬──────────────────────────┘
-                                   ▼
+ tracker + forge reads ─┐                       Claude Code hooks ─┐    baton skills: start ·
+                        │                       kiro hooks ────────┤    resume · pr · finish ·
+                        │                                          │    cleanup
+                        ▼                                          ▼            ▼
+                 baton-state Store                   baton-hook <agent> event   baton-hook state write
+                 (tracker parts, summary)            (the agent's payload        (lifecycle facts)
+                        │                             decoded here, nowhere else)     │
+                        └──────────────────┬───────────────────┴──────────────────────┘
+                                           ▼
         ${XDG_STATE_HOME:-~/.local/state}/baton/contexts/<context>/    ← THIS CONTRACT
-          tasks/<leaf>.json          current state of each task with local work
+          context.json               the context: who you are, counts, the active tasks
+          tasks/<leaf>.json          each active task: tracker record, questions, branches, local work
           sessions/<session>.json    each session: home (no leaf) or worker (leaf)
           events/<leaf>.jsonl        append-only history of a task
           events/_home.jsonl         append-only history of the home sessions
-                                   ▼
+                                             ▼
         readers: fermata, statuslines, anything — watch and render
 ```
 
-**Status.** Written since baton 0.38.0 (phases 4b and 4d). The writer is the `baton-state` library
-(`baton-state/` at the repo root), used by `baton-hook`: `baton-hook claude-code event` for the
-session hooks, and `baton-hook state write | remove | prune` for the lifecycle skills. kiro sessions
-write nothing yet: their decoder is phase 4f. fermata (0.4.0 on) is the first reader (phase 4e),
-reading through the same library. baton's own reader is `baton-hook state sessions`, which
-`agent.sh sessions` and the sweep use (since 0.41.0). Where this file says "the writer", it means
-that library; a writer in any other language has to follow the same rules.
+**Status.** Schema 2. The writer is the `baton-state` library (`baton-state/` at the repo root),
+used by `baton-hook`: `baton-hook claude-code event` for the session hooks, and `baton-hook state
+…` for everything else. kiro sessions write nothing yet: their decoder is phase 4f. fermata is a
+reader, through the same library. baton's own reader is `baton-hook state sessions`, which
+`agent.sh sessions` and the sweep use. Where this file says "the writer", it means that library; a
+writer in any other language has to follow the same rules.
+
+Schema 2 makes baton the owner of the tracker for its readers: the tracker's view of each task,
+its questions and its branches are copied in, so a reader needs nothing else. A part no writer has
+filled in yet is `null` ("never observed", below).
 
 ## What belongs here, and what doesn't
 
-| here (live, local) | not here |
+| here | not here |
 |---|---|
-| which sessions are running, where (pane, process), and what each is doing | the task's description, notes and decisions: the **tracker** owns them (`tracker.md`) |
-| the last prompt, last message, last tool, open question or permission | full transcripts: they stay in the agent's own store (an optional pointer is allowed, below) |
-| lifecycle facts baton's skills observed (branch, worktree, the change request it opened) | anything about other machines or other people's tasks |
-| the derived workflow state and the dated inputs it came from | configuration: that is `context.yaml` |
+| each active task's tracker record: title, status, priority, assignee, parent, labels, declared state, text | tasks that are neither active nor worked on here (they are counted, not listed) |
+| the task's decisions, open, answered and resolved, with options, recommendation and replies | anything the tracker doesn't hold: a reader never adds its own records |
+| the task's branches from the registry, and each change request's observed state and checks | full transcripts: they stay in the agent's own store (an optional pointer is allowed, below) |
+| the context's summary: who you are, the counts, the list of active tasks | configuration: that is `context.yaml` |
+| which sessions are running here, where (pane, process), and what each is doing | other machines' sessions |
+| the last prompt, last message, last tool, open question or permission | |
+| the derived workflow state and the dated inputs it came from | |
 | history of turns, questions, workers and transitions | |
 
-The tracker is the durable, shared record; this directory is what is happening on this machine
-right now. **The title is the only descriptive tracker field copied in**, for display. A reader
-joins the two by leaf id, reading the tracker through `tracker.sh` as it does today.
+The tracker stays the durable, shared record and the only place a write goes; these files are a
+**projection** of it, dated. Every part copied from the tracker or the forge carries the time it
+was observed (`observed_at`), so a reader shows how old it is rather than presenting it as now. A
+reader with no tracker on its PATH and no network still shows everything here, with its age.
 
 ## Where it is
 
@@ -58,14 +70,14 @@ ${XDG_STATE_HOME:-$HOME/.local/state}/baton/contexts/<context>/
 - `<context>` is the context's `name` from `context.yaml`. The schema restricts it to
   `^[a-z0-9][a-z0-9-]*$`, so it is used as a directory name as is.
 - A reader lists `contexts/` to find every context with state on this machine. A context directory
-  with nothing in it means "no live state", not an error.
+  with nothing in it means "no state", not an error.
 - **Other names under `baton/` are not part of this contract.** `baton/hook/` (the once-per-session
   markers of `baton-hook` and its `hooks/run` shim) already lives there; that is why contexts sit one level down
   rather than directly under `baton/`.
 - A writer and a reader must resolve `XDG_STATE_HOME` the same way. A reader started by launchd or
   systemd should be given the user's `XDG_STATE_HOME` if it is set at all.
-- Directories are created by the writer on first use, mode `0700`; files are `0600`. Prompts and
-  messages can carry anything a user typed.
+- Directories are created by the writer on first use, mode `0700`; files are `0600`. Prompts,
+  messages and task text can carry anything a user typed.
 - Nothing is written for a session that belongs to no context (an agent session outside any baton
   workspace or worktree).
 
@@ -74,49 +86,70 @@ ${XDG_STATE_HOME:-$HOME/.local/state}/baton/contexts/<context>/
 Ids come from trackers and agents, so they are encoded before they become file names:
 
 - **encode(id)**: every byte outside `A-Z a-z 0-9 . -` is written `%XX` (upper-case hex), and a
-  leading `.` is written `%2E`. `_` and `%` are therefore always encoded. `jbh-ljp4.1` stays
-  `jbh-ljp4.1`; `DOT/1234` becomes `DOT%2F1234`.
+  leading `.` is written `%2E`. `_` and `%` are therefore always encoded. `wk-12.3` stays
+  `wk-12.3`; `DOT/1234` becomes `DOT%2F1234`.
 - **A name starting with `_` is never an encoded id**, so baton reserves those names for itself
   (`events/_home.jsonl`).
 - **A name starting with `.` is never a state file.** Writers use dot names for temporary files and
   locks, and readers skip them.
 - **The id inside the file is authoritative.** A reader takes `leaf` or `session_id` from the
   content and never decodes a file name to learn it.
+- `context.json` sits in the context directory itself, beside the three subdirectories, and is the
+  only file there.
 
 ## Rules every file follows
 
 ### Schema version
 
-Every JSON file, and every line of every `.jsonl` file, carries `"schema": 1` as an integer.
+Every JSON file, and every line of every `.jsonl` file, carries `"schema": 2` as an integer.
 
 - **Within a version, fields are only ever added.** A field is never removed, renamed or given a
-  new meaning, and the value sets of the enumerations below only grow. This is the rule fermata's
-  `/v1` API already follows.
+  new meaning, and the value sets of the enumerations below only grow.
 - **Readers ignore fields they don't know**, and treat an enumeration value they don't know as
   `unknown` (for `status`, the reader shows it as text and assumes nothing).
 - An incompatible change is a new number. A reader that meets a `schema` higher than it supports
   skips that file or line, says so once, and carries on with the rest. A writer never writes two
   versions of one file side by side.
+- **An older `schema` is not read.** A file or line from an older version is skipped without a
+  report: it is history from before an upgrade. A writer that finds an older snapshot replaces it
+  with a new one, and pruning (below) deletes the rest. Nothing migrates one version to the next.
 - Every field listed below is always present unless the table says *optional*. "Optional" means
   the key may be missing; a reader treats a missing key and `null` alike.
 
 ### Times and text
 
 - Times are RFC 3339 UTC strings with a `Z` and second precision or finer:
-  `2026-12-03T18:08:05Z`.
-- Free text (prompts, messages, question text) is stored as written, capped at **16 KiB** of UTF-8
-  (cut on a character boundary). A capped value is accompanied by `"<field>_truncated": true`.
-  Readers render the text as text: it is never markup, a command or an instruction.
+  `2026-12-03T18:08:05Z`. A date-only value (`until` on a parked branch) is `YYYY-MM-DD`, as the
+  tracker holds it.
+- Free text (prompts, messages, question text, task text) is stored as written, capped at
+  **16 KiB** of UTF-8 (cut on a character boundary). A capped value is accompanied by
+  `"<field>_truncated": true` in the same object. Where the end of a text matters more than its
+  start (`last_message`, a task's `notes`), the end is kept. Readers render the text as text: it
+  is never markup, a command or an instruction.
 
-### Writing a snapshot file (`tasks/`, `sessions/`)
+### Observed parts
+
+A part copied from the tracker or the forge is an object carrying **`observed_at`**: when baton
+read that source. It is the time of the read, not of the source's last change (the tracker's own
+`updated_at` is in the record for that).
+
+- **`null` means never observed** on this machine; a reader says "not read yet", not "none".
+  An observed empty list (`"items": []`) means the source was read and had nothing.
+- A failed read leaves the last good part, and its `observed_at`, as they were. A reader works out
+  staleness from `observed_at` alone and never needs to be told a read failed.
+- Each part is written whole: a writer replaces the part, never merges into it, so a reader never
+  sees half of one read and half of another.
+
+### Writing a snapshot file (`context.json`, `tasks/`, `sessions/`)
 
 1. Take the file's lock: an advisory exclusive `flock` on `.<name>.lock` beside it (created if
    missing, never deleted while the directory exists).
 2. Read the current file, if any, and change only the fields this write owns (below). A writer
    that finds a file with a higher `schema` than it supports leaves it alone and reports it.
 3. **If nothing a reader shows changed, stop.** A file is rewritten only when a value changes, so a
-   watcher wakes only for real changes. `last_activity` and `updated_at` are coalesced: a write
-   whose only change is to them happens at most once a minute.
+   watcher wakes only for real changes. The stamps (`updated_at`, `last_activity` and every
+   `observed_at`) are coalesced: a write whose only change is to them happens at most once a
+   minute.
 4. Write the whole new document to `.<name>.tmp.<pid>.<random>` in the same directory, then
    `rename` it over `<name>`. A watcher never sees a half-written file.
 5. Release the lock.
@@ -135,74 +168,219 @@ are atomic); the file is bad, and the reader reports it and keeps its last good 
   doesn't parse is skipped and reported.
 - **Write order.** A hook appends its event lines *before* it rewrites the snapshots they
   explain. A reader woken by a snapshot change (a dialog closed, a question opened) therefore
-  finds the `answer` or `question` lines behind it already in the log. (Writers before baton
-  0.40.0 appended after.)
+  finds the `answer` or `question` lines behind it already in the log.
 - A reader that acts on lines once should key what it has read by the file's identity (device
   and inode), not its path: rotation renames `_home.jsonl` to `_home.1.jsonl` without changing
   the file, and a read offset kept by identity carries across the rename.
 
 ### Who owns which fields
 
-Each field of a snapshot has **one owner**: either the session hooks (`baton-hook <agent> event`)
-or the lifecycle skills (`baton-hook state write`). Because a write changes only the fields it
-owns, under the lock, the two writers never undo each other, and a reader cannot tell (and doesn't
-need to know) which one wrote a field. The tables below give the owner of each field: **hook**,
-**skill**, or **derive** (written by the workflow derivation, from either writer).
+Each field of a snapshot has **one owner**, and a write changes only the fields it owns, under the
+lock, so the writers never undo each other. A reader cannot tell (and doesn't need to know) which
+one wrote a field. The owners:
 
-## `tasks/<leaf>.json`
+| owner | writes | through |
+|---|---|---|
+| **tracker** | the parts copied from the tracker and the forge, and `context.json` | whatever read the tracker or the forge: `baton-hook state write --tracker` (from `baton:start` and `baton:resume`), and the `baton-state` library's `Store` for any other baton writer |
+| **hook** | what a session is doing | `baton-hook <agent> event` |
+| **skill** | the lifecycle facts baton's skills observed | `baton-hook state write` |
+| **derive** | the workflow state | the workflow derivation, from either of the last two |
 
-The file a reader mostly wants. It exists while the task has local work on this machine: from
-`baton:start` (or the first hook event from a worker session on the task, whichever comes first)
-until `baton:cleanup-worktrees` removes the worktree.
+## `context.json`
+
+The context as a whole: who you are on its tracker, how many tasks it has, and which of them are
+active (and so have a task file). Written by the tracker owner.
 
 ```json
 {
-  "schema": 1,
-  "leaf": "jbh-ljp4.1",
-  "context": "jbh",
+  "schema": 2,
+  "context": "work",
+  "whoami": {"user": "Sam Lee", "source": "git user.name", "observed_at": "2026-12-03T20:15:40Z"},
+  "tasks": {
+    "active": ["wk-12.3", "wk-14", "wk-19.1"],
+    "counts": {"active": 3, "backlog": 11, "hidden": 1, "state_unknown": 1},
+    "observed_at": "2026-12-03T20:15:40Z"
+  },
+  "updated_at": "2026-12-03T20:15:40Z"
+}
+```
+
+| field | type | meaning |
+|---|---|---|
+| `schema` | `2` | |
+| `context` | string | the context name, equal to the directory's |
+| `whoami` | object \| null | observed `tracker.sh whoami`: `user` (the name `claim` assigns tasks to, compared with a task's `assignee` to tell "mine"), `source` (where the tracker got it), `observed_at`. `user` and `source` are null when the tracker was asked and could not say; a reader then shows everyone's tasks and says why |
+| `tasks` | object \| null | the observed task list: `active`, `counts`, `observed_at` |
+| `tasks.active` | list of strings | the leaf ids of the active tasks, in the tracker's order. Each has a `tasks/<leaf>.json` |
+| `tasks.counts` | object | `active`, `backlog`, `hidden`, `state_unknown`, each an integer, defined below |
+| `updated_at` | time | |
+
+**Active** is the set a frontend lists as rows. A task is active when it is not closed and any of:
+its status is `in_progress`; it has a declared state (`declared-state.md`); it carries
+`needs-decision`; or it has local work on this machine (a task file with a `worktree`).
+
+| count | is |
+|---|---|
+| `active` | the length of `active` |
+| `backlog` | the tracker's other non-closed tasks: open, not active. They have no task file |
+| `hidden` | active tasks assigned to someone other than `whoami.user`: what a reader showing only "mine" leaves out. `0` while `whoami.user` is unknown |
+| `state_unknown` | active tasks nothing places: no declared state, no live session, no open change request on any branch, and not parked (no branch with `keep_task_open: "yes"`, no `ready-for-worktree-delete` label) |
+
+The counts are baton's, so every reader agrees on them. A reader that offers other views (a single
+assignee, a label filter) computes those from the task files.
+
+## `tasks/<leaf>.json`
+
+The file a reader mostly wants. There is one for every active task (above), and for every task
+with local work here, whichever writer gets to it first.
+
+```json
+{
+  "schema": 2,
+  "leaf": "wk-12.3",
+  "context": "work",
   "kind": "task",
-  "title": "State directory format: references/state.md",
-  "driver": "Jonathan Huizingh",
   "agent": "claude-code",
-  "repo": "maestro",
-  "branch": "jbh-ljp4.1-state-dir-format",
-  "worktree": "/Users/jh/code/maestro-worktrees/jbh-ljp4.1-state-dir-format",
-  "change": {"forge": "github", "repo": "jhuizingh/maestro", "number": 91, "url": "https://github.com/…/pull/91",
-             "opened_at": "2026-12-03T20:15:00Z"},
+  "repo": "widgets",
+  "branch": "wk-12.3-export-csv",
+  "worktree": "/home/sam/code/widgets-worktrees/wk-12.3-export-csv",
+  "tracker": {
+    "title": "Export the report as CSV",
+    "description": "…", "acceptance_criteria": "…", "notes": "…",
+    "status": "in_progress", "priority": 2, "type": "task",
+    "assignee": "Sam Lee", "parent": "wk-12",
+    "labels": ["needs-decision", "repo-widgets"],
+    "state": {"state": "waiting-on-me", "on": null, "until": null, "why": "Which delimiter?",
+              "next": null, "by": "Sam Lee", "at": "2026-12-03T20:10:00Z"},
+    "created_at": "2026-12-01T09:00:00Z", "updated_at": "2026-12-03T20:10:00Z",
+    "closed_at": null, "close_reason": null,
+    "observed_at": "2026-12-03T20:15:40Z"
+  },
+  "decisions": {
+    "items": [{
+      "id": "d4f2a91", "question": "Which delimiter?", "options": ["comma", "semicolon"],
+      "recommendation": "1", "asked_at": "2026-12-03T20:10:00Z", "asked_by": "session",
+      "status": "open", "answer": null, "answered_at": null, "pending_question": null,
+      "replies": [], "resolved_at": null, "resolved_by": null, "outcome": null,
+      "updated_at": "2026-12-03T20:10:00Z"
+    }],
+    "observed_at": "2026-12-03T20:15:40Z"
+  },
+  "branches": {
+    "items": [{
+      "repo": "widgets", "branch": "wk-12.3-export-csv",
+      "worktree": "/home/sam/code/widgets-worktrees/wk-12.3-export-csv",
+      "status": "pr-open", "pr": "91", "created": "2026-12-01T09:05:00Z",
+      "updated": "2026-12-03T19:00:00Z",
+      "change": {
+        "forge": "github", "repo": "acme/widgets", "number": 91,
+        "url": "https://github.com/acme/widgets/pull/91",
+        "state": "open", "draft": false, "merged_at": null, "mergeable": "yes",
+        "checks": {"state": "failing", "failing": ["test"], "pending": []},
+        "review_decision": "review_required", "review_requests": ["pat"],
+        "observed_at": "2026-12-03T20:15:42Z"
+      }
+    }],
+    "observed_at": "2026-12-03T20:15:40Z"
+  },
   "last_prompt": "run baton:resume",
-  "last_message": "The contract is written; opening the PR next.",
+  "last_message": "The export works; opening the PR next.",
   "last_tool": "Bash",
   "last_activity": {"at": "2026-12-03T20:16:02Z", "what": "tool: Bash", "source": "hook:claude-code"},
   "workflow": null,
-  "created_at": "2026-12-03T18:10:00Z",
+  "created_at": "2026-12-01T09:05:00Z",
   "updated_at": "2026-12-03T20:16:02Z"
 }
 ```
 
 | field | type | owner | meaning |
 |---|---|---|---|
-| `schema` | `1` | | |
-| `leaf` | string | skill | the tracker id of the leaf task. Authoritative over the file name |
-| `context` | string | skill | the context name, equal to the directory's |
+| `schema` | `2` | | |
+| `leaf` | string | | the tracker id of the task. Authoritative over the file name |
+| `context` | string | | the context name, equal to the directory's |
 | `kind` | `task` \| `review` | skill | `review` for a review of somebody else's PR (`pr-review`), as `TASK_KIND` in the identity carrier |
-| `title` | string | skill | the tracker title, for display only. Refreshed when a skill reads the task |
-| `driver` | string \| null | skill | who must act when the ball is `me`: the assignee, else whoever claimed it (`workflow-state-model.md`) |
-| `agent` | string | skill | the `agent.type` that owns the worktree (`claude-code`, `kiro`) |
-| `repo` | string \| null | skill | the member repo's name, as in `context.yaml` |
-| `branch` | string \| null | skill | the task's branch |
-| `worktree` | string \| null | skill | absolute path of the task's worktree |
-| `change` | object \| null | skill | the change request baton opened or adopted: `forge`, `repo`, `number`, `url` (as in the forge seam's change object, `references/forge.md`) and `opened_at`. Its identity only; its observed state is a workflow input |
+| `agent` | string \| null | skill | the `agent.type` that owns the worktree (`claude-code`, `kiro`); null with no local work |
+| `repo` | string \| null | skill | the member repo's name, as in `context.yaml`, of the local worktree |
+| `branch` | string \| null | skill | the local worktree's branch |
+| `worktree` | string \| null | skill | absolute path of the local worktree. Set means the task has local work here |
+| `tracker` | object \| null | tracker | the task as the tracker holds it, below |
+| `decisions` | object \| null | tracker | its decisions: `items`, `observed_at`, below |
+| `branches` | object \| null | tracker | its branches from the registry, each with its change request: `items`, `observed_at`, below |
 | `last_prompt` | string \| null | hook | the last prompt a person (or a reader on their behalf) gave a session on this task |
 | `last_message` | string \| null | hook | the end of the last turn's final message |
 | `last_tool` | string \| null | hook | the agent's name for the last tool called |
-| `last_activity` | object | hook, skill | the newest activity of any kind: `at`, `what` (short text), `source` (as in events) |
-| `workflow` | object \| null | derive | phase, ball, flags and their dated inputs; null until the derivation exists. Below |
-| `created_at`, `updated_at` | time | | |
+| `last_activity` | object | hook, skill | the newest local activity of any kind: `at`, `what` (short text), `source` (as in events) |
+| `workflow` | object \| null | derive | phase, ball, flags and their dated inputs; null until the derivation writes it. Below |
+| `created_at`, `updated_at` | time | | when this file was created, and last rewritten |
 
 **Sessions are not listed in the task file.** A session file names its `leaf`, and that is the
-only copy of the link; a reader finds a task's sessions by that field. (The derivation keeps its
-own dated snapshot of the session facts it used, under `workflow.inputs`, which is an input record
-rather than a second copy.)
+only copy of the link; a reader finds a task's sessions by that field.
+
+### `tracker`
+
+The task object `tracker.sh get` returns (`tracker.md`, "Task object"), without `id` (that is
+`leaf`), plus `observed_at`. The same names and values, so nothing is translated twice:
+
+| field | type | meaning |
+|---|---|---|
+| `title` | string | |
+| `description`, `acceptance_criteria` | string | capped, keeping the start |
+| `notes` | string | the long-form notes, capped keeping the **end** (the newest notes) |
+| `status` | string | `open` \| `in_progress` \| `blocked` \| `closed` \| `unknown` |
+| `priority` | integer \| null | 0 is highest |
+| `type` | string \| null | the tracker's type (`task`, `bug`, `epic`, …) |
+| `assignee` | string \| null | null when unassigned |
+| `parent` | string \| null | the parent task (an epic) |
+| `labels` | list of strings | every label, as the tracker holds them |
+| `state` | object \| null | the declared state (`declared-state.md`): `state`, `on`, `until`, `why`, `next`, `by`, `at`; null when none is declared |
+| `created_at`, `updated_at`, `closed_at` | time \| null | the tracker's own times |
+| `close_reason` | string \| null | |
+| `observed_at` | time | when `get` (or the `list` that carried it) was read |
+
+### `decisions`
+
+`items` is what `tracker.sh decisions <leaf> --all` returns: every decision object
+(`tracker.md`, "Decision object"), oldest first, resolved ones included, with the same fields:
+`id`, `question`, `options`, `recommendation`, `asked_at`, `asked_by`, `status` (`open` \|
+`answered` \| `resolved`), `answer` (`{text, at, by}` \| null), `answered_at`,
+`pending_question` (`{text, at, by}` \| null), `replies` (`[{kind, text, at, by, via}]`),
+`resolved_at`, `resolved_by`, `outcome`, `updated_at`. `question` and each reply's `text` are
+capped. A task with no decisions has `"items": []` once read.
+
+The task is waiting on the user while any item is `open`. A reader that answers one sends the
+answer through baton; it reaches this file when baton next writes the part, never by the reader
+editing it.
+
+### `branches`
+
+`items` is what `tracker.sh list-branches <leaf>` returns: every branch entry (`tracker.md`,
+"Branch entry"), oldest first, with the same fields: `repo`, `branch`, `worktree`, `status`
+(`open` \| `pr-open` \| `merged` \| `no-change` \| `abandoned` \| `reviewed`), `created`,
+`updated`, and the optional `kind`, `pr`, `pr_url`, `ready`, `keep_task_open`, `waiting_on`,
+`until`, `no_pr_needed`, `review_state`, `previous_branches`, `revisions`. Registry values are
+strings, as the registry holds them (`"pr": "91"`).
+
+**Why a task is parked** is here: an entry with `keep_task_open: "yes"` carries `waiting_on` (what
+has to happen) and `until` (the `YYYY-MM-DD` to look again by).
+
+Each item adds one field, **`change`** (object \| null): the change request on that branch as the
+forge last showed it, from `forge.sh change-get --with checks,reviews` (`forge.md`, "Change
+object"), with the same names and lowercase values, plus its own `observed_at` (the forge is read
+separately from the tracker):
+
+| field | type | meaning |
+|---|---|---|
+| `forge`, `repo`, `number`, `url` | | its identity |
+| `state` | string | `open` \| `merged` \| `closed` |
+| `draft` | boolean | |
+| `merged_at` | time \| null | |
+| `mergeable` | string | `yes` \| `no` \| `unknown` |
+| `checks` | object \| null | `state` (`passing` \| `failing` \| `pending` \| `none`), `failing` and `pending` (check names). Null when checks were not read |
+| `review_decision` | string \| null | `approved` \| `changes_requested` \| `review_required` \| `none`; null when reviews were not read |
+| `review_requests` | list of strings | logins (or teams) whose review is requested |
+| `observed_at` | time | when the forge was read |
+
+`change` is null when the branch has no change request, or the forge has not been read for it.
 
 ### `workflow`
 
@@ -212,7 +390,7 @@ contract fixes the envelope:
 
 ```json
 "workflow": {
-  "phase": "in-review", "ball": "reviewer", "who": ["sam"], "until": null,
+  "phase": "in-review", "ball": "reviewer", "who": ["pat"], "until": null,
   "flags": ["ci-failing"],
   "inputs": {"tracker": {…}, "change": {…}, "git": {…}, "sessions": [{…}]},
   "observed_at": {"tracker": "…", "change": "…", "git": "…", "sessions": "…"},
@@ -225,9 +403,7 @@ contract fixes the envelope:
 - `inputs` holds what the derivation was given, one object per source, and `observed_at` when
   each source was last read. A reader shows the age of what it shows from `observed_at`.
 - `inputs.change` holds the observed state of the change request, with the field names and
-  lowercase values of the forge seam's change object (`references/forge.md`): `state`, `draft`,
-  `merged_at`, `mergeable`, `checks`, `review_decision`, `review_requests`. Its identity is the
-  top-level `change`.
+  lowercase values of the forge seam's change object (`references/forge.md`).
 
 ## `sessions/<session>.json`
 
@@ -236,24 +412,24 @@ what joins a pane to a task, and lets a reader type into the right place.
 
 ```json
 {
-  "schema": 1,
+  "schema": 2,
   "session_id": "9a1c…",
   "agent": "claude-code",
   "role": "worker",
-  "leaf": "jbh-ljp4.1",
-  "context": "jbh",
+  "leaf": "wk-12.3",
+  "context": "work",
   "pid": 41234,
-  "launch_dir": "/Users/jh/code/maestro-worktrees/jbh-ljp4.1-state-dir-format",
-  "cwd": "/Users/jh/code/maestro-worktrees/jbh-ljp4.1-state-dir-format",
-  "branch": "jbh-ljp4.1-state-dir-format",
-  "tmux": {"session": "jbh-ljp4.1", "window": "0", "pane": "0", "pane_id": "%17"},
+  "launch_dir": "/home/sam/code/widgets-worktrees/wk-12.3-export-csv",
+  "cwd": "/home/sam/code/widgets-worktrees/wk-12.3-export-csv",
+  "branch": "wk-12.3-export-csv",
+  "tmux": {"session": "wk-12.3", "window": "0", "pane": "0", "pane_id": "%17"},
   "status": "needs_input",
-  "waiting": {"kind": "question", "text": "Which layout?", "since": "2026-12-03T20:10:00Z"},
+  "waiting": {"kind": "question", "text": "Which delimiter?", "since": "2026-12-03T20:10:00Z"},
   "last_prompt": "run baton:resume",
-  "last_message": "Which layout do you want?",
+  "last_message": "Which delimiter do you want?",
   "last_tool": "Bash",
   "tool_calls": 57,
-  "transcript": {"format": "claude-code-jsonl", "path": "/Users/jh/.claude/projects/…/9a1c….jsonl"},
+  "transcript": {"format": "claude-code-jsonl", "path": "/home/sam/.claude/projects/…/9a1c….jsonl"},
   "started_at": "2026-12-03T18:10:04Z",
   "idle_since": null,
   "ended_at": null,
@@ -265,7 +441,7 @@ All fields are owned by the hooks.
 
 | field | type | meaning |
 |---|---|---|
-| `schema` | `1` | |
+| `schema` | `2` | |
 | `session_id` | string | the agent's own session id (Claude's UUID, kiro's `sess_…`). Authoritative over the file name |
 | `agent` | string | the `agent.type` that produced it |
 | `role` | `home` \| `worker` | `home` runs in the context's workspace; `worker` runs on a task |
@@ -302,7 +478,7 @@ the directory is read.
 
 A session whose `tmux.pane_id` is reused by a new session is **replaced**: the writer sets the
 older file's `status` to `ended` (with `ended_at`) when the new one starts in the same pane or
-process, as fermata does today for `/clear`.
+process.
 
 ## `events/<leaf>.jsonl` and `events/_home.jsonl`
 
@@ -314,7 +490,7 @@ Every line has this envelope:
 
 | field | type | meaning |
 |---|---|---|
-| `schema` | `1` | |
+| `schema` | `2` | |
 | `kind` | string | below. A reader skips a kind it doesn't know |
 | `at` | time | when baton recorded it |
 | `source` | string | who wrote it: `hook:<agent>` (`hook:claude-code`), `skill:<name>` (`skill:pr`), or `refresh` |
@@ -348,38 +524,50 @@ kilobytes.
 ## Removal
 
 - **A task's files go when its worktree goes.** `baton:cleanup-worktrees`, after removing the
-  worktree (and, from W4, after writing the task's summary note to the tracker), deletes in this
-  order: the task's session files, `events/<leaf>.jsonl`, then `tasks/<leaf>.json`. Its locks
-  (`.<name>.lock`) go with them.
-- **A reader treats a vanished task file as "finished"**, never as an error. A task that is
-  finished but not yet cleaned up still has its file, with `workflow.phase` `done`.
+  worktree, deletes in this order: the task's session files, `events/<leaf>.jsonl`, then
+  `tasks/<leaf>.json`. Its locks (`.<name>.lock`) go with them. If the task is still active (left
+  open on purpose, say), the next write of its tracker parts makes a new task file for it, with no local work.
+- **A task that stops being active** (closed, or no longer meeting the rule above) and has no local
+  work here has its task file and event log deleted by the tracker owner, when `context.json`'s
+  `active` list is rewritten without it.
+- **A reader treats a vanished task file as "no longer active"**, never as an error.
 - **Home session files** are pruned by the writer at each home session start: an `ended` or dead
   home session older than **7 days** is deleted.
 - **Worker session files** whose task file is already gone (a crash between deletes) are deleted
   by the same pruning.
+- **Files from an older schema** are deleted by the same pruning.
 - Nothing else deletes from the directory. Removing a whole `contexts/<context>/` by hand is safe:
-  it means "nothing live", and writers recreate it on their next write.
+  it means "nothing known", and writers recreate it on their next write.
 
 ## Reading it
 
 A reader:
 
-1. Lists `contexts/*/` and, in each, `tasks/`, `sessions/` and `events/`, skipping names that start
-   with `.`.
-2. Parses each snapshot, skipping (and reporting once) a file with an unsupported `schema` or
-   that doesn't parse.
-3. Joins sessions to tasks by `leaf`, and tasks to the tracker by `leaf` through `tracker.sh`.
-4. Derives `dead` from `pid` as above, and shows the age of anything dated.
+1. Lists `contexts/*/` and, in each, reads `context.json`, then `tasks/`, `sessions/` and
+   `events/`, skipping names that start with `.`.
+2. Parses each snapshot, skipping (and reporting once) a file with a newer `schema` or one that
+   doesn't parse, and skipping silently one with an older `schema`.
+3. Joins sessions to tasks by `leaf`. Everything it shows about a task is in its task file: there
+   is nothing else to join to.
+4. Derives `dead` from `pid` as above, and shows the age of every observed part from its
+   `observed_at`.
 5. Watches the directories (FSEvents, inotify, or polling) and re-reads a file when a rename lands
    on it. Event logs are read from the last offset.
 
 A reader writes nothing here. Anything it does on the person's behalf (typing into a pane,
-answering a decision) is recorded by the hooks and skills that see it happen, so the directory
-stays a record of what happened rather than of what a reader intended.
+answering a decision) is recorded by the hooks and baton writers that see it happen, so the
+directory stays a record of what happened rather than of what a reader intended.
 
 ## How baton writes it
 
 Not part of the contract (a reader needs none of this), but where each value comes from.
+
+**The tracker owner.** `baton:start` and `baton:resume` write the `tracker` part from the `get`
+they already did (`state write --tracker`). The library builds every part from the seams' own
+output: `TrackerTask::from_get` (`get`, `list`), `Decision::observe` (`decisions --all`),
+`BranchEntry::observe` (`list-branches`) with `ObservedChange::from_change` (`forge.sh
+change-get`) for each change request, and `Whoami::from_whoami`; `Store::update_summary` writes
+`context.json`, and `Store::drop_inactive` deletes the task files that stopped being active.
 
 **Session hooks.** Claude Code runs `hooks/run claude-code event` on `SessionStart`,
 `UserPromptSubmit`, `PreToolUse` (every tool), `PermissionRequest`, `Notification`,
@@ -412,11 +600,14 @@ missing, and treats a failure as non-fatal:
 
 | skill | writes |
 |---|---|
-| `baton:start` | `kind`, `title`, `driver`, `agent`, `repo`, `branch`, `worktree`; `lifecycle` `start` |
-| `baton:resume` | refreshes `title`, `kind`, `driver`, `branch`, `worktree`; `lifecycle` `resume` |
-| `baton:pr` | `change` (opened now, or adopted); `lifecycle` `pr` |
+| `baton:start` | `kind`, `agent`, `repo`, `branch`, `worktree`, and `tracker` from its `get`; `lifecycle` `start` |
+| `baton:resume` | refreshes `kind`, `branch`, `worktree`, and `tracker` from its `get`; `lifecycle` `resume` |
+| `baton:pr` | `lifecycle` `pr` (the change request reaches `branches` through the registry) |
 | `baton:finish` | `lifecycle` `finish`, never creating the file |
 | `baton:cleanup-worktrees` | `state remove`, after the worktree is removed |
+
+`state write --tracker <json>` takes the `get` object as it is and writes the `tracker` part with
+`observed_at` now.
 
 **Reading, for scripts.** `hooks/run state sessions [--context C]` prints the live sessions (not
 `ended`, not dead) of every context, or one, as the `{id, name, cwd, status, waiting_for}` array of
@@ -432,7 +623,10 @@ itself (`workflow-state.md`); no skill writes its result here yet (W4 in
 ## Changing this contract
 
 - Adding a field, an event kind or an enumeration value: edit this file and the `baton-state`
-  types in the same change, keep `schema: 1`, and make readers tolerate its absence (older
+  types in the same change, keep `schema: 2`, and make readers tolerate its absence (older
   writers won't write it).
-- Anything else (removing or renaming a field, changing a meaning or a file's place) is
-  `schema: 2`, and is a breaking change to every reader. Say so in the release notes.
+- Anything else (removing or renaming a field, changing a meaning or a file's place) is a new
+  schema number, and a breaking change to every reader. Say so in the release notes, and cut over:
+  readers of the new number only, writers that replace older files, pruning that deletes the rest.
+  Schema 2 replaced schema 1 that way (baton 0.45.0): `title` and `driver` moved into `tracker`,
+  `change` into `branches`, and `agent` became nullable.

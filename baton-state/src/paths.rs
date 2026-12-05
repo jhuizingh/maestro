@@ -39,6 +39,9 @@ pub fn encode(id: &str) -> String {
     out
 }
 
+/// The context's summary, in the context directory itself.
+pub const SUMMARY: &str = "context.json";
+
 /// The reserved event log of the home sessions.
 pub const HOME_LOG: &str = "_home.jsonl";
 /// Where `_home.jsonl` is rotated to once it passes [`HOME_LOG_CAP`].
@@ -51,7 +54,7 @@ mod tests {
 
     #[test]
     fn encodes_as_the_contract_says() {
-        assert_eq!(encode("jbh-ljp4.1"), "jbh-ljp4.1");
+        assert_eq!(encode("wk-12.3"), "wk-12.3");
         assert_eq!(encode("DOT/1234"), "DOT%2F1234");
         assert_eq!(encode("_x%y"), "%5Fx%25y");
         assert_eq!(encode(".hidden"), "%2Ehidden");
@@ -62,7 +65,7 @@ mod tests {
 
     #[test]
     fn context_names() {
-        for ok in ["jbh", "a-b", "0x"] {
+        for ok in ["work", "a-b", "0x"] {
             assert!(valid_context(ok), "{ok}");
         }
         for bad in ["", "-a", "A", "a_b", "a/b", "..", "a.b"] {

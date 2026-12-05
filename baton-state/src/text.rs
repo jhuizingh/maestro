@@ -41,11 +41,20 @@ pub fn flag(extra: &mut Map<String, Value>, field: &str, truncated: bool) {
 
 /// Cap every string field of `obj` named in `fields`, adding the flags beside them.
 pub fn cap_fields(obj: &mut Map<String, Value>, fields: &[&str]) {
+    cut_fields(obj, fields, cap);
+}
+
+/// As [`cap_fields`], keeping the end of each value: where the newest text is last.
+pub fn tail_fields(obj: &mut Map<String, Value>, fields: &[&str]) {
+    cut_fields(obj, fields, tail);
+}
+
+fn cut_fields(obj: &mut Map<String, Value>, fields: &[&str], cut: fn(&str) -> (String, bool)) {
     for f in fields {
         if let Some(Value::String(s)) = obj.get(*f)
             && s.len() > CAP
         {
-            let (c, _) = cap(s);
+            let (c, _) = cut(s);
             obj.insert((*f).to_string(), Value::String(c));
             flag(obj, f, true);
         }

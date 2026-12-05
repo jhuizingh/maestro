@@ -1,6 +1,7 @@
 //! The reader (state.md, "Reading it"). Readers never lock and never write.
 
 use crate::model::{Event, Session, Task};
+use crate::observed::Summary;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::fs;
@@ -14,6 +15,8 @@ pub enum ReadError {
     Missing,
     /// Written by a newer schema than [`crate::SCHEMA`]: skip it, say so once.
     NewerSchema(u64),
+    /// Written by an older schema: history from before an upgrade, skipped without a report.
+    OlderSchema(u64),
     /// Doesn't parse as this kind of file.
     Bad(String),
 }
@@ -23,6 +26,7 @@ impl std::fmt::Display for ReadError {
         match self {
             ReadError::Missing => write!(f, "no such file"),
             ReadError::NewerSchema(n) => write!(f, "schema {n} is newer than {}", crate::SCHEMA),
+            ReadError::OlderSchema(n) => write!(f, "schema {n} is older than {}", crate::SCHEMA),
             ReadError::Bad(e) => write!(f, "does not parse: {e}"),
         }
     }
@@ -32,6 +36,7 @@ fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ReadError> {
     let v: Value = serde_json::from_slice(bytes).map_err(|e| ReadError::Bad(e.to_string()))?;
     match v.get("schema").and_then(Value::as_u64) {
         Some(n) if n > crate::SCHEMA as u64 => return Err(ReadError::NewerSchema(n)),
+        Some(n) if n < crate::SCHEMA as u64 => return Err(ReadError::OlderSchema(n)),
         Some(_) => {}
         None => return Err(ReadError::Bad("no schema".into())),
     }
@@ -97,6 +102,11 @@ impl Context {
         }
     }
 
+    /// `context.json`: who you are, the counts and the active tasks.
+    pub fn summary(&self) -> Result<Summary, ReadError> {
+        snapshot(&self.dir.join(crate::paths::SUMMARY))
+    }
+
     pub fn tasks(&self) -> Vec<(PathBuf, Result<Task, ReadError>)> {
         snapshots(&self.dir.join("tasks"))
     }
@@ -141,7 +151,7 @@ pub fn live_sessions(
         for (p, r) in Context::new(contexts_root, &name).sessions() {
             match r {
                 Ok(s) if s.status != "ended" && !s.dead(&alive) => live.push(s),
-                Ok(_) => {}
+                Ok(_) | Err(ReadError::OlderSchema(_)) => {}
                 Err(e) => bad.push((p, e)),
             }
         }
@@ -164,8 +174,8 @@ impl Cursor {
         }
     }
 
-    /// The finished lines since the last call, each parsed. A final line without its `\n` is left
-    /// for next time. A log that got shorter (removed and recreated, or rotated) is read again
+    /// The finished lines since the last call, each parsed; lines of an older schema are skipped.
+    /// A final line without its `\n` is left for next time. A log that got shorter (removed and recreated, or rotated) is read again
     /// from its start. A missing log is no lines.
     pub fn read_new(&mut self) -> Vec<Result<Event, ReadError>> {
         let Ok(mut f) = fs::File::open(&self.path) else {
@@ -188,6 +198,7 @@ impl Cursor {
             .split(|b| *b == b'\n')
             .filter(|l| !l.iter().all(u8::is_ascii_whitespace))
             .map(parse::<Event>)
+            .filter(|r| !matches!(r, Err(ReadError::OlderSchema(_))))
             .collect()
     }
 }
@@ -203,14 +214,15 @@ mod tests {
     #[test]
     fn reads_snapshots_and_reports_bad_ones() {
         let t = scratch("read");
-        let s = Store::new(&t.0, "jbh").unwrap();
+        let s = Store::new(&t.0, "work").unwrap();
         s.update_task("a", true, |_| {}).unwrap();
         s.update_task("b", true, |_| {}).unwrap();
         let dir = s.dir().join("tasks");
         fs::write(dir.join("bad.json"), "{").unwrap();
-        fs::write(dir.join("later.json"), r#"{"schema": 2}"#).unwrap();
+        fs::write(dir.join("later.json"), r#"{"schema": 3}"#).unwrap();
+        fs::write(dir.join("old.json"), r#"{"schema": 1, "leaf": "old"}"#).unwrap();
         fs::write(dir.join(".x.tmp.1.2"), "{").unwrap();
-        let ctx = Context::new(&t.0, "jbh");
+        let ctx = Context::new(&t.0, "work");
         let got: Vec<_> = ctx
             .tasks()
             .into_iter()
@@ -221,12 +233,13 @@ mod tests {
                 )
             })
             .collect();
-        assert_eq!(got.len(), 4);
+        assert_eq!(got.len(), 5);
         assert_eq!(got[0], ("a.json".into(), Ok("a".into())));
         assert_eq!(got[1], ("b.json".into(), Ok("b".into())));
         assert!(matches!(got[2].1, Err(ReadError::Bad(_))));
-        assert_eq!(got[3].1, Err(ReadError::NewerSchema(2)));
-        assert_eq!(contexts(&t.0), vec!["jbh".to_string()]);
+        assert_eq!(got[3].1, Err(ReadError::NewerSchema(3)));
+        assert_eq!(got[4].1, Err(ReadError::OlderSchema(1)));
+        assert_eq!(contexts(&t.0), vec!["work".to_string()]);
         assert!(matches!(
             snapshot::<Task>(&dir.join("none.json")),
             Err(ReadError::Missing)
@@ -236,7 +249,7 @@ mod tests {
     #[test]
     fn live_sessions_skip_ended_dead_and_bad() {
         let t = scratch("live");
-        let s = Store::new(&t.0, "jbh").unwrap();
+        let s = Store::new(&t.0, "work").unwrap();
         let o = Store::new(&t.0, "other").unwrap();
         s.update_session("a", true, |x| x.status = "working".into())
             .unwrap();
@@ -255,11 +268,16 @@ mod tests {
         o.update_session("e", true, |x| x.status = "idle".into())
             .unwrap();
         fs::write(s.dir().join("sessions/bad.json"), "{").unwrap();
+        fs::write(s.dir().join("sessions/old.json"), r#"{"schema": 1}"#).unwrap();
         let alive = |p: i64| p == 8;
         let ids = |v: Vec<Session>| v.into_iter().map(|s| s.session_id).collect::<Vec<_>>();
         let (live, bad) = live_sessions(&t.0, None, alive);
-        assert_eq!(ids(live), ["a", "d", "e"]);
-        assert_eq!(bad.len(), 1);
+        assert_eq!(ids(live), ["e", "a", "d"], "by context, then file name");
+        assert_eq!(
+            bad.len(),
+            1,
+            "an older schema's file is skipped, not reported"
+        );
         assert_eq!(ids(live_sessions(&t.0, Some("other"), alive).0), ["e"]);
         assert!(live_sessions(&t.0, Some("none"), alive).0.is_empty());
         assert!(
@@ -272,7 +290,7 @@ mod tests {
     #[test]
     fn cursor_reads_only_finished_new_lines() {
         let t = scratch("cursor");
-        let s = Store::new(&t.0, "jbh").unwrap();
+        let s = Store::new(&t.0, "work").unwrap();
         let ev = |d: &str| {
             Event::new(
                 Body::Lifecycle {
@@ -295,7 +313,7 @@ mod tests {
         assert!(c.read_new().is_empty());
 
         let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
-        f.write_all(b"not json\n{\"schema\":1,\"kind\":\"lifecycle\"")
+        f.write_all(b"{\"schema\":1,\"kind\":\"lifecycle\"}\nnot json\n{\"schema\":2,\"kind\":\"lifecycle\"")
             .unwrap();
         let got = c.read_new();
         assert_eq!(got.len(), 1);
@@ -319,6 +337,6 @@ mod tests {
             1,
             "a recreated log is read from its start"
         );
-        assert_eq!(Context::new(&t.0, "jbh").logs(), vec![path]);
+        assert_eq!(Context::new(&t.0, "work").logs(), vec![path]);
     }
 }

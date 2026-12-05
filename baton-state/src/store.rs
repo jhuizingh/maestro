@@ -1,7 +1,8 @@
 //! The writer (state.md, "Writing a snapshot file", "Appending to an event log", "Removal").
 
 use crate::model::{Event, Session, Task};
-use crate::paths::{self, HOME_LOG, HOME_LOG_CAP, HOME_LOG_OLD};
+use crate::observed::Summary;
+use crate::paths::{self, HOME_LOG, HOME_LOG_CAP, HOME_LOG_OLD, SUMMARY};
 use crate::read::{self, ReadError};
 use chrono::{DateTime, Utc};
 use serde::{Serialize, de::DeserializeOwned};
@@ -12,7 +13,8 @@ use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-/// A write whose only change is to `last_activity`/`updated_at` happens at most this often.
+/// A write whose only change is to the stamps (`updated_at`, `last_activity`, any
+/// `observed_at`) happens at most this often.
 const COALESCE_SECS: i64 = 60;
 /// Ended or dead home sessions older than this are pruned.
 const HOME_KEEP_DAYS: i64 = 7;
@@ -24,7 +26,7 @@ pub enum Written {
     Created,
     /// Something a reader shows changed, and the file was rewritten.
     Changed,
-    /// Only the activity stamps moved, more than a minute after the last write.
+    /// Only the stamps moved, more than a minute after the last write.
     Touched,
     /// Nothing changed (or only the stamps, within the minute): the file was left alone.
     Unchanged,
@@ -56,6 +58,15 @@ trait Snapshot: Serialize + DeserializeOwned {
 }
 
 impl Snapshot for Task {
+    fn updated_at(&self) -> &str {
+        &self.updated_at
+    }
+    fn set_updated_at(&mut self, at: &str) {
+        self.updated_at = at.into();
+    }
+}
+
+impl Snapshot for Summary {
     fn updated_at(&self) -> &str {
         &self.updated_at
     }
@@ -116,6 +127,11 @@ impl Store {
         crate::stamp((self.clock)())
     }
 
+    /// `context.json`.
+    pub fn summary_path(&self) -> PathBuf {
+        self.dir.join(SUMMARY)
+    }
+
     pub fn task_path(&self, leaf: &str) -> PathBuf {
         self.dir
             .join("tasks")
@@ -153,6 +169,18 @@ impl Store {
             move || Task::new(&leaf, &ctx, &at, "")
         });
         self.update(&self.task_path(leaf), &at, fresh, f)
+    }
+
+    /// Change `context.json` under its lock, creating it if missing. Its fields belong to the
+    /// tracker owner.
+    pub fn update_summary(&self, f: impl FnOnce(&mut Summary)) -> io::Result<Written> {
+        let at = self.now();
+        let ctx = self.context.clone();
+        let fresh = {
+            let at = at.clone();
+            move || Summary::new(&ctx, &at)
+        };
+        self.update(&self.summary_path(), &at, Some(fresh), f)
     }
 
     /// Change a session's file under its lock, as [`Store::update_task`].
@@ -193,11 +221,14 @@ impl Store {
                 (Some(v), t)
             }
             Err(ReadError::NewerSchema(_)) => return Ok(Written::NewerSchema),
-            // A file that doesn't parse is replaced: renames are atomic, so it was never ours.
-            Err(ReadError::Missing | ReadError::Bad(_)) => match fresh {
-                Some(fresh) => (None, fresh()),
-                None => return Ok(Written::Absent),
-            },
+            // A file that doesn't parse is replaced: renames are atomic, so it was never ours. An
+            // older schema's file is replaced too: nothing migrates (state.md, "Schema version").
+            Err(ReadError::Missing | ReadError::Bad(_) | ReadError::OlderSchema(_)) => {
+                match fresh {
+                    Some(fresh) => (None, fresh()),
+                    None => return Ok(Written::Absent),
+                }
+            }
         };
         f(&mut doc);
         let verdict = match &old {
@@ -206,9 +237,7 @@ impl Store {
                 let new = serde_json::to_value(&doc).map_err(io::Error::other)?;
                 if shown(old) != shown(&new) {
                     Written::Changed
-                } else if old.get("last_activity") != new.get("last_activity")
-                    && self.minute_since(old)
-                {
+                } else if *old != new && self.minute_since(old) {
                     Written::Touched
                 } else {
                     return Ok(Written::Unchanged);
@@ -308,11 +337,27 @@ impl Store {
         Ok(gone)
     }
 
+    /// Delete the task files of tasks that are no longer active and have no local work here (no
+    /// `worktree`), with their event logs: what the tracker owner does when it rewrites
+    /// `context.json`'s active list (state.md, "Removal"). Returns what was deleted.
+    pub fn drop_inactive(&self, active: &[String]) -> io::Result<Vec<PathBuf>> {
+        let mut gone = Vec::new();
+        for (_, t) in read::snapshots::<Task>(&self.dir.join("tasks")) {
+            let Ok(t) = t else { continue };
+            if t.worktree.is_none() && !active.contains(&t.leaf) {
+                remove_with_lock(&self.log_path(Some(&t.leaf)), &mut gone)?;
+                remove_with_lock(&self.task_path(&t.leaf), &mut gone)?;
+            }
+        }
+        Ok(gone)
+    }
+
     /// The pruning run at each home session start: home sessions that ended or died more than 7
-    /// days ago, and worker sessions whose task file is already gone. Returns what was deleted.
+    /// days ago, worker sessions whose task file is already gone, and every file of an older
+    /// schema. Returns what was deleted.
     pub fn prune(&self, alive: impl Fn(i64) -> bool) -> io::Result<Vec<PathBuf>> {
         let now = (self.clock)();
-        let mut gone = Vec::new();
+        let mut gone = self.prune_older()?;
         for (path, s) in self.sessions() {
             let Ok(s) = s else { continue };
             let stale = match s.role.as_str() {
@@ -333,16 +378,63 @@ impl Store {
         }
         Ok(gone)
     }
+
+    /// Snapshots of an older schema, and event logs whose first line is one: what is left from
+    /// before an upgrade.
+    fn prune_older(&self) -> io::Result<Vec<PathBuf>> {
+        let mut gone = Vec::new();
+        let older = |p: &Path| matches!(read::snapshot::<Value>(p), Err(ReadError::OlderSchema(_)));
+        if older(&self.summary_path()) {
+            remove_with_lock(&self.summary_path(), &mut gone)?;
+        }
+        for dir in ["tasks", "sessions"] {
+            for (p, r) in read::snapshots::<Value>(&self.dir.join(dir)) {
+                if matches!(r, Err(ReadError::OlderSchema(_))) {
+                    remove_with_lock(&p, &mut gone)?;
+                }
+            }
+        }
+        for p in (read::Context {
+            dir: self.dir.clone(),
+        })
+        .logs()
+        {
+            let first = fs::read(&p)
+                .ok()
+                .and_then(|b| b.split(|c| *c == b'\n').next().map(<[u8]>::to_vec));
+            let old = first
+                .and_then(|l| serde_json::from_slice::<Value>(&l).ok())
+                .and_then(|v| v.get("schema").and_then(Value::as_u64))
+                .is_some_and(|n| n < crate::SCHEMA as u64);
+            if old {
+                remove_with_lock(&p, &mut gone)?;
+            }
+        }
+        Ok(gone)
+    }
 }
 
-/// A snapshot without the coalesced stamps: what decides whether a write is a change.
+/// A snapshot without the coalesced stamps (`updated_at`, `last_activity`, and `observed_at` at
+/// any depth): what decides whether a write is a change.
 fn shown(v: &Value) -> Value {
     let mut v = v.clone();
     if let Value::Object(m) = &mut v {
         m.remove("updated_at");
         m.remove("last_activity");
     }
+    strip_observed(&mut v);
     v
+}
+
+fn strip_observed(v: &mut Value) {
+    match v {
+        Value::Object(m) => {
+            m.remove("observed_at");
+            m.values_mut().for_each(strip_observed);
+        }
+        Value::Array(a) => a.iter_mut().for_each(strip_observed),
+        _ => {}
+    }
 }
 
 fn file_name(path: &Path) -> String {
@@ -435,7 +527,7 @@ pub(crate) mod tests {
             crate::parse_time("2026-12-03T18:00:00Z").unwrap(),
         ));
         let c = t.clone();
-        let s = Store::new(root, "jbh")
+        let s = Store::new(root, "work")
             .unwrap()
             .with_clock(move || *c.lock().unwrap());
         (s, t)
@@ -463,12 +555,12 @@ pub(crate) mod tests {
             Written::Absent
         );
         assert_eq!(
-            s.update_task("a/b", true, |t| t.title = "T".into())
+            s.update_task("a/b", true, |t| t.branch = Some("T".into()))
                 .unwrap(),
             Written::Created
         );
         let p = s.task_path("a/b");
-        assert!(p.ends_with("jbh/tasks/a%2Fb.json"));
+        assert!(p.ends_with("work/tasks/a%2Fb.json"));
         assert_eq!(mode(&p), 0o600);
         assert_eq!(mode(p.parent().unwrap()), 0o700);
         let names: Vec<_> = fs::read_dir(p.parent().unwrap())
@@ -482,7 +574,10 @@ pub(crate) mod tests {
             "{names:?}"
         );
         let task: Task = read::snapshot(&p).unwrap();
-        assert_eq!((task.leaf.as_str(), task.title.as_str()), ("a/b", "T"));
+        assert_eq!(
+            (task.leaf.as_str(), task.branch.as_deref()),
+            ("a/b", Some("T"))
+        );
         assert_eq!(task.created_at, "2026-12-03T18:00:00Z");
     }
 
@@ -534,19 +629,21 @@ pub(crate) mod tests {
         let mut v: Value = serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
         v["added_later"] = Value::from(7);
         fs::write(&p, v.to_string()).unwrap();
-        s.update_task("l", false, |t| t.title = "x".into()).unwrap();
+        s.update_task("l", false, |t| t.branch = Some("x".into()))
+            .unwrap();
         let v: Value = serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
         assert_eq!(
-            (v["added_later"].as_i64(), v["title"].as_str()),
+            (v["added_later"].as_i64(), v["branch"].as_str()),
             (Some(7), Some("x"))
         );
 
         v.as_object().unwrap();
         let mut v2 = v.clone();
-        v2["schema"] = Value::from(2);
+        v2["schema"] = Value::from(crate::SCHEMA + 1);
         fs::write(&p, v2.to_string()).unwrap();
         assert_eq!(
-            s.update_task("l", true, |t| t.title = "y".into()).unwrap(),
+            s.update_task("l", true, |t| t.branch = Some("y".into()))
+                .unwrap(),
             Written::NewerSchema
         );
         assert_eq!(fs::read_to_string(&p).unwrap(), v2.to_string());
@@ -603,7 +700,7 @@ pub(crate) mod tests {
             .map(|i| {
                 let root = root.clone();
                 std::thread::spawn(move || {
-                    let s = Store::new(&root, "jbh").unwrap();
+                    let s = Store::new(&root, "work").unwrap();
                     for j in 0..50 {
                         let e = Event::new(
                             Body::Lifecycle {
@@ -625,7 +722,7 @@ pub(crate) mod tests {
         for th in threads {
             th.join().unwrap();
         }
-        let s = Store::new(&root, "jbh").unwrap();
+        let s = Store::new(&root, "work").unwrap();
         let text = fs::read_to_string(s.log_path(Some("l"))).unwrap();
         assert_eq!(text.lines().count(), 400);
         for l in text.lines() {
@@ -689,6 +786,157 @@ pub(crate) mod tests {
         assert_eq!(log.lines().count(), 2);
         let task: Task = read::snapshot(&s.task_path("l")).unwrap();
         assert_eq!(task.workflow.unwrap().inputs["n"], 2);
+    }
+
+    #[test]
+    fn writes_observed_parts_and_coalesces_their_stamps() {
+        use crate::observed::{Decision, TrackerTask};
+        let t = scratch("observed");
+        let (s, clock) = store(&t.0);
+        let get = |title: &str| serde_json::json!({"id": "l", "title": title, "status": "open"});
+        let observe = |title: &str, at: String| {
+            let tr = TrackerTask::from_get(&get(title), &at).unwrap();
+            let d = Decision::observe(&serde_json::json!([]), &at).unwrap();
+            move |t: &mut Task| {
+                t.tracker = Some(tr);
+                t.decisions = Some(d);
+            }
+        };
+        assert_eq!(
+            s.update_task("l", true, observe("A", s.now())).unwrap(),
+            Written::Created
+        );
+        advance(&clock, 10);
+        assert_eq!(
+            s.update_task("l", false, observe("A", s.now())).unwrap(),
+            Written::Unchanged,
+            "a newer observed_at alone waits for the minute"
+        );
+        advance(&clock, 60);
+        assert_eq!(
+            s.update_task("l", false, observe("A", s.now())).unwrap(),
+            Written::Touched
+        );
+        assert_eq!(
+            s.update_task("l", false, observe("B", s.now())).unwrap(),
+            Written::Changed
+        );
+        let task: Task = read::snapshot(&s.task_path("l")).unwrap();
+        let tr = task.tracker.unwrap();
+        assert_eq!(
+            (tr.title.as_str(), tr.observed_at.as_str()),
+            ("B", "2026-12-03T18:01:10Z")
+        );
+        assert!(task.decisions.unwrap().items.is_empty());
+    }
+
+    #[test]
+    fn writes_the_summary() {
+        use crate::observed::{Counts, TaskList, Whoami};
+        let t = scratch("summary");
+        let (s, _) = store(&t.0);
+        let at = s.now();
+        assert_eq!(
+            s.update_summary(|m| {
+                m.whoami = Some(Whoami::from_whoami(
+                    Some(&serde_json::json!({"user": "Sam", "source": "git"})),
+                    &at,
+                ));
+                m.tasks = Some(TaskList {
+                    active: vec!["a".into()],
+                    counts: Counts {
+                        active: 1,
+                        backlog: 2,
+                        ..Default::default()
+                    },
+                    observed_at: at.clone(),
+                    extra: Default::default(),
+                });
+            })
+            .unwrap(),
+            Written::Created
+        );
+        assert!(s.summary_path().ends_with("work/context.json"));
+        assert_eq!(mode(&s.summary_path()), 0o600);
+        let m = read::Context::new(&t.0, "work").summary().unwrap();
+        assert_eq!(m.context, "work");
+        assert_eq!(m.whoami.unwrap().user.as_deref(), Some("Sam"));
+        assert_eq!(m.tasks.unwrap().counts.backlog, 2);
+        assert_eq!(s.update_summary(|_| {}).unwrap(), Written::Unchanged);
+    }
+
+    #[test]
+    fn older_schema_files_are_replaced_and_pruned() {
+        let t = scratch("older");
+        let (s, _) = store(&t.0);
+        for dir in ["tasks", "sessions", "events"] {
+            mkdirs(&s.dir().join(dir)).unwrap();
+        }
+        let v1 = r#"{"schema": 1, "leaf": "l", "title": "old"}"#;
+        fs::write(s.task_path("l"), v1).unwrap();
+        assert_eq!(
+            s.update_task("l", false, |_| {}).unwrap(),
+            Written::Absent,
+            "not read, so not there to change"
+        );
+        assert_eq!(
+            s.update_task("l", true, |t| t.branch = Some("b".into()))
+                .unwrap(),
+            Written::Created
+        );
+        let v: Value = serde_json::from_slice(&fs::read(s.task_path("l")).unwrap()).unwrap();
+        assert_eq!((v["schema"].as_u64(), v.get("title")), (Some(2), None));
+
+        fs::write(s.task_path("m"), v1).unwrap();
+        fs::write(s.session_path("x"), r#"{"schema": 1}"#).unwrap();
+        fs::write(s.summary_path(), r#"{"schema": 1}"#).unwrap();
+        fs::write(s.log_path(Some("m")), "{\"schema\":1}\n{\"schema\":2}\n").unwrap();
+        s.append(&Event::new(
+            Body::Lifecycle {
+                step: "s".into(),
+                detail: String::new(),
+            },
+            "t",
+            "s",
+            None,
+            Some("l"),
+        ))
+        .unwrap();
+        let mut gone = s.prune(|_| true).unwrap();
+        gone.sort();
+        let mut want = vec![
+            s.summary_path(),
+            s.task_path("m"),
+            s.session_path("x"),
+            s.log_path(Some("m")),
+        ];
+        want.sort();
+        assert_eq!(gone, want);
+        assert!(s.task_path("l").exists() && s.log_path(Some("l")).exists());
+    }
+
+    #[test]
+    fn drops_tasks_no_longer_active_without_local_work() {
+        let t = scratch("inactive");
+        let (s, _) = store(&t.0);
+        s.update_task("keep", true, |_| {}).unwrap();
+        s.update_task("local", true, |t| t.worktree = Some("/w".into()))
+            .unwrap();
+        s.update_task("gone", true, |_| {}).unwrap();
+        s.append(&Event::new(
+            Body::Lifecycle {
+                step: "s".into(),
+                detail: String::new(),
+            },
+            "t",
+            "s",
+            None,
+            Some("gone"),
+        ))
+        .unwrap();
+        let gone = s.drop_inactive(&["keep".into()]).unwrap();
+        assert_eq!(gone, vec![s.log_path(Some("gone")), s.task_path("gone")]);
+        assert!(s.task_path("keep").exists() && s.task_path("local").exists());
     }
 
     #[test]
