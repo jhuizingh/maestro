@@ -192,7 +192,7 @@ _eq "a failed --wait refresh is 1" "$RC" "1"
 _eq "and says so" "$(jq -r .result <<<"$OUT")" "failed"
 rm "$S/state.sh"
 BATON_FRONTEND_REFRESH_INTERVAL=0 "$F" --context alpha refresh 2>/dev/null; _eq "no state.sh is 4" "$?" "4"
-_eq "state dir private" "$(stat -f %Lp "$XDG_STATE_HOME/baton/frontend" 2>/dev/null || stat -c %a "$XDG_STATE_HOME/baton/frontend")" "700"
+_eq "state dir private" "$(stat -c %a "$XDG_STATE_HOME/baton/frontend" 2>/dev/null || stat -f %Lp "$XDG_STATE_HOME/baton/frontend")" "700"
 
 echo
 echo "frontend.sh: $PASS passed, $FAIL failed"
