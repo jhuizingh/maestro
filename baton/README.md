@@ -658,6 +658,15 @@ watch. The format is the seam: [`references/state.md`](./references/state.md). S
 something changed, and a task's `last_activity` at most once a minute. kiro sessions write nothing
 until their decoder lands (phase 4f).
 
+### The frontend command
+A frontend (fermata, a statusline, a menu-bar app) reads the state directory and calls one baton
+command for everything else: [`scripts/frontend.sh`](./scripts/frontend.sh). It asks for a
+rate-limited refresh, sends what the person typed (`reply`, `note`, and `decide`/`resolve` for a
+question asked in a pane), and gets the line that reopens a session (`resume-argv`), each against a
+context named as the state directory names it. A frontend never calls `tracker.sh`, `forge.sh`,
+`agent.sh` or a backend's own tool. The interface is versioned (`frontend.sh version`) and
+documented in [`references/frontend.md`](./references/frontend.md).
+
 ### How a skill finds the scripts
 A skill's Bash block is a fresh shell, and the harness's `CLAUDE_PLUGIN_ROOT` does not reliably
 reach it. Every skill therefore makes the first hop to baton's scripts through one cascade:
