@@ -30,6 +30,7 @@ for f in "$TRACKER" "$LIB" "$BEADS"; do [ -r "$f" ] || { echo "not found: $f" >&
 command -v jq >/dev/null 2>&1 || { echo "jq is required" >&2; exit 2; }
 
 TMP="$(mktemp -d)"
+export BATON_STATE_WRITE_THROUGH=on XDG_STATE_HOME="$TMP/state"  # never the real state directory
 trap 'rm -rf "$TMP"' EXIT
 PASS=0; FAIL=0
 
@@ -912,6 +913,73 @@ STREAM2="[$(_ev 2026-01-01T00:00:01Z '{"decision":"daaaaaa","event":"open","ques
   $(_ev 2026-01-01T00:00:03Z '{"decision":"daaaaaa","event":"reply","kind":"question","text":"wait, what about x?"}')]"
 _eq "a question after an answer reopens it" "$(_dfold "$STREAM2" | jq -r '.[0] | "\(.status)|\(.pending_question.text)|\(.answer.text)"')" \
     "open|wait, what about x?|yes"
+# =============================================================================================
+echo
+echo "state write-through: every write verb updates the task's file in the state directory"
+# The tracker owner's write (references/state.md). Runs the real baton-hook binary: $BATON_HOOK_BIN,
+# else built from this checkout.
+if [ -z "${BATON_HOOK_BIN:-}" ]; then
+  ROOT="$(cd "$HERE/../.." && pwd)"
+  cargo build -q --manifest-path "$ROOT/Cargo.toml" -p baton-hook \
+    || { echo "cargo build failed" >&2; exit 2; }
+  BATON_HOOK_BIN="$ROOT/target/debug/baton-hook"
+fi
+WTCTX="$TMP/wt-context.json"
+jq -n --arg d "$TMP/tracker-dir" '{name:"wt", task_tracking:{type:"beads", dir:$d}}' >"$WTCTX"
+WTSTATE="$TMP/wt-state"
+WTDIR="$WTSTATE/baton/contexts/wt/tasks"
+_w() { # the seam with a named context and the state directory under $TMP
+  STUB_DB="$STUBDB" PATH="$STUBBIN:$PATH" XDG_STATE_HOME="$WTSTATE" BATON_HOOK_BIN="$BATON_HOOK_BIN" \
+    bash "$TRACKER" --context "$WTCTX" "$@"
+}
+_f() { jq -r "$2" "$WTDIR/$1.json" 2>/dev/null; }
+
+_mkissue wt-1 open
+OUT="$(_w note wt-1 "just a note" 2>&1)"; RC=$?
+_eq "a write on an inactive task succeeds"            "$RC" "0"
+_eq "and makes no task file for it"                  "$([ -e "$WTDIR/wt-1.json" ] && echo yes || echo no)" "no"
+_w claim wt-1 >/dev/null 2>&1
+_eq "claim makes it active: the file has the tracker part" "$(_f wt-1 '.tracker.status')" "in_progress"
+_eq "  at schema 2, observed now"                    "$(_f wt-1 '.schema, (.tracker.observed_at | length > 0)' | tr '\n' ,)" "2,true,"
+_eq "  and the tracker write is not local activity"  "$(_f wt-1 '.last_activity.what')" "created"
+DID="$(_w decide wt-1 --question "Which way?" --option left --option right --rec 1 2>/dev/null)"
+_eq "decide still prints only the decision id"       "$(printf '%s' "$DID" | grep -c '^d[0-9a-f]*$')" "1"
+_eq "decide writes the decisions part"               "$(_f wt-1 '.decisions.items[0] | "\(.id) \(.status)"')" "$DID open"
+_has "  and the tracker part sees needs-decision"    "$(_f wt-1 '.tracker.labels | join(",")')" "needs-decision"
+_w reply wt-1 "$DID" --kind answer --text left >/dev/null 2>&1
+_eq "reply updates it"                               "$(_f wt-1 '.decisions.items[0].status')" "answered"
+_w record-branch wt-1 --repo widgets --branch wt-1-x --worktree /wt/x >/dev/null 2>&1
+_eq "record-branch writes the branches part"         "$(_f wt-1 '.branches.items[0] | "\(.repo) \(.branch) \(.status)"')" "widgets wt-1-x open"
+_w update-branch wt-1 wt-1-x status=pr-open pr=7 >/dev/null 2>&1
+_eq "update-branch updates it"                       "$(_f wt-1 '.branches.items[0] | "\(.status) \(.pr)"')" "pr-open 7"
+_w label-add wt-1 shiny >/dev/null 2>&1
+_has "label-add reaches the tracker part"            "$(_f wt-1 '.tracker.labels | join(",")')" "shiny"
+_w close wt-1 --reason done >/dev/null 2>&1
+_eq "close updates the file it already has"          "$(_f wt-1 '.tracker.status')" "closed"
+
+NEW="$(_w create "Fresh one" 2>/dev/null)"
+_eq "create still prints only the new id"            "$(printf '%s' "$NEW" | grep -c '^stub-[0-9]*$')" "1"
+_eq "  and an open task gets no file"                "$([ -e "$WTDIR/$NEW.json" ] && echo yes || echo no)" "no"
+_w state "$NEW" paused --why later >/dev/null 2>&1
+_eq "a declared state makes it active"               "$(_f "$NEW" '.tracker.state.state')" "paused"
+
+_mkissue wt-2 open
+BATON_STATE_WRITE_THROUGH=off _w claim wt-2 >/dev/null 2>&1
+_eq "BATON_STATE_WRITE_THROUGH=off skips it"         "$([ -e "$WTDIR/wt-2.json" ] && echo yes || echo no)" "no"
+STUB_DB="$STUBDB" PATH="$STUBBIN:$PATH" XDG_STATE_HOME="$WTSTATE" BATON_HOOK_BIN="$BATON_HOOK_BIN" \
+  bash "$TRACKER" --type beads --tracker "$TMP/tracker-dir" label-add wt-2 x >/dev/null 2>&1
+_eq "no context, no state directory to write"        "$([ -e "$WTDIR/wt-2.json" ] && echo yes || echo no)" "no"
+
+printf '#!/bin/sh\necho "disk on fire" >&2\nexit 1\n' >"$TMP/failing-hook"; chmod +x "$TMP/failing-hook"
+OUT="$(STUB_DB="$STUBDB" PATH="$STUBBIN:$PATH" XDG_STATE_HOME="$WTSTATE" BATON_HOOK_BIN="$TMP/failing-hook" \
+  bash "$TRACKER" --context "$WTCTX" claim wt-2 2>"$TMP/wt-err")"; RC=$?
+_eq "a failed state write never fails the tracker write" "$RC" "0"
+_eq "  which happened"                               "$(_t get wt-2 | jq -r .status)" "in_progress"
+_has "  and it is reported"                          "$(cat "$TMP/wt-err")" "state write-through for wt-2 failed (the claim itself succeeded): disk on fire"
+OUT="$(_w decide no-such-task --question "Q?" 2>/dev/null)"; RC=$?
+_eq "a failed tracker write keeps its exit status"   "$RC" "3"
+_eq "  and writes nothing"                           "$([ -e "$WTDIR/no-such-task.json" ] && echo yes || echo no)" "no"
+
 # =============================================================================================
 echo
 printf 'tracker seam: %d passed, %d failed\n' "$PASS" "$FAIL"

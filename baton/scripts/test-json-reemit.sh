@@ -52,6 +52,7 @@ fi
 echo "every skill's \$CTX read parses a context with escaped newlines"
 
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+export BATON_STATE_WRITE_THROUGH=off  # tracker.sh's state write-through is test-tracker.sh's to test
 
 # A context shaped like a real one, whose hook and guidance strings carry `\n` escapes.
 cat > "$T/ctx.json" <<'EOF'
