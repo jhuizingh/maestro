@@ -72,6 +72,18 @@ tool. An explicit `--context` is always read for this, even alongside `--type` a
 longer needs to export `BEADS_DIR` itself** — that was the ambient-drift footgun `baton:beads`
 Step 2 exists to catch, and going through the seam removes it by construction.
 
+### Writes reach the state directory
+
+After any write verb succeeds (`create`, `update`, `claim`, `close`, `reopen`, `label-add`,
+`label-remove`, `link`, `note`, `state`, the registry verbs and the decision verbs), `tracker.sh`
+reads the task back (`get`, plus `decisions --all` or `list-branches` when the verb touched those)
+and writes it into the task's file in baton's state directory, so a frontend reading only those
+files sees the write at once ([state.md](./state.md), "How baton writes it"). It happens in the
+dispatcher, after the backend has returned, so a backend implements nothing for it and a caller
+does nothing for it. It never changes the verb's output or exit status: a failed read-back or state
+write is one line on stderr (a `baton-hook` too old to know `observe` is skipped silently, like a missing one: `baton:doctor` reports it). It needs a resolved context (its name names the directory) and is
+skipped with `BATON_STATE_WRITE_THROUGH=off`, which tests not about it set.
+
 ### Exit status
 
 | code | meaning |

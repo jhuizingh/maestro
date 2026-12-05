@@ -3,6 +3,7 @@
 #
 #   hooks/run <claude-code|kiro> <session-start|pre-tool|event>
 #   hooks/run state <write|remove|prune> …     (the lifecycle skills' state writes)
+#   hooks/run state observe …                  (tracker.sh's write-through of what the tracker shows)
 #   hooks/run state derive                     (the workflow state derivation; prints nothing without the binary)
 #   hooks/run state sessions [--context C]     (the live sessions, for agent.sh sessions; prints nothing without the binary)
 #

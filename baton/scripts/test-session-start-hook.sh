@@ -11,6 +11,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 . "$HERE/hook-under-test.sh"
 
 TMP="$(mktemp -d)" || { echo "mktemp -d failed" >&2; exit 2; }
+export BATON_STATE_WRITE_THROUGH=off  # tracker.sh's state write-through is test-tracker.sh's to test
 [ -n "$TMP" ] && [ -d "$TMP" ] || { echo "mktemp -d gave no directory" >&2; exit 2; }
 TMP="$(cd "$TMP" && pwd -P)"
 trap 'rm -rf "$TMP"' EXIT
