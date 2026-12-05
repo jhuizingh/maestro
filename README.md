@@ -16,7 +16,7 @@ right context loaded, running the right checks before a PR, and tidying up after
 | Plugin | Prefix | What it does |
 |--------|--------|--------------|
 | [**baton**](./baton) | `baton:` | Context-aware, [beads](https://github.com/steveyegge/beads)-backed **git-worktree workflow orchestrator**. Auto-detects which context (set of projects) you're in, dispatches a task to an isolated worker session in its own worktree, and cleans up on your say-so. |
-| [**fermata**](./fermata) | — | **Retired.** An empty shell at 0.4.0, kept so existing installs update to a version that says so: fermata reads its sessions from baton's state directory now. Uninstall it with `claude plugins uninstall fermata@maestro`. |
+| [**fermata**](./fermata) | — | **Retired.** An empty shell since 0.4.0, kept so existing installs update to a version that says so: fermata reads its sessions from baton's state directory now. Uninstall it with `claude plugins uninstall fermata@maestro`. |
 
 ## Tools
 
