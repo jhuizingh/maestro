@@ -169,7 +169,7 @@ someone ran `claude plugins update` by hand, then outrank the record that is rig
 | `capabilities` | a **capabilities object** (below) |
 | `skill-ref <name>` | plain text: how to name baton skill `<name>` to this agent (`claude-code`: `baton:<name>`; `kiro`: `baton-<name>`) |
 | `health` | `{checks: [{name, status, detail, fix?}]}`, the shape of `tracker.sh health`: `status` is `ok`, `warn`, `fail` or `skip`, and `fix` is a command that repairs it. `baton:doctor` prints them. |
-| `sessions` | the live sessions on this machine, the normalised `{id,name,cwd,status,waiting_for}` array of `scripts/sessions.sh` (`references/sweep.md`) |
+| `sessions` | the live sessions on this machine, the normalised `{id,name,cwd,status,waiting_for,leaf,context}` array of `scripts/sessions.sh` (`references/sweep.md`) |
 
 `health` for `claude-code` checks that `claude` is installed, and warns (fix: `claude plugins uninstall fermata@maestro`) while the retired fermata plugin is still installed or enabled; that check is absent once it is gone. For `kiro`: `kiro-cli` installed and
 signed in, the power at this baton's version, the hooks file running this baton's `hooks/run`, the
@@ -185,6 +185,10 @@ layer underneath, not something to call. `$BATON_SESSIONS_TYPE`, when set, overr
 that directory, `kiro` also lists the live leases it doesn't know from kiro's own lease files: a
 session is live while the process its lease names is running, and its status is `unknown`, because
 kiro's own `status` field reads `idle` while a session is busy.
+
+Each session names the task it works on, `leaf` and `context`: the session file's own, else the
+task record in the state directory whose `worktree` holds the session's cwd (`hooks/run state
+read`). That is how a kiro lease is placed on its task, with no identity carrier read.
 
 #### Capabilities object
 
