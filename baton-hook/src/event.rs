@@ -30,8 +30,71 @@ pub fn run(hook: &Hook) -> Outcome {
         && let Ok(store) = Store::open(&who.context)
     {
         let _ = apply(&store, hook.agent, &who, &d, &RealProbe);
+        if matches!(
+            d.ev,
+            Ev::SessionStart { .. } | Ev::Prompt { .. } | Ev::Stop { .. }
+        ) {
+            refresh_if_stale(&hook.baton, &store, &who);
+        }
     }
     Outcome::Allow
+}
+
+/// How old the context's tracker parts may get before a session's hook asks for a refresh.
+const REFRESH_AFTER_SECS: i64 = 15 * 60;
+/// How often the hooks of one context may ask, whatever came of the last ask.
+const ASK_EVERY_SECS: i64 = 5 * 60;
+
+/// Start `scripts/state.sh refresh` detached when `context.json`'s tracker parts are older than
+/// [`REFRESH_AFTER_SECS`] (or were never read), at most once per [`ASK_EVERY_SECS`] per context.
+/// This is how a machine that never pulls, or a long session, still sees other machines' writes.
+/// Never waits on it: the hook returns as soon as the script has detached.
+fn refresh_if_stale(baton: &std::path::Path, store: &Store, who: &Who) {
+    if std::env::var("BATON_STATE_REFRESH").as_deref() == Ok("off") {
+        return;
+    }
+    let now = chrono::Utc::now();
+    let observed = read::snapshot::<baton_state::Summary>(&store.summary_path())
+        .ok()
+        .and_then(|s| s.tasks)
+        .and_then(|t| baton_state::parse_time(&t.observed_at));
+    let mark = store.dir().join(".refresh.asked");
+    let asked = std::fs::metadata(&mark)
+        .and_then(|m| m.modified())
+        .ok()
+        .map(chrono::DateTime::<chrono::Utc>::from);
+    if !refresh_due(observed, asked, now) {
+        return;
+    }
+    let Some(script) = crate::proc::script(baton, "state.sh") else {
+        return;
+    };
+    if std::fs::write(&mark, b"").is_err() {
+        return;
+    }
+    let mut cmd = std::process::Command::new("bash");
+    cmd.arg(script)
+        .args(["refresh", "--background", "--if-older"])
+        .arg(REFRESH_AFTER_SECS.to_string())
+        .env("BATON_CONTEXT", &who.context)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    if std::path::Path::new(&who.launch_dir).is_dir() {
+        cmd.current_dir(&who.launch_dir);
+    }
+    let _ = cmd.spawn();
+}
+
+/// Whether to ask: the tracker parts are stale (or unread), and no hook asked lately.
+fn refresh_due(
+    observed: Option<chrono::DateTime<chrono::Utc>>,
+    asked: Option<chrono::DateTime<chrono::Utc>>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    let stale = observed.is_none_or(|t| (now - t).num_seconds() >= REFRESH_AFTER_SECS);
+    let quiet = asked.is_none_or(|t| (now - t).num_seconds() >= ASK_EVERY_SECS);
+    stale && quiet
 }
 
 /// What a hook learns from its environment rather than its payload.
@@ -1206,6 +1269,26 @@ mod tests {
         .unwrap();
         w.fire(&home(), ev("SessionStart", json!({})));
         assert!(!s.session_path("old").exists());
+    }
+
+    #[test]
+    fn refresh_is_asked_for_when_stale_and_quiet() {
+        let t = |s: &str| baton_state::parse_time(s);
+        let now = t("2026-12-04T12:00:00Z").unwrap();
+        assert!(refresh_due(None, None, now), "never read");
+        assert!(
+            refresh_due(t("2026-12-04T11:40:00Z"), None, now),
+            "20 min old"
+        );
+        assert!(
+            !refresh_due(t("2026-12-04T11:50:00Z"), None, now),
+            "10 min old: fresh"
+        );
+        assert!(
+            !refresh_due(None, t("2026-12-04T11:58:00Z"), now),
+            "asked 2 min ago: wait"
+        );
+        assert!(refresh_due(None, t("2026-12-04T11:54:00Z"), now));
     }
 
     #[test]

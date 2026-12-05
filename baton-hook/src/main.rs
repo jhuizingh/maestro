@@ -15,6 +15,7 @@ mod guard_foreign;
 mod guard_primary;
 mod once;
 mod proc;
+mod refresh;
 mod session_start;
 mod state_cmd;
 mod who;
@@ -25,7 +26,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: baton-hook [--baton-root DIR] [--plugin-version V] <claude-code|kiro> <session-start|pre-tool|event>
-       baton-hook state <write|remove|prune|derive|sessions> … (baton-hook state --help)
+       baton-hook state <write|remove|prune|derive|sessions|refresh> … (baton-hook state --help)
        baton-hook --version";
 
 /// Everything a hook needs: who called, where baton's scripts are, and the payload.

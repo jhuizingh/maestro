@@ -582,17 +582,48 @@ event log. A failed read-back or state write is one line on stderr; the verb's o
 status are its own. With no resolved context, or `BATON_STATE_WRITE_THROUGH=off` (for tests), it
 is skipped. Without the `baton-hook` binary it is skipped silently, like every state write.
 
-**Refresh.** `state.sh refresh [--task <id>]` rebuilds the task files and `context.json` from
-what the tracker and the forge show now. It runs after a tracker pull, at session start, on each
-sweep, and when a frontend asks (`frontend.sh refresh`). It is how writes made on other machines
-and by other tools arrive.
-
 **Lifecycle.** `baton:start` and `baton:resume` also write the `tracker` part from the `get`
 they already did (`state write --tracker`). The library builds every part from the seams' own
 output: `TrackerTask::from_get` (`get`, `list`), `Decision::observe` (`decisions --all`),
 `BranchEntry::observe` (`list-branches`) with `ObservedChange::from_change` (`forge.sh
 change-get`) for each change request, and `Whoami::from_whoami`; `Store::update_summary` writes
 `context.json`, and `Store::drop_inactive` deletes the task files that stopped being active.
+
+**Refresh.** `scripts/state.sh refresh` is the tracker owner's rebuild, and how writes made on
+other machines and by other tools reach this machine's files. It reads through the seams only
+(`tracker.sh list --status active`, `whoami`, then for each task to refresh `get`,
+`decisions --all`, `list-branches`, and `forge.sh change-get --with checks,reviews` for every
+branch with a change request) and writes through `baton-hook state refresh`, which owns the
+active rule, the counts and the format:
+
+```
+state.sh [--context <file|->] refresh [--context <name>] [--task <id>] [--if-older <seconds>]
+                                      [--background] [--no-forge]
+```
+
+1. `baton-hook state refresh --plan` turns the task list into the tasks to read in full: the
+   ones active by the tracker, and every task with local work here.
+2. Each is read; a read that fails is sent as `null`, and the part keeps what it had. A forge
+   that says "no change request" (exit 3) clears that branch's `change`; any other forge failure
+   leaves it.
+3. `baton-hook state refresh` writes each task file, rewrites `context.json` (`whoami`, the
+   active list, the counts) and deletes the task files that stopped being active and have no
+   local work. With `--task`, only that task's file is written, and `context.json` is left alone.
+
+A task list that cannot be read stops it before anything is written. A full refresh is
+single-flight per context (the `.refresh.running` lock directory); `--if-older` makes it a no-op
+while `tasks.observed_at` (with `--task`, the task's `tracker.observed_at`) is younger than that;
+`--background` detaches it, with its output in `.refresh.log`. Without the `baton-hook` binary it
+reads nothing. It runs:
+
+| when | how |
+|---|---|
+| after a tracker pull | `tracker-sync.sh pull`, on success, in the background |
+| on each sweep | the `sweep` startup task, before `sweep-check.sh` (and in its scheduled prompt) |
+| when a session's files are stale | `baton-hook <agent> event`, on session start, a prompt or a turn end, when `tasks.observed_at` is over 15 minutes old or missing; in the background, at most once per 5 minutes per context (the `.refresh.asked` mark), so it never blocks a session |
+| when a frontend asks | `frontend.sh refresh`, rate-limited there |
+
+`BATON_STATE_REFRESH=off` turns all of them off (tests that are not about it).
 
 **Session hooks.** Claude Code runs `hooks/run claude-code event` on `SessionStart`,
 `UserPromptSubmit`, `PreToolUse` (every tool), `PermissionRequest`, `Notification`,

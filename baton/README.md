@@ -659,8 +659,8 @@ append-only history. The format is the seam: [`references/state.md`](./reference
 **baton owns the tracker and the forge; a frontend never touches them.** Only baton reads or writes
 them, and it keeps the files in step from both sides: every `tracker.sh` write verb rewrites the
 task's record once the write succeeds, and `scripts/state.sh refresh` rebuilds the files from the
-tracker and the forge after a tracker pull, at session start, on each sweep, and when a frontend
-asks. Every copied part carries the time it was observed, so a frontend shows its age rather than
+tracker and the forge after a tracker pull, on each sweep, when a session's hook finds them over
+15 minutes old (in the background, never blocking the session), and when a frontend asks. Every copied part carries the time it was observed, so a frontend shows its age rather than
 passing it off as now, and keeps working with the tracker unreachable and no network.
 
 The `baton-hook` binary writes the files, through the `baton-state` library that Rust readers use

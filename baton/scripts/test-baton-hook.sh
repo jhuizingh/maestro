@@ -113,6 +113,11 @@ then _ok "event: a home session start writes its session file, silently"; else _
 OUT="$(cd "$TMP/ws" && "$SHIM" claude-code event <<<'{"hook_event_name":"Stop","session_id":"ev1","last_assistant_message":"done"}' 2>&1)"
 if [ -z "$OUT" ] && [ "$(jq -r .kind "$SD/events/_home.jsonl" | paste -sd, -)" = "session-start,turn-end" ]
 then _ok "event: lines go to the home log"; else _bad "event: lines go to the home log" "$OUT"; fi
+# The session start found no context.json, so it asked for a refresh (state.sh, detached) and left
+# the mark that keeps the next hooks from asking again for a while.
+if [ -e "$SD/.refresh.asked" ]; then _ok "event: stale state files ask for a refresh"
+else _bad "event: stale state files ask for a refresh" "no $SD/.refresh.asked"; fi
+export BATON_STATE_REFRESH=off   # the rest is not about it
 OUT="$(cd "$TMP" && "$SHIM" claude-code event <<<"{\"hook_event_name\":\"SessionStart\",\"session_id\":\"ev2\",\"cwd\":\"$TMP\"}" 2>&1)"
 if [ -z "$OUT" ] && [ ! -e "$SD/sessions/ev2.json" ]; then _ok "event: outside every context (only the default matches), nothing is written"
 else _bad "event: outside every context" "$OUT"; fi
