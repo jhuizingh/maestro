@@ -92,7 +92,10 @@ case "$MODE" in
   pull)
     OUT="$(T sync --pull 2>&1)"; RC=$?
     case "$RC" in
-      0) echo "tracker: pulled from $URL" ;;
+      0) echo "tracker: pulled from $URL"
+         # What the pull brought in (other machines' writes) reaches the state directory:
+         # detached, so the pull never waits on it (state.sh refresh, references/state.md).
+         printf '%s' "$CTX" | "$HERE/state.sh" --context - refresh --background >/dev/null 2>&1 ;;
       4) ;;
       *) echo "tracker: pull from $URL failed — $(_cause "$OUT")" >&2 ;;
     esac

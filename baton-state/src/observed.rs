@@ -84,6 +84,16 @@ impl TrackerTask {
         self.labels.iter().any(|x| x == l)
     }
 
+    /// Active by what the tracker alone says (state.md, "context.json"): not closed, and
+    /// `in_progress`, or with a declared state, or labelled `needs-decision`. The rule's last
+    /// arm, local work on this machine, is the task file's `worktree`, not the tracker's.
+    pub fn active(&self) -> bool {
+        self.status != "closed"
+            && (self.status == "in_progress"
+                || self.declared().is_some()
+                || self.has_label("needs-decision"))
+    }
+
     /// The declared state's name (`waiting-on-me`, `paused`, …), if one is declared.
     pub fn declared(&self) -> Option<&str> {
         self.state

@@ -658,6 +658,13 @@ watch. The format is the seam: [`references/state.md`](./references/state.md). S
 something changed, and a task's `last_activity` at most once a minute. kiro sessions write nothing
 until their decoder lands (phase 4f).
 
+What the tracker and the forge hold reaches it through
+[`scripts/state.sh refresh`](./scripts/state.sh) (0.46.0 on): each active task's tracker record,
+decisions, branches and their change requests' checks, and `context.json`'s active list and
+counts. It runs after every tracker pull, on each sweep, when a session's hook finds the files
+over 15 minutes old (in the background, never blocking the session) and when a frontend asks, so
+writes made on other machines arrive without a reader ever calling the tracker.
+
 ### How a skill finds the scripts
 A skill's Bash block is a fresh shell, and the harness's `CLAUDE_PLUGIN_ROOT` does not reliably
 reach it. Every skill therefore makes the first hop to baton's scripts through one cascade:
