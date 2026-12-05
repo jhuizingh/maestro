@@ -279,6 +279,12 @@ jobs:
       - name: baton-state and baton-hook unit tests
         run: cargo test --locked -p baton-state -p baton-hook
 
+      # state.sh refresh: the tracker owner's rebuild of the state files from a fake tracker and
+      # forge, through the binary built above: the active list and counts, failed reads keeping
+      # what was there, one task, single flight, --if-older and the detached run.
+      - name: state.sh refresh
+        run: bash baton/scripts/test-state-refresh.sh
+
   shell-resolver:
     name: Shell resolver version select
     runs-on: ubuntu-latest

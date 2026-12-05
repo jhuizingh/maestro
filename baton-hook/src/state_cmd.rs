@@ -12,7 +12,11 @@
 //! baton-hook state prune --context C
 //! baton-hook state derive [--now T] < inputs.json
 //! baton-hook state sessions [--context C]
+//! baton-hook state refresh --context C [--plan | --task L] < JSON
 //! ```
+//!
+//! `refresh` is the tracker owner's rebuild from what `scripts/state.sh refresh` read from the
+//! tracker and the forge; its input and output are in `refresh.rs`.
 //!
 //! `derive` is the workflow state model's pure derivation (`baton_state::workflow`): the inputs
 //! object on stdin, the derived phase, ball, flags and compatibility rendering on stdout. It
@@ -52,7 +56,8 @@ pub const USAGE: &str = "usage: baton-hook state write --context C --leaf L [--s
        baton-hook state remove --context C --leaf L
        baton-hook state prune --context C
        baton-hook state derive [--now <RFC 3339>] < inputs.json
-       baton-hook state sessions [--context C]";
+       baton-hook state sessions [--context C]
+       baton-hook state refresh --context C [--plan | --task L] < JSON";
 
 const VALUED: &[&str] = &[
     "context",
@@ -159,6 +164,24 @@ pub fn main(args: &[String], root: Option<PathBuf>) -> u8 {
             }
             Err(e) => {
                 eprintln!("baton-hook state sessions: {e}");
+                1
+            }
+        };
+    }
+    if args.first().map(String::as_str) == Some("refresh") {
+        let mut raw = String::new();
+        if let Err(e) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut raw) {
+            eprintln!("baton-hook state refresh: stdin: {e}");
+            return 1;
+        }
+        return match refresh(&args[1..], &raw, root) {
+            Ok(out) => {
+                println!("{out}");
+                0
+            }
+            Err(e) => {
+                eprintln!("baton-hook state refresh: {e}");
+                println!("{}", json!({"result": "error", "error": e}));
                 1
             }
         };
@@ -398,6 +421,46 @@ fn session_line(s: &baton_state::Session) -> Value {
     })
 }
 
+/// `state refresh`: the plan, or the bundle written (`refresh.rs`).
+fn refresh(args: &[String], input: &str, root: Option<PathBuf>) -> Result<Value, String> {
+    let (mut context, mut task, mut plan) = (None, None, false);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--context" => context = Some(it.next().ok_or("--context needs a value")?.clone()),
+            "--task" => {
+                let v = it.next().ok_or("--task needs a value")?;
+                if v.is_empty() {
+                    return Err("--task needs a value".into());
+                }
+                task = Some(v.clone());
+            }
+            "--plan" => plan = true,
+            o => return Err(format!("unexpected argument '{o}'")),
+        }
+    }
+    let context = context
+        .filter(|c| !c.is_empty())
+        .ok_or("--context is required")?;
+    if plan && task.is_some() {
+        return Err("--plan and --task do not go together".into());
+    }
+    let input: Value = serde_json::from_str(input).map_err(|e| format!("stdin: {e}"))?;
+    if !input.is_object() {
+        return Err("stdin: expected a JSON object".into());
+    }
+    let store = match root {
+        Some(r) => Store::new(&r, &context),
+        None => Store::open(&context),
+    }
+    .map_err(|e| e.to_string())?;
+    if plan {
+        crate::refresh::plan(&store, &input)
+    } else {
+        crate::refresh::apply(&store, &input, task.as_deref())
+    }
+}
+
 /// `state derive`: the inputs JSON in, the derived workflow state out.
 fn derive(args: &[String], input: &str) -> Result<String, String> {
     let mut now = chrono::Utc::now();
@@ -426,6 +489,35 @@ mod tests {
 
     fn a(s: &[&str]) -> Vec<String> {
         s.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn refresh_arguments() {
+        let dir = std::env::temp_dir().join(format!("baton-hook-refresh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let r = Some(dir.clone());
+        let plan = refresh(
+            &a(&["--context", "jbh", "--plan"]),
+            r#"{"list":[]}"#,
+            r.clone(),
+        );
+        assert_eq!(plan.unwrap(), json!({"fetch": []}));
+        assert!(refresh(&a(&["--context", "jbh"]), r#"{"list":[]}"#, r.clone()).is_ok());
+        for (args, input) in [
+            (&["--plan"][..], "{}"),
+            (&["--context", "jbh", "--plan", "--task", "l"], "{}"),
+            (&["--context", "jbh", "--task", ""], "{}"),
+            (&["--context", "jbh", "--bogus"], "{}"),
+            (&["--context", "jbh"], "["),
+            (&["--context", "jbh"], "[]"),
+            (&["--context", "Bad"], r#"{"list":[]}"#),
+        ] {
+            assert!(
+                refresh(&a(args), input, r.clone()).is_err(),
+                "{args:?} {input}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -786,6 +786,7 @@ older baton (or a hand inspection with `bd label list`) working.
 | `baton:requests` | through `home-requests.sh`: `get`, `list`, `list-branches`, `note`, `label-remove`, `close`, `update-branch`, `record-branch`, `claim`; then `tracker-sync.sh push` |
 | `baton:configure` | `init`, `bootstrap`; then `tracker-sync.sh push` |
 | `baton:doctor` | `capabilities`, `health`; `install-tool` only on the user's yes |
+| `scripts/state.sh refresh` (after `tracker-sync.sh pull`, each sweep, a stale session hook, a frontend's refresh) | `list --status active`, `whoami`, `get`, `decisions --all`, `list-branches` (read-only: never `sync` or any write) |
 | `baton-hook session-start` | `get` |
 | `scripts/state.sh refresh` | `list --status active`, `whoami`, `get`, `decisions --all` (tasks labelled `needs-decision`), `list-branches` (read-only: it writes only the state directory) |
 | `scripts/frontend.sh` (`frontend.md`) | through `state.sh refresh` for `refresh`; `reply` (input on a decision) or `note` (any other input) only when the user sends input; `decide --id … --by session` and `resolve` for a question a task session asks in its own pane (`AskUserQuestion`), so one open there is a decision here too, resolved when the session moves past it |

@@ -1,0 +1,209 @@
+#!/usr/bin/env bash
+# baton — tests for scripts/state.sh refresh, and the `baton-hook state refresh` it writes through.
+#
+# Hermetic: the tracker is a read-only file-backed fake backend (`memo`) that fails any write verb,
+# the forge a fake backend (`fake`) answering from files; both log their calls. The state
+# directory is under a temp XDG_STATE_HOME. The binary is $BATON_HOOK_BIN, else built with cargo
+# from this checkout. Exit 0 = all passed.
+
+set -uo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$HERE/../.." && pwd)"
+command -v jq >/dev/null 2>&1 || { echo "jq is required" >&2; exit 2; }
+if [ -z "${BATON_HOOK_BIN:-}" ]; then
+  cargo build -q --manifest-path "$ROOT/Cargo.toml" -p baton-hook || { echo "cargo build failed" >&2; exit 2; }
+  BATON_HOOK_BIN="$ROOT/target/debug/baton-hook"
+fi
+[ -x "$BATON_HOOK_BIN" ] || { echo "not executable: $BATON_HOOK_BIN" >&2; exit 2; }
+export BATON_HOOK_BIN
+
+TMP="$(mktemp -d)"; TMP="$(cd -P "$TMP" && pwd)"
+trap 'rm -rf "$TMP"' EXIT
+PASS=0; FAIL=0
+_ok()  { PASS=$((PASS+1)); printf '  ✅ %s\n' "$1"; }
+_bad() { FAIL=$((FAIL+1)); printf '  ❌ %s\n     %s\n' "$1" "$2"; }
+_eq()  { if [ "$2" = "$3" ]; then _ok "$1"; else _bad "$1" "got '$2', want '$3'"; fi; }
+_has() { case "$2" in *"$3"*) _ok "$1" ;; *) _bad "$1" "'$2' does not contain '$3'" ;; esac; }
+
+unset CLAUDE_CODE_REMOTE BATON_TRACKER_RELAY BATON_RELAY_SESSION BEADS_DIR BATON_STATE_REFRESH BATON_CONTEXT
+export XDG_STATE_HOME="$TMP/state"
+
+# A plugin tree: scripts/, hooks/run, and the plugin.json baton-hook reads its version from.
+P="$TMP/baton"; S="$P/scripts"; mkdir -p "$S/tracker" "$S/forge" "$P/hooks" "$P/.claude-plugin"
+cp "$HERE/state.sh" "$HERE/tracker.sh" "$HERE/tracker-relay.sh" "$HERE/forge.sh" "$S/"
+cp "$HERE"/tracker/lib-*.sh "$S/tracker/"
+cp "$HERE/../hooks/run" "$P/hooks/"
+cp "$HERE/../.claude-plugin/plugin.json" "$P/.claude-plugin/"
+
+cat >"$S/tracker/memo.sh" <<'EOF2'
+#!/usr/bin/env bash
+set -uo pipefail
+D="${BATON_TRACKER_DIR:?}"
+printf '%s\n' "$*" >>"$D/calls"
+verb="$1"; shift
+grep -qx -- "$verb" "$D/fail" 2>/dev/null && exit 1
+grep -qx -- "$verb" "$D/unsupported" 2>/dev/null && exit 4
+case "$verb" in
+  list) [ "$*" = "--status active" ] || exit 1; jq -c 'map(select(.status != "closed"))' "$D/tasks.json" ;;
+  get)  jq -ce --arg id "$1" '[.[] | select(.id == $id)][0] // empty' "$D/tasks.json" || exit 3 ;;
+  whoami) [ -f "$D/whoami" ] || exit 4; cat "$D/whoami" ;;
+  decisions) [ "${2:-}" = --all ] || exit 1; cat "$D/$1.decisions" 2>/dev/null || echo '[]' ;;
+  list-branches) cat "$D/$1.registry" 2>/dev/null || echo '[]' ;;
+  *) echo "memo: write verb $verb" >&2; exit 1 ;;
+esac
+EOF2
+# `fake` forge: change-get <selector> answers from changes/<selector with / as _>.json, exit 3
+# without one; `down` makes every call exit 5.
+cat >"$S/forge/fake.sh" <<EOF2
+#!/usr/bin/env bash
+F="$TMP/forge"
+printf '%s\n' "\$*" >>"\$F/calls"
+[ -f "\$F/down" ] && exit 5
+case "\$1" in
+  change-get) f="\$F/changes/\$(printf '%s' "\$2" | tr '/:' '__').json"; [ -f "\$f" ] || exit 3; cat "\$f" ;;
+  repo-resolve) shift; while [ \$# -gt 0 ]; do case "\$1" in --owner) o="\$2";; --name) n="\$2";; esac; shift 2; done
+                jq -cn --arg r "\$o/\$n" '{repo: \$r}' ;;
+  *) exit 4 ;;
+esac
+EOF2
+chmod +x "$S/tracker/memo.sh" "$S/forge/fake.sh"
+
+DB="$TMP/tracker"; mkdir -p "$DB" "$TMP/forge/changes"
+CTXF="$TMP/ctx.json"
+jq -n --arg d "$DB" '{name: "t", task_tracking: {type: "memo", dir: $d},
+  integration: {forge: "fake"}, github: {owner: "acme"}}' >"$CTXF"
+SD="$XDG_STATE_HOME/baton/contexts/t"
+REFRESH() { "$S/state.sh" --context "$CTXF" refresh "$@"; }
+change() { # change <file key> <number> <state> [<checks state>]
+  jq -n --argjson n "$2" --arg s "$3" --arg c "${4:-passing}" '{forge: "github", repo: "acme/widgets",
+    number: $n, url: "https://example.test/acme/widgets/pull/\($n)", state: $s, draft: false,
+    merged_at: null, mergeable: "yes", checks: {state: $c, failing: [], pending: [], runs: []},
+    review_decision: "none", review_requests: [], head_sha: "abc"}' >"$TMP/forge/changes/$1.json"
+}
+
+jq -n '[
+  {id: "t-1", title: "Mine", status: "in_progress", assignee: "Sam", labels: []},
+  {id: "t-2", title: "Theirs", status: "open", assignee: "pat", labels: [], state: {state: "paused", by: "pat"}},
+  {id: "t-3", title: "Asks", status: "open", labels: ["needs-decision"]},
+  {id: "t-4", title: "Backlog", status: "open", labels: []},
+  {id: "t-5", title: "Done", status: "closed", labels: []}
+]' >"$DB/tasks.json"
+echo '{"user":"Sam","source":"git user.name"}' >"$DB/whoami"
+echo '[{"id":"d1","question":"Which?","options":["a","b"],"recommendation":"1","status":"open"}]' >"$DB/t-3.decisions"
+echo '[{"repo":"widgets","branch":"t-1-x","worktree":"/nowhere","status":"pr-open","pr":"7","created":"2026-12-01T00:00:00Z"}]' >"$DB/t-1.registry"
+echo '[{"repo":"widgets","branch":"t-2-x","worktree":"","status":"pr-open","pr":"8","pr_url":"https://example.test/acme/widgets/pull/8"}]' >"$DB/t-2.registry"
+change 7 7 open failing
+change https___example.test_acme_widgets_pull_8 8 open
+
+echo "== a full refresh"
+OUT="$(REFRESH)"; RC=$?
+_eq "exit 0" "$RC" 0
+_eq "result" "$(jq -r .result <<<"$OUT")" refreshed
+_eq "active list" "$(jq -c .tasks.active "$SD/context.json")" '["t-1","t-2","t-3"]'
+_eq "counts" "$(jq -c '.tasks.counts | [.active, .backlog, .hidden, .state_unknown]' "$SD/context.json")" '[3,1,1,1]'
+_eq "whoami" "$(jq -r .whoami.user "$SD/context.json")" Sam
+_eq "tracker part" "$(jq -r .tracker.title "$SD/tasks/t-1.json")" Mine
+_eq "decisions part" "$(jq -r '.decisions.items[0].id' "$SD/tasks/t-3.json")" d1
+_eq "change by pr number, through repo-resolve (no worktree on disk)" \
+  "$(jq -r '.branches.items[0].change | "\(.number) \(.checks.state)"' "$SD/tasks/t-1.json")" "7 failing"
+_has "the forge was asked for checks and reviews" "$(cat "$TMP/forge/calls")" "change-get 7 --repo acme/widgets --with checks,reviews"
+_eq "change by pr_url" "$(jq -r '.branches.items[0].change.number' "$SD/tasks/t-2.json")" 8
+_eq "backlog and closed tasks have no file" "$(ls "$SD/tasks")" "$(printf 't-1.json\nt-2.json\nt-3.json')"
+_eq "the tracker was only read" "$(grep -cvE '^(list|get|whoami|decisions|list-branches)( |$)' "$DB/calls")" 0
+
+echo "== other machines' writes arrive"
+jq '(.[] | select(.id == "t-1")) |= (.status = "closed") | (.[] | select(.id == "t-4")) |= (.status = "in_progress")' \
+  "$DB/tasks.json" >"$DB/x" && mv "$DB/x" "$DB/tasks.json"
+change 7 7 merged
+OUT="$(REFRESH)"
+_eq "the closed task left the active list, the started one joined" "$(jq -c .tasks.active "$SD/context.json")" '["t-2","t-3","t-4"]'
+_eq "its file is gone (no local work)" "$([ -e "$SD/tasks/t-1.json" ] && echo yes || echo no)" no
+_has "and was reported dropped" "$(jq -c .dropped <<<"$OUT")" "t-1.json"
+
+echo "== local work keeps a closed task's file, up to date"
+"$BATON_HOOK_BIN" state write --context t --leaf t-1 --worktree /wt/t-1 --branch t-1-x >/dev/null
+REFRESH >/dev/null
+_eq "kept" "$(jq -r .tracker.status "$SD/tasks/t-1.json")" closed
+_eq "its merged change observed" "$(jq -r '.branches.items[0].change.state' "$SD/tasks/t-1.json")" merged
+_eq "but it is not active" "$(jq -c .tasks.active "$SD/context.json")" '["t-2","t-3","t-4"]'
+
+echo "== failed reads keep what was there"
+touch "$TMP/forge/down"; echo list-branches >"$DB/fail"; echo whoami >>"$DB/fail"
+REFRESH >/dev/null; RC=$?
+_eq "still exit 0" "$RC" 0
+_eq "the change kept" "$(jq -r '.branches.items[0].change.number' "$SD/tasks/t-2.json")" 8
+_eq "whoami kept" "$(jq -r .whoami.user "$SD/context.json")" Sam
+rm -f "$TMP/forge/down" "$DB/fail"
+echo whoami >"$DB/unsupported"; REFRESH >/dev/null; rm -f "$DB/unsupported"
+_eq "a tracker that cannot say who you are: user null" "$(jq -r .whoami.user "$SD/context.json")" null
+_eq "and nothing is hidden" "$(jq -r .tasks.counts.hidden "$SD/context.json")" 0
+echo list >"$DB/fail"
+OUT="$(REFRESH 2>&1)"; RC=$?
+_eq "an unreadable task list: exit 1" "$RC" 1
+_has "says nothing was written" "$OUT" "nothing was written"
+_eq "the files are as they were" "$(jq -c .tasks.active "$SD/context.json")" '["t-2","t-3","t-4"]'
+rm -f "$DB/fail"
+
+echo "== one task"
+echo '[{"id":"d2","question":"Now?","options":[],"status":"open"}]' >"$DB/t-2.decisions"
+BEFORE="$(cat "$SD/context.json")"
+OUT="$(REFRESH --task t-2)"; RC=$?
+_eq "exit 0" "$RC" 0
+_eq "its decisions refreshed" "$(jq -r '.decisions.items[0].id' "$SD/tasks/t-2.json")" d2
+_eq "context.json untouched" "$(cat "$SD/context.json")" "$BEFORE"
+OUT="$(REFRESH --task t-99 2>&1)"; RC=$?
+_eq "an unknown task: exit 1" "$RC" 1
+REFRESH --task t-5 >/dev/null
+_eq "a closed task with no file gets none" "$([ -e "$SD/tasks/t-5.json" ] && echo yes || echo no)" no
+
+echo "== --no-forge, --if-older, single flight"
+: >"$TMP/forge/calls"
+REFRESH --no-forge >/dev/null
+_eq "--no-forge asks the forge nothing" "$(wc -l <"$TMP/forge/calls" | tr -d ' ')" 0
+: >"$DB/calls"
+OUT="$(REFRESH --if-older 3600)"
+_eq "fresh: nothing done" "$(jq -r .result <<<"$OUT")" fresh
+_eq "and nothing read" "$(wc -l <"$DB/calls" | tr -d ' ')" 0
+OUT="$(REFRESH --task t-2 --if-older 3600)"
+_eq "fresh, one task" "$(jq -r .result <<<"$OUT")" fresh
+_eq "stale: refreshed" "$(REFRESH --if-older 0 | jq -r .result)" refreshed
+mkdir "$SD/.refresh.running"; sleep 30 & SLEEPER=$!; echo "$SLEEPER" >"$SD/.refresh.running/pid"
+_eq "one already running: a no-op" "$(REFRESH | jq -r .result)" running
+kill "$SLEEPER" 2>/dev/null; wait "$SLEEPER" 2>/dev/null
+_eq "a dead runner's lock is taken over" "$(REFRESH | jq -r .result)" refreshed
+_eq "and released" "$([ -e "$SD/.refresh.running" ] && echo yes || echo no)" no
+
+echo "== background"
+rm -f "$SD/context.json"
+OUT="$(REFRESH --background)"
+_eq "returns at once" "$(jq -r .result <<<"$OUT")" started
+for _ in $(seq 1 50); do [ -s "$SD/context.json" ] && break; sleep 0.2; done
+_eq "the detached run wrote the summary" "$(jq -c .tasks.active "$SD/context.json" 2>/dev/null)" '["t-2","t-3","t-4"]'
+for _ in $(seq 1 25); do ls "$SD"/.refresh.ctx.* >/dev/null 2>&1 || break; sleep 0.2; done
+_eq "its context copy is cleaned up" "$(ls "$SD"/.refresh.ctx.* 2>/dev/null | wc -l | tr -d ' ')" 0
+
+echo "== the context by name"
+mkdir -p "$TMP/ws"; jq -r '"name: t\ntask_tracking:\n  type: memo\n  dir: \(.task_tracking.dir)\nintegration:\n  forge: fake\n"' "$CTXF" >"$TMP/ws/context.yaml"
+cp "$HERE/resolve-context.sh" "$S/"
+if command -v yq >/dev/null 2>&1; then
+  OUT="$(cd "$TMP" && BATON_WORKSPACES="$TMP/ws" "$S/state.sh" refresh --context t --no-forge)"; RC=$?
+  _eq "refresh --context <name>" "$RC/$(jq -r .result <<<"$OUT")" "0/refreshed"
+  OUT="$(cd "$TMP" && BATON_WORKSPACES="$TMP/ws" "$S/state.sh" refresh --context nope 2>&1)"; RC=$?
+  _eq "an unknown name: exit 1" "$RC" 1
+else
+  echo "  (yq not installed: --context <name> not tested)"
+fi
+
+echo "== skipped"
+_eq "BATON_STATE_REFRESH=off" "$(BATON_STATE_REFRESH=off REFRESH | jq -r .result)" skipped
+_eq "no binary: reads nothing" \
+  "$(: >"$DB/calls"; BATON_HOOK_BIN="$TMP/none" HOME="$TMP" PATH=/usr/bin:/bin REFRESH | jq -r .result)/$(wc -l <"$DB/calls" | tr -d ' ')" "skipped/0"
+OUT="$("$S/state.sh" --context "$CTXF" bogus 2>&1)"; RC=$?
+_eq "an unknown verb: exit 1" "$RC" 1
+OUT="$(REFRESH --if-older soon 2>&1)"; RC=$?
+_eq "a bad --if-older: exit 1" "$RC" 1
+
+echo
+echo "passed: $PASS  failed: $FAIL"
+[ "$FAIL" -eq 0 ]
