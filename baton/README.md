@@ -342,7 +342,9 @@ hours). The vocabulary, the bookkeeping the verb does, and the cross-checks are 
 `scripts/sweep-check.sh` prints one line per problem in a context: a decision answered but not
 resolved, a task session waiting at a prompt, a date that has passed, a task declared `working`
 that nobody is working, one whose state is unknown, and backlog untouched for two weeks. It only
-reads, and a failed read is a line of its own rather than a clean result. Add `sweep` (or
+reads, from the task records in baton's state directory (the tracker only for the backlog), and a
+failed read, or a part never read into the state directory, is a line of its own rather than a
+clean result. Add `sweep` (or
 `sweep 20m`) to a context's `startup_tasks` and the home session runs it at start and then on a
 schedule until the session ends; without that entry nothing is scheduled. The rules, the exit
 codes and the live-session listing (`agent.sh sessions`) are in

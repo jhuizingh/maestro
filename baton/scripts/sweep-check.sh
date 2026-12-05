@@ -9,19 +9,25 @@
 # prompt, overdue, stalled, unknown, backlog. Nothing to report prints nothing. The rules for each
 # kind are in references/sweep.md.
 #
-# Writes nothing: tracker reads only, no sync, no carrier backfill, no session touched. A read that
-# fails is an `unreadable` line, never a silence.
+# Reads baton's state directory (references/state.md): the context summary and the task records,
+# with their decisions and branches, through `hooks/run state read`; live sessions through
+# `agent.sh sessions`. The tracker is read for one thing the records don't carry: the backlog
+# (`tracker.sh list`, open tasks that are not active and so have no record).
+#
+# Writes nothing: no tracker write, no sync, no refresh of the state files, no session touched. A
+# read that fails, or a part never read into the state directory, is an `unreadable` line, never
+# a silence.
 #
 # Exit status: 0 every check ran, 1 could not run at all, 2 ran but something was unreadable.
 #
-# Requires: jq, git.
+# Requires: jq, the baton-hook binary (for the state directory).
 
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 TRK="$HERE/tracker.sh"
 AGENT="$HERE/agent.sh"
-IDENT="$HERE/task-identity.sh"
+RUN="$HERE/../hooks/run"
 PARKED="$HERE/parked.sh"
 
 _die() { echo "sweep-check: $*" >&2; exit 1; }
@@ -58,9 +64,11 @@ fi
 jq -e 'type == "object"' >/dev/null 2>&1 <<<"$CTX" || _die "no context resolved"
 TMPD="$(mktemp -d "${TMPDIR:-/tmp}/baton-sweep.XXXXXX")" || _die "cannot make a temp directory"
 trap 'rm -rf "$TMPD"' EXIT
-CTXF="$TMPD/context"; FOUND="$TMPD/found"; LIVE="$TMPD/live"; DECS="$TMPD/decisions"; PARK="$TMPD/parked"
+CTXF="$TMPD/context"; FOUND="$TMPD/found"; LIVE="$TMPD/live"; PARK="$TMPD/parked"
 printf '%s' "$CTX" >"$CTXF"
-: >"$FOUND"; : >"$LIVE"; : >"$DECS"; : >"$PARK"
+: >"$FOUND"; : >"$LIVE"; : >"$PARK"
+CNAME="$(jq -r '.name // ""' <<<"$CTX")"
+[[ "$CNAME" =~ ^[a-z0-9][a-z0-9-]*$ ]] || _die "the context has no usable name"
 
 _T() { "$TRK" --context "$CTXF" "$@" 2>/dev/null </dev/null; }
 
@@ -92,81 +100,95 @@ _report() {
 }
 
 # --- tasks ------------------------------------------------------------------------------------
-TASKS="$(_T list --status active)" && jq -e 'type == "array" and all(.[]; type == "object" and (.id | type) == "string")' >/dev/null 2>&1 <<<"$TASKS" || {
-  _found unreadable - "" "the task list could not be read; nothing was checked"
+# The context's summary and task records. A record whose tracker part was never read can't be
+# judged; a closed task's record is kept only to name it in a `prompt` line.
+STATE="$("$RUN" state read --context "$CNAME" </dev/null 2>/dev/null)" \
+  && jq -e 'type == "array" and length == 1 and (.[0].tasks | type) == "array"' >/dev/null 2>&1 <<<"$STATE" || {
+  _found unreadable - "" "baton's state directory could not be read (is the baton-hook binary installed? see baton:doctor); nothing was checked"
   _report
 }
-
-ME="$(_T whoami)" && ME="$(jq -r '.user // ""' 2>/dev/null <<<"$ME")" || ME=""
+STATE="$(jq -c '.[0]' <<<"$STATE")"
+while IFS= read -r F; do
+  [ -n "$F" ] && _found unreadable - "" "a state file could not be read, so its task was not checked: $F"
+done < <(jq -r '.unreadable[]? | "\(.file | split("/") | .[-2:] | join("/")) (\(.error))"' <<<"$STATE")
+jq -e '.summary.tasks != null' >/dev/null <<<"$STATE" \
+  || _found unreadable - "" "the context's task list has not been read into the state directory yet; only tasks with a record were checked"
+ME="$(jq -r '.summary.whoami.user // ""' <<<"$STATE")"
+while IFS=$'\t' read -r ID; do
+  [ -n "$ID" ] && _found unreadable "$ID" "" "its record holds no tracker read yet, so it was not checked"
+done < <(jq -r '.tasks[] | select(.tracker == null) | .leaf' <<<"$STATE")
+RECORDS="$(jq -c '[ .tasks[] | select(.tracker != null)
+  | {id: .leaf} + .tracker + {labels: (.tracker.labels // []), _decisions: .decisions, _branches: .branches} ]' <<<"$STATE")" \
+  || _die "could not read the task records"
+TASKS="$(jq -c 'map(select(.status != "closed"))' <<<"$RECORDS")"
 
 # The tasks to judge: mine, unassigned, or posing a decision.
-MINE="$(jq -c --arg me "$ME" '
+_mine() { jq -c --arg me "$ME" '
   def norm: ascii_downcase | gsub("^\\s+|\\s+$"; "");
   map(.labels = (.labels // []))
   | map(select($me == "" or (.assignee // "") == "" or ((.assignee | norm) == ($me | norm))
-               or (.labels | index("needs-decision")) != null))' <<<"$TASKS")" \
-  || _die "could not read the task list"
+               or (.labels | index("needs-decision")) != null))'; }
+MINE="$(_mine <<<"$TASKS")" || _die "could not read the task records"
+
+# The backlog: open tasks that are not active have no record, so the tracker's list is read for
+# them, and for them only. A task the list shows as active (state.md, "context.json") but that
+# has no record is one the state directory hasn't caught up with: unreadable, not judged.
+if BL="$("$TRK" --context "$CTXF" list --status active 2>/dev/null </dev/null)" \
+   && jq -e 'type == "array" and all(.[]; type == "object" and (.id | type) == "string")' >/dev/null 2>&1 <<<"$BL"; then
+  BL="$(jq -c --argjson rec "$RECORDS" '(($rec | map(.id)) as $ids | map(select(.id as $i | $ids | index($i) | not)))
+    | map(.labels = (.labels // []) | . + {_active: (.status == "in_progress" or .state != null
+                                                     or (.labels | index("needs-decision")) != null)})' <<<"$BL" | _mine)" \
+    || _die "could not read the task list"
+  while IFS=$'\t' read -r ID TITLE; do
+    [ -n "$ID" ] && _found unreadable "$ID" "$TITLE" "active in the tracker, but it has no record in the state directory yet"
+  done < <(jq -r '.[] | select(._active) | [.id, .title // ""] | @tsv' <<<"$BL")
+  BACKLOG_TASKS="$(jq -c 'map(select(._active | not) | del(._active))' <<<"$BL")"
+else
+  BACKLOG_TASKS='[]'
+  _found unreadable - "" "the tracker's task list could not be read; the backlog was not checked"
+fi
 
 # --- live sessions ----------------------------------------------------------------------------
-# Through the agent seam: the context's agent lists its own sessions. BATON_SESSIONS_TYPE, when
-# set, still overrides which sessions backend answers (tests use it; references/sweep.md).
+# Through the agent seam: the context's agent lists its own sessions, each placed on its task.
+# BATON_SESSIONS_TYPE, when set, still overrides which sessions backend answers (tests use it;
+# references/sweep.md).
 SESS="$("$AGENT" --context "$CTXF" sessions 2>/dev/null </dev/null)" || {
   SESS='[]'
   _found unreadable - "" "live sessions could not be listed; prompts not checked, and stalled/unknown judged as if none were live"
 }
 while IFS= read -r S; do
   [ -n "$S" ] || continue
-  CWD="$(jq -r .cwd <<<"$S")"
-  [ -n "$CWD" ] && [ -d "$CWD" ] || continue
-  ID_JSON="$("$IDENT" --worktree "$CWD" --context "$CTXF" --no-backfill --format json 2>/dev/null </dev/null)" || continue
-  LEAF="$(jq -r '.leaf // empty' 2>/dev/null <<<"$ID_JSON")"
-  [ -n "$LEAF" ] || continue
+  LEAF="$(jq -r .leaf <<<"$S")"
   printf '%s\n' "$LEAF" >>"$LIVE"
   [ "$(jq -r .status <<<"$S")" = waiting ] || continue
   WHAT="$(jq -r '"session " + (.name // .id // "?") + " is waiting at a prompt"
                  + (if .waiting_for then " (\(.waiting_for))" else "" end)' <<<"$S")"
-  TITLE="$(jq -r --arg id "$LEAF" '[ .[] | select(.id == $id) ][0] | .title // ""' <<<"$TASKS")"
-  if jq -e --arg id "$LEAF" 'any(.[]; .id == $id)' >/dev/null <<<"$TASKS"; then
-    _found prompt "$LEAF" "$TITLE" "$WHAT"
-  else
-    # Not active here: closed in this tracker, or another context's task.
-    T="$(_T get "$LEAF")"; RC=$?
-    case "$RC" in
-      0) _found prompt "$LEAF" "$(jq -r '.title // ""' <<<"$T")" "$WHAT, and the task is closed" ;;
-      3) : ;;
-      *) _found unreadable "$LEAF" "" "$WHAT, and its task could not be read" ;;
-    esac
-  fi
-done < <(jq -c '.[]' <<<"$SESS")
+  R="$(jq -c --arg id "$LEAF" '[ .[] | select(.id == $id) ][0] // {}' <<<"$RECORDS")"
+  # Reported for any task of this context, closed ones included: the session is on this machine.
+  if [ "$(jq -r '.status // ""' <<<"$R")" = closed ]; then WHAT="$WHAT, and the task is closed"; fi
+  _found prompt "$LEAF" "$(jq -r '.title // ""' <<<"$R")" "$WHAT"
+done < <(jq -c --arg c "$CNAME" '.[] | select((.leaf | type) == "string" and (.context == null or .context == $c))' <<<"$SESS")
 
 # --- decisions --------------------------------------------------------------------------------
-while IFS= read -r ID; do
-  [ -n "$ID" ] || continue
-  D="$(_T decisions "$ID")"; RC=$?
-  if [ "$RC" -eq 4 ]; then D='[]'; RC=0; fi     # no decision records: only notes to read by hand
-  if [ "$RC" -ne 0 ] || ! jq -e 'type == "array"' >/dev/null 2>&1 <<<"$D"; then
-    TITLE="$(jq -r --arg id "$ID" '.[] | select(.id == $id) | .title // ""' <<<"$MINE")"
-    _found unreadable "$ID" "$TITLE" "its decisions could not be read"
-    continue
-  fi
-  jq -c --arg id "$ID" '{id: $id, decisions: .}' <<<"$D" >>"$DECS"
-done < <(jq -r '.[] | select(.labels | index("needs-decision")) | .id' <<<"$MINE")
+while IFS=$'\t' read -r ID TITLE; do
+  [ -n "$ID" ] && _found unreadable "$ID" "$TITLE" "its decisions have not been read into the state directory yet"
+done < <(jq -r '.[] | select((.labels | index("needs-decision")) and ._decisions == null) | [.id, .title // ""] | @tsv' <<<"$MINE")
 
 # --- parked tasks -----------------------------------------------------------------------------
-while IFS= read -r ID; do
-  [ -n "$ID" ] || continue
-  if R="$(_T list-branches "$ID")" && jq -e 'type == "array"' >/dev/null 2>&1 <<<"$R" \
-     && P="$("$PARKED" --today "$TODAY" <<<"$R")"; then
+while IFS= read -r T; do
+  [ -n "$T" ] || continue
+  ID="$(jq -r .id <<<"$T")"
+  if jq -e '._branches != null' >/dev/null <<<"$T" \
+     && P="$(jq -c '._branches.items' <<<"$T" | "$PARKED" --today "$TODAY")"; then
     jq -c --arg id "$ID" '{id: $id} + .' <<<"$P" >>"$PARK"
   else
-    TITLE="$(jq -r --arg id "$ID" '.[] | select(.id == $id) | .title // ""' <<<"$MINE")"
-    _found unreadable "$ID" "$TITLE" "parked, but its branch registry could not be read"
+    _found unreadable "$ID" "$(jq -r '.title // ""' <<<"$T")" "parked, but its branches have not been read into the state directory yet"
   fi
-done < <(jq -r '.[] | select(.labels | index("keep-task-open")) | .id' <<<"$MINE")
+done < <(jq -c '.[] | select(.labels | index("keep-task-open"))' <<<"$MINE")
 
 # --- the rules --------------------------------------------------------------------------------
 jq -c --arg today "$TODAY" --arg now "$NOW" --argjson stalled_h "$STALLED_H" --argjson stale_d "$STALE_D" \
-  --rawfile live "$LIVE" --slurpfile decs "$DECS" --slurpfile park "$PARK" '
+  --rawfile live "$LIVE" --slurpfile park "$PARK" --argjson backlog "$BACKLOG_TASKS" '
   def ts: if type != "string" then null
     else (sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z")) as $s
       | try ($s | fromdateiso8601) catch null end;
@@ -178,14 +200,14 @@ jq -c --arg today "$TODAY" --arg now "$NOW" --argjson stalled_h "$STALLED_H" --a
   def has($l): (.labels | index($l)) != null;
   ($now | fromdateiso8601) as $n
   | ($live | split("\n")) as $live
-  | (reduce $decs[] as $d ({}; .[$d.id] = $d.decisions)) as $decs
   | (reduce $park[] as $p ({}; .[$p.id] = $p)) as $park
+  | . + $backlog
   | [ .[]
       | . as $t
       | (.updated_at | ts) as $upd
       | ((.state // {}).state // null) as $st
       | (($live | index($t.id)) != null) as $is_live
-      | ($decs[$t.id]) as $ds
+      | (if has("needs-decision") then ._decisions.items else null end) as $ds
       | (has("keep-task-open") or has("ready-for-worktree-delete")) as $is_parked
       | {id, title: (.title // "")} as $base
       | ( ($ds // [])[] | select(.status == "answered")

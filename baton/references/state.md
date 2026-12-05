@@ -35,8 +35,8 @@ works whatever tracker, forge and agent produced the state.
 **Status.** Schema 2. The writer is the `baton-state` library (`baton-state/` at the repo root),
 used by `baton-hook`: `baton-hook claude-code event` for the session hooks, and `baton-hook state
 …` for everything else. kiro sessions write nothing yet: their decoder is phase 4f. fermata is a
-reader, through the same library. baton's own reader is `baton-hook state sessions`, which
-`agent.sh sessions` and the sweep use. Where this file says "the writer", it means that library; a
+reader, through the same library. baton's own readers are `baton-hook state sessions` and
+`baton-hook state read`, which `agent.sh sessions` and the sweep use. Where this file says "the writer", it means that library; a
 writer in any other language has to follow the same rules.
 
 Schema 2 makes baton the owner of the tracker for its readers: the tracker's view of each task,
@@ -614,6 +614,14 @@ missing, and treats a failure as non-fatal:
 `agent.sh sessions` (`sweep.md`), with `leaf`, `context`, `agent` and `role` added. It writes
 nothing, skips (and names on stderr) a file it can't read, and prints nothing at all without the
 binary, which its callers read as "cannot tell".
+
+`hooks/run state read [--context C]` prints the snapshots as they are, for scripts that judge
+tasks (the sweep) or place sessions on them (`agent.sh sessions`): one `{context, summary, tasks,
+unreadable}` per context with a directory (exactly one with `--context`). `summary` is
+`context.json` (null when there is none), `tasks` every task file, and `unreadable` the
+`{file, error}` of each file that could not be used, which is left out of the rest. An
+older-schema file is skipped without a report, as above. It writes nothing, and prints nothing
+without the binary.
 
 `state write --workflow <json> --cause <text>` writes the derived workflow state and appends a
 `transition` line when its phase, ball, `who` or flags changed. `state derive` is the derivation
