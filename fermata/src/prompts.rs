@@ -2,8 +2,9 @@
 //!
 //! A session's open dialog is its state file's `waiting` (`state`). For a question in a task's
 //! session, the engine writes one mirror file per question under `<store root>/prompts/`, and
-//! `sync` brings the tracker in line with them. See "Prompts" in DESIGN.md.
-use crate::baton::{NewDecision, Tracker};
+//! `sync` brings the tracker in line with them, through baton's frontend command (`decide`,
+//! `resolve`), reading the decisions back from the state files. See "Prompts" in DESIGN.md.
+use crate::baton::{Frontend, NewDecision};
 use crate::delivery;
 use crate::log;
 use crate::model::{Decision, DecisionStatus, JoinedTask, Prompt, Session};
@@ -310,13 +311,18 @@ fn hopeless(e: &anyhow::Error) -> bool {
     unsupported(e) || e.to_string().starts_with("not found")
 }
 
-type Trackers<'a> = &'a dyn Fn(&Mirror) -> Result<Arc<dyn Tracker>>;
+/// Where a mirror's writes go (its context's frontend command), and its task's decisions as
+/// the state files show them (None: not read, or no task file).
+pub struct Seams<'a> {
+    pub frontend: &'a dyn Fn(&Mirror) -> Result<Arc<dyn Frontend>>,
+    pub decisions: &'a dyn Fn(&Mirror) -> Option<Vec<Decision>>,
+}
 
 /// Bring the tracker in line with every mirror. Returns one line per change made.
-pub fn sync(store: &Store, trackers: Trackers, sessions: Sessions) -> Result<Vec<String>> {
+pub fn sync(store: &Store, seams: &Seams, sessions: Sessions) -> Result<Vec<String>> {
     let mut out = vec![];
     for m in all(store) {
-        match sync_one(store, &m, trackers, sessions) {
+        match sync_one(store, &m, seams, sessions) {
             Ok(Some(l)) => out.push(l),
             Ok(None) => {}
             Err(e) => log::warn(format!("prompt decision {} on {}: {e:#}", m.id, m.task)),
@@ -328,7 +334,7 @@ pub fn sync(store: &Store, trackers: Trackers, sessions: Sessions) -> Result<Vec
 fn sync_one(
     store: &Store,
     m: &Mirror,
-    trackers: Trackers,
+    seams: &Seams,
     sessions: Sessions,
 ) -> Result<Option<String>> {
     let st = standing(m, sessions);
@@ -338,7 +344,7 @@ fn sync_one(
         Standing::Unknown => Ok(None),
         Standing::Open if m.recorded || m.gave_up.is_some() => Ok(None),
         Standing::Open => {
-            let posed = trackers(m)?.decide(
+            let posed = (seams.frontend)(m)?.decide(
                 &m.task,
                 &NewDecision {
                     id: &m.id,
@@ -350,7 +356,8 @@ fn sync_one(
             );
             match posed {
                 Ok(()) => {}
-                // A try whose answer was lost: the id is ours, so the decision is too.
+                // A try whose answer was lost: the id is ours, so the decision is too (baton says
+                // `exists` and exits 0, which is already Ok).
                 Err(e) if e.to_string().contains("already exists") => {}
                 Err(e) if hopeless(&e) => {
                     update(store, &m.id, |m| m.gave_up = Some(format!("{e:#}")))?;
@@ -367,7 +374,7 @@ fn sync_one(
             Ok(None)
         }
         Standing::Moved | Standing::Ended => {
-            let r = close(store, m, &st, trackers);
+            let r = close(store, m, &st, seams);
             if r.is_err() && expired(m) {
                 log::warn(format!("prompt decision {} on {}: gave up", m.id, m.task));
                 remove(store, &m.id);
@@ -391,40 +398,44 @@ fn in_flight(d: &delivery::Delivery) -> bool {
 }
 
 /// Resolve the decision of a question that is no longer open in its pane.
-fn close(store: &Store, m: &Mirror, st: &Standing, trackers: Trackers) -> Result<Option<String>> {
-    let trk = trackers(m)?;
+fn close(store: &Store, m: &Mirror, st: &Standing, seams: &Seams) -> Result<Option<String>> {
+    let trk = (seams.frontend)(m)?;
     let mut outcome = match (&m.answer, st) {
         (Some(a), _) if a.is_empty() => "answered in the session".to_string(),
         (Some(a), _) => format!("answered in the session: {a}"),
         (None, Standing::Ended) => "the session ended before it was answered".into(),
         (None, _) => "the session moved past the prompt".into(),
     };
-    // An answer given elsewhere that has not reached anyone must not be resolved away.
-    if m.answer.is_none() || !m.recorded {
-        match trk.decisions(&m.task) {
-            Err(e) if hopeless(&e) => {}
-            Err(e) => return Err(e),
-            Ok(ds) => {
-                let Some(d) = ds.iter().find(|d| d.id.as_deref() == Some(&m.id)) else {
+    // An answer given elsewhere that has not reached anyone must not be resolved away. With no
+    // decisions in the files to look at, it is resolved anyway: baton says if it is unknown.
+    if (m.answer.is_none() || !m.recorded)
+        && let Some(ds) = (seams.decisions)(m)
+    {
+        let Some(d) = ds.iter().find(|d| d.id.as_deref() == Some(&m.id)) else {
+            // The write-through put every decision posed here in the file: never recorded.
+            remove(store, &m.id);
+            return Ok(None);
+        };
+        {
+            if d.status == DecisionStatus::Resolved {
+                remove(store, &m.id);
+                return Ok(None);
+            }
+            if m.answer.is_none() && d.status == DecisionStatus::Answered {
+                let mine: Vec<_> = delivery::all(store)
+                    .into_iter()
+                    .filter(|x| x.route == "session")
+                    .filter(|x| x.decision.as_deref() == Some(&m.id))
+                    .collect();
+                if mine.iter().any(in_flight) {
+                    return Ok(None);
+                }
+                if !mine.iter().any(|x| x.received_at.is_some()) {
+                    // Waiting on the orchestrator now, like any answered decision.
                     remove(store, &m.id);
                     return Ok(None);
-                };
-                if m.answer.is_none() && d.status == DecisionStatus::Answered {
-                    let mine: Vec<_> = delivery::all(store)
-                        .into_iter()
-                        .filter(|x| x.route == "session")
-                        .filter(|x| x.decision.as_deref() == Some(&m.id))
-                        .collect();
-                    if mine.iter().any(in_flight) {
-                        return Ok(None);
-                    }
-                    if !mine.iter().any(|x| x.received_at.is_some()) {
-                        // Waiting on the orchestrator now, like any answered decision.
-                        remove(store, &m.id);
-                        return Ok(None);
-                    }
-                    outcome = "answered, and the session received it".into();
                 }
+                outcome = "answered, and the session received it".into();
             }
         }
     }
@@ -458,12 +469,18 @@ pub fn sync_real(store: &Store, wait: bool) -> Result<Vec<String>> {
         return Ok(vec![]);
     }
     let baton = crate::baton::locate_baton().context("baton not found")?;
+    crate::baton::version(&baton)?;
+    let root = crate::state::root();
     sync(
         store,
-        &|m| {
+        &Seams {
             // The session's own context: its state directory is that context's.
-            let ctx = crate::baton::resolve_context(&baton, &m.context)?;
-            Ok(Arc::new(crate::baton::ShellTracker::new(&baton, ctx)))
+            frontend: &|m| {
+                Ok(Arc::new(crate::baton::ShellFrontend::new(
+                    &baton, &m.context,
+                )))
+            },
+            decisions: &|m| crate::core::decisions_in_state(root.as_deref()?, &m.context, &m.task),
         },
         &seen,
     )
@@ -647,21 +664,12 @@ pub mod tests {
         }
     }
 
-    impl Tracker for Trk {
-        fn list(&self, _: &str) -> Result<Vec<crate::model::Task>> {
-            panic!("sync lists nothing")
-        }
-        fn get(&self, _: &str) -> Result<crate::model::Task> {
-            panic!("sync gets nothing")
-        }
-        fn list_branches(&self, _: &str) -> Result<Vec<crate::model::Branch>> {
-            panic!("sync lists no branches")
-        }
+    impl Frontend for Trk {
         fn note(&self, _: &str, _: &str) -> Result<()> {
             panic!("sync writes no notes")
         }
-        fn decisions(&self, _: &str) -> Result<Vec<Decision>> {
-            Ok(self.decisions.lock().unwrap().clone())
+        fn reply(&self, _: &str, _: &str, _: &str, _: &str) -> Result<()> {
+            panic!("sync writes no replies")
         }
         fn decide(&self, id: &str, d: &NewDecision) -> Result<()> {
             let c = format!("decide {id} {} {} {:?}", d.id, d.question, d.rec);
@@ -721,10 +729,11 @@ pub mod tests {
     }
 
     fn run(st: &Store, t: &Arc<Trk>, w: &World) -> Vec<String> {
-        sync(st, &|_| Ok(t.clone() as Arc<dyn Tracker>), &|_| {
-            w.0.lock().unwrap().clone()
-        })
-        .unwrap();
+        let seams = Seams {
+            frontend: &|_| Ok(t.clone() as Arc<dyn Frontend>),
+            decisions: &|_| Some(t.decisions.lock().unwrap().clone()),
+        };
+        sync(st, &seams, &|_| w.0.lock().unwrap().clone()).unwrap();
         t.calls()
     }
 

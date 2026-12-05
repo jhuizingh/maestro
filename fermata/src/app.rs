@@ -377,7 +377,7 @@ pub struct App {
     /// The context `M` returns to: the last one picked.
     pub last_ctx: Option<String>,
     pub detail_id: Option<String>,
-    /// Tasks whose registry entries were read for the detail since the last snapshot.
+    /// Tasks whose file was re-read for the detail since the last snapshot.
     registry_read: HashSet<String>,
     /// The list the detail was opened from, shown beside it in the wide layout.
     pub detail_from: View,
@@ -528,9 +528,9 @@ impl App {
         if let Some(e) = self.snap.errors.first() {
             return format!("{n} tasks · {} error(s): {e}", self.snap.errors.len());
         }
-        let stale = |c: &Context| c.stale.as_ref().map(|s| (c.name.clone(), s.text()));
-        match self.snap.contexts.iter().find_map(stale) {
-            Some((c, st)) => format!("{n} tasks · {c}: {st}"),
+        let unread = |c: &&Context| !c.name.is_empty() && c.observed_at.is_none();
+        match self.snap.contexts.iter().find(unread) {
+            Some(c) => format!("{n} tasks · {}: not read by baton yet — R asks it", c.name),
             None => format!("{n} tasks"),
         }
     }
@@ -818,6 +818,18 @@ impl App {
     /// Whether the lists are cut into one block per context.
     pub fn grouped(&self) -> bool {
         self.scope == Scope::All
+    }
+
+    /// How old the tasks in scope are: the oldest `observed_at` among the contexts in scope (None
+    /// inside for a context baton has not read yet). None when no context is in scope.
+    pub fn tasks_read_at(&self) -> Option<Option<String>> {
+        let mut at: Vec<Option<&String>> = self
+            .contexts()
+            .filter(|c| self.in_scope(Some(&c.name)))
+            .map(|c| c.observed_at.as_ref())
+            .collect();
+        at.sort();
+        at.first().map(|a| a.cloned())
     }
 
     pub fn in_scope(&self, ctx: Option<&str>) -> bool {
@@ -1780,8 +1792,9 @@ impl App {
         }
     }
 
-    /// Re-read the detail's task with its registry entries; `force` also bypasses ticket and PR
-    /// caches (`r`). Opening a detail does it unforced, once per task per snapshot.
+    /// Re-read the detail's task from its state file; `force` (`r`) also asks baton to read it
+    /// again and bypasses the ticket cache. Opening a detail does it unforced, once per task per
+    /// snapshot.
     fn refresh_detail(&mut self, force: bool) {
         let Some(task) = self.current().map(Task::task_ref) else {
             return;
@@ -2278,11 +2291,8 @@ pub mod tests {
         crate::config::Context {
             name: n.into(),
             workspace: format!("/ws/{n}").into(),
-            tracker_dir: None,
-            github_owner: None,
             home: None,
             member_repos: vec![],
-            ctx_json: String::new(),
             adapter: None,
             adapter_error: None,
         }
@@ -2407,19 +2417,17 @@ pub mod tests {
         assert_eq!(app.visible_tasks().len(), 2);
         assert_eq!(app.status, "2 tasks (cached) · loading…");
         app.m.contexts = vec![ctx("c")];
-        app.m.tracker_stale.insert(
-            "c".into(),
-            model::Stale {
-                as_of: "2026-11-21T14:02:00Z".into(),
-                error: "timed out".into(),
-            },
-        );
         app.load();
         assert!(
-            app.status.contains("refresh failed: timed out"),
+            app.status.contains("c: not read by baton yet"),
             "{}",
             app.status
         );
+        app.m
+            .observed
+            .insert("c".into(), Some("2026-11-21T14:02:00Z".into()));
+        app.load();
+        assert_eq!(app.status, "2 tasks");
         app.m.errors = vec!["boom".into()];
         app.load();
         assert_eq!(app.status, "2 tasks · 1 error(s): boom");

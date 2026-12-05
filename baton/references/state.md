@@ -279,13 +279,15 @@ with local work here, whichever writer gets to it first.
         "forge": "github", "repo": "acme/widgets", "number": 91,
         "url": "https://github.com/acme/widgets/pull/91",
         "state": "open", "draft": false, "merged_at": null, "mergeable": "yes",
-        "checks": {"state": "failing", "failing": ["test"], "pending": []},
+        "checks": {"state": "failing", "failing": ["test"], "pending": [],
+                   "runs": [{"name": "test", "state": "failing", "url": "https://ci.example/run/7"}]},
         "review_decision": "review_required", "review_requests": ["pat"],
         "observed_at": "2026-12-03T20:15:42Z"
       }
     }],
     "observed_at": "2026-12-03T20:15:40Z"
   },
+  "review": null,
   "last_prompt": "run baton:resume",
   "last_message": "The export works; opening the PR next.",
   "last_tool": "Bash",
@@ -309,6 +311,7 @@ with local work here, whichever writer gets to it first.
 | `tracker` | object \| null | tracker | the task as the tracker holds it, below |
 | `decisions` | object \| null | tracker | its decisions: `items`, `observed_at`, below |
 | `branches` | object \| null | tracker | its branches from the registry, each with its change request: `items`, `observed_at`, below |
+| `review` | object \| null | tracker | for a `pr-review` task, whether the review is waiting on you: `pending`, `why`, `observed_at`, below. Null for any other task, and until observed |
 | `last_prompt` | string \| null | hook | the last prompt a person (or a reader on their behalf) gave a session on this task |
 | `last_message` | string \| null | hook | the end of the last turn's final message |
 | `last_tool` | string \| null | hook | the agent's name for the last tool called |
@@ -378,12 +381,28 @@ separately from the tracker):
 | `draft` | boolean | |
 | `merged_at` | time \| null | |
 | `mergeable` | string | `yes` \| `no` \| `unknown` |
-| `checks` | object \| null | `state` (`passing` \| `failing` \| `pending` \| `none`), `failing` and `pending` (check names). Null when checks were not read |
+| `checks` | object \| null | `state` (`passing` \| `failing` \| `pending` \| `none`), `failing` and `pending` (check names), and `runs`: `[{name, state, url}]`, one per check, its latest run, oldest first (`forge.md`, `checks.runs`; `state` is `passing` \| `failing` \| `pending`, `url` its page or null). Null when checks were not read |
 | `review_decision` | string \| null | `approved` \| `changes_requested` \| `review_required` \| `none`; null when reviews were not read |
 | `review_requests` | list of strings | logins (or teams) whose review is requested |
 | `observed_at` | time | when the forge was read |
 
 `change` is null when the branch has no change request, or the forge has not been read for it.
+
+### `review`
+
+`{pending, why, observed_at}` on a task labelled `pr-review`; null on every other task and until
+the first refresh reads it. It is the verdict of `scripts/pr-review.sh rank`, the one place the
+"review waiting on you" rule lives, so a reader never re-derives it:
+
+| field | type | meaning |
+|---|---|---|
+| `pending` | string | `yes` (waiting on you), `no`, or `unknown` (the PR could not be read) |
+| `why` | string \| null | the reason, e.g. `review requested`, `no review submitted yet`, `PR merged`, `leaf closed` |
+| `observed_at` | time | when the verdict was computed |
+
+It is written whole by a refresh; a refresh that could not rank (`--no-forge`, or `rank` failed)
+leaves the part as it was. Added within schema 2 (additive: a reader of an older file sees it
+absent), as is `checks.runs`.
 
 ### `workflow`
 
@@ -593,7 +612,8 @@ change-get`) for each change request, and `Whoami::from_whoami`; `Store::update_
 other machines and by other tools reach this machine's files. It reads through the seams only
 (`tracker.sh list --status active`, `whoami`, then for each task to refresh `get`,
 `decisions --all`, `list-branches`, and `forge.sh change-get --with checks,reviews` for every
-branch with a change request) and writes through `baton-hook state refresh`, which owns the
+branch with a change request, each change's `checks.runs` kept, and `pr-review.sh rank` over the tasks labelled
+`pr-review`, whose verdict becomes the task's `review` part; `--no-forge` skips both) and writes through `baton-hook state refresh`, which owns the
 active rule, the counts and the format:
 
 ```

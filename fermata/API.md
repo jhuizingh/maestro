@@ -91,8 +91,9 @@ api -i -H 'If-None-Match: "9f3c-41"' "$API/state"
 - A task is named by `context` and `id` together: ids are unique only within a context's tracker.
   Encode both in URLs.
 - Scope, filters and mine or everyone are yours to apply. `/state` covers everything.
-- **Nothing in flight is not the same as not read yet.** Show `phase`, `stale`, the `…_error` and
-  `…_stale` fields and degraded `health` rows. A failed source keeps its last good data.
+- **Nothing in flight is not the same as not read yet.** Show `phase`, the ages in `observed_at`
+  and `observed` (when baton last read the tracker and the forge; null is "not read yet"), the
+  `ticket_…` fields and degraded `health` rows. A failed source keeps its last good data.
 - Text from tasks, tickets and transcripts is untrusted. Escape it before putting it in a page.
 
 ## Reads
@@ -219,7 +220,8 @@ worktrees are in the data.
 |---|---|
 | `name` | empty in the last one, which stands for sessions of no context |
 | `me`? | who you are in its tracker; when null, every task counts as yours |
-| `stale`? | a Stale: its task list is the last good one |
+| `stale`? | always null: fermata shows baton's state files, whose age is `observed_at` |
+| `observed_at`? | when baton last read its task list from the tracker; null: not read yet |
 | `counts` | `shown` and `mine` (tasks), `needs_you`, `open_decisions`, `state_unknown`, `backlog` (active but not shown), `sessions` |
 
 **Stale** is `as_of` (when the data was read) and `error` (why it is not newer).
@@ -245,11 +247,13 @@ worktrees are in the data.
 | `progress` | `status_line`?, `checklist`? (`[done, total]`), `done`, `next` (lists of text) |
 | `ticket_key`?, `ticket_url`?, `ticket`? | the linked ticket; `ticket` is null until it is read |
 | `ticket_error`?, `ticket_stale`? | why it could not be read; a Stale |
-| `pr`?, `pr_error`?, `pr_stale`? | the same for its pull request |
+| `pr`? | its pull request as baton last read it from the forge |
+| `pr_error`?, `pr_stale`? | always null: fermata reads no PR itself (see `observed`) |
 | `review_waiting`? | why a review of somebody else's PR waits on you |
 | `review_unknown`? | why that could not be told: it may be waiting |
-| `review_stale`? | a Stale |
+| `review_stale`? | always null (see `observed`) |
 | `last_change`? | |
+| `observed` | when baton last read each part: `tracker` (the task), `decisions`, `branches`, `pr`, `review`; each null when not read yet |
 
 `badge` is one of `needs-you`, `review-requested`, `review-unknown`, `overdue`, `ci-failing`,
 `ready-to-merge`, `waiting-on-ci`, `state-stale`, `stalled`, `worker-running`, `interactive`,

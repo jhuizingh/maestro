@@ -12,7 +12,6 @@ mod delivery;
 mod desk;
 mod engine;
 mod fetch;
-mod forge;
 mod goto;
 mod health;
 mod history;
@@ -21,15 +20,12 @@ mod log;
 mod model;
 mod notes;
 mod panes;
-mod pr;
 mod project;
 mod prompts;
 mod react;
-mod review;
 mod routing;
 mod server;
 mod sessions;
-mod signature;
 mod sort;
 mod state;
 mod store;
@@ -39,7 +35,6 @@ mod turns;
 mod ui;
 mod util;
 mod watch;
-mod worktrees;
 
 use anyhow::{Result, bail};
 use std::sync::Arc;
@@ -167,7 +162,7 @@ fn dump(args: &Args) -> Result<()> {
             "me": snap.me,
             "tasks": snap.tasks,
             "backlog": snap.backlog,
-            "tracker_stale": snap.tracker_stale,
+            "observed": snap.observed,
             "health": snap.health,
         })
     };
@@ -187,8 +182,11 @@ fn doctor() -> Result<bool> {
     for e in &snap.errors {
         println!("error: {e}");
     }
-    for (c, st) in &snap.tracker_stale {
-        println!("stale: {c} tasks {}", st.text());
+    for (c, at) in &snap.observed {
+        match at {
+            Some(at) => println!("tasks: {c} as baton read them at {at}"),
+            None => println!("tasks: {c} not read by baton yet"),
+        }
     }
     Ok(!snap.health.iter().any(|r| r.degraded))
 }

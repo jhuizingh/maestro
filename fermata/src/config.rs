@@ -74,20 +74,29 @@ pub struct Adapter {
 #[derive(Debug, Clone, Serialize)]
 pub struct Context {
     pub name: String,
+    /// Its workspace; empty for a context known only from the state directory.
     pub workspace: PathBuf,
-    pub tracker_dir: Option<PathBuf>,
-    pub github_owner: Option<String>,
     /// `home`, when set (tilde-expanded); with `workspace`, the context's own directories.
     pub home: Option<PathBuf>,
     /// `member_repos` as written: paths or globs, `~` unexpanded.
     pub member_repos: Vec<String>,
-    #[serde(skip)]
-    pub ctx_json: String,
     pub adapter: Option<Adapter>,
     pub adapter_error: Option<String>,
 }
 
 impl Context {
+    /// A context known only from the state directory: no workspace, so no adapter.
+    pub fn named(name: &str) -> Self {
+        Context {
+            name: name.into(),
+            workspace: PathBuf::new(),
+            home: None,
+            member_repos: vec![],
+            adapter: None,
+            adapter_error: None,
+        }
+    }
+
     pub fn adapter_path(&self) -> PathBuf {
         self.workspace.join("fermata.yaml")
     }
@@ -120,7 +129,7 @@ pub fn workspaces() -> Result<Vec<PathBuf>> {
     Ok(r.workspaces.iter().map(|s| expand_tilde(s)).collect())
 }
 
-/// Parse one workspace's context.yaml + fermata.yaml. `ctx_json` is filled in by the caller.
+/// One workspace's context.yaml (its name and directories only) and fermata.yaml.
 pub fn load_context(workspace: &Path) -> Result<Context> {
     let cfg = workspace.join("context.yaml");
     let y: serde_yaml::Value = serde_yaml::from_str(
@@ -134,8 +143,6 @@ pub fn load_context(workspace: &Path) -> Result<Context> {
             .to_string_lossy()
             .into_owned()
     });
-    let tracker_dir = s(&y["task_tracking"]["dir"]).map(|d| expand_tilde(&d));
-    let github_owner = s(&y["github"]["owner"]);
     let home = s(&y["home"]).map(|h| expand_tilde(&h));
     let member_repos = y["member_repos"]
         .as_sequence()
@@ -144,11 +151,8 @@ pub fn load_context(workspace: &Path) -> Result<Context> {
     let mut ctx = Context {
         name,
         workspace: workspace.to_path_buf(),
-        tracker_dir,
-        github_owner,
         home,
         member_repos,
-        ctx_json: String::new(),
         adapter: None,
         adapter_error: None,
     };
@@ -210,21 +214,6 @@ pub fn glob(pat: &str, s: &str) -> bool {
         }
     }
     go(&p, &s)
-}
-
-/// Fallback context JSON when resolve-context.sh is unavailable: the yaml plus `_workspace`.
-pub fn yaml_to_ctx_json(workspace: &Path) -> Result<String> {
-    let y: serde_yaml::Value =
-        serde_yaml::from_str(&std::fs::read_to_string(workspace.join("context.yaml"))?)?;
-    let mut j = serde_json::to_value(y)?;
-    if let Some(o) = j.as_object_mut() {
-        o.insert(
-            "_workspace".into(),
-            serde_json::Value::String(workspace.to_string_lossy().into_owned()),
-        );
-        o.insert("_match".into(), "env".into());
-    }
-    Ok(j.to_string())
 }
 
 /// A key as one YAML value: quoted when it would read as something else. JSON is YAML.
@@ -422,11 +411,8 @@ mod tests {
         let c = |name: &str, ws: &str, members: &[&str]| Context {
             name: name.into(),
             workspace: ws.into(),
-            tracker_dir: None,
-            github_owner: None,
             home: None,
             member_repos: members.iter().map(|m| m.to_string()).collect(),
-            ctx_json: String::new(),
             adapter: None,
             adapter_error: None,
         };

@@ -343,21 +343,6 @@ where
             f.at -= ms;
         }
     }
-
-    /// Seed a good value, as if fetched now.
-    #[cfg(test)]
-    pub fn seed(&self, scope: &str, key: &str, v: T) {
-        let slot = self.slot(&format!("{scope}|{key}"));
-        let mut st = slot.st.lock().unwrap();
-        st.loaded = true;
-        st.entry = Entry {
-            good: Some(Good {
-                value: v,
-                at: now_ms(),
-            }),
-            fail: None,
-        };
-    }
 }
 
 #[cfg(test)]

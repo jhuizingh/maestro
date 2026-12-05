@@ -3,7 +3,7 @@
 //! Every struct keeps the fields it doesn't know in `extra`, so a write by this version never
 //! drops a field a newer writer of the same schema added.
 
-use crate::observed::{BranchEntry, Decision, Observed, TrackerTask};
+use crate::observed::{BranchEntry, Decision, Observed, Review, TrackerTask};
 use crate::text;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -66,6 +66,9 @@ pub struct Task {
     pub tracker: Option<TrackerTask>,
     pub decisions: Option<Observed<Decision>>,
     pub branches: Option<Observed<BranchEntry>>,
+    /// A review task's verdict (`pr-review` tasks only); none until observed. *Optional*.
+    #[serde(default)]
+    pub review: Option<Review>,
     pub last_prompt: Option<String>,
     pub last_message: Option<String>,
     pub last_tool: Option<String>,
@@ -92,6 +95,7 @@ impl Task {
             tracker: None,
             decisions: None,
             branches: None,
+            review: None,
             last_prompt: None,
             last_message: None,
             last_tool: None,

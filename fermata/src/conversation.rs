@@ -420,23 +420,19 @@ pub fn build(
     all.into_iter().map(|(_, e)| e).collect()
 }
 
-/// `build` with the store's turns and the tracker's decisions. Slow: runs off the UI thread.
+/// `build` with the store's turns and the task's decisions as its state file shows them, resolved
+/// ones included. Slow: runs off the UI thread.
 pub fn load(
     loader: &Loader,
     ctx: Option<&Context>,
     t: &JoinedTask,
     sessions: &[Session],
 ) -> Vec<Entry> {
-    let decisions = match ctx {
-        Some(c) => loader
-            .tracker(c)
-            .decisions_all(&t.task.id)
-            // A backend without the verb holds no decision records to miss.
-            .or_else(|e| match format!("{e:#}") {
-                e if e.starts_with("unsupported verb") => Ok(t.decisions.clone()),
-                e => Err(e),
-            }),
-        None => Err(format!("context {} is not loaded", t.context)),
+    let decisions = match (ctx, loader.state_root.as_deref()) {
+        (Some(c), Some(root)) => Ok(crate::core::decisions_in_state(root, &c.name, &t.task.id)
+            .unwrap_or_else(|| t.decisions.clone())),
+        (Some(_), None) => Ok(t.decisions.clone()),
+        (None, _) => Err(format!("context {} is not loaded", t.context)),
     };
     let turns = turns::all(&crate::store::Store::open());
     build(t, sessions, &turns, decisions)

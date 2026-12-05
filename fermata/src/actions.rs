@@ -125,10 +125,8 @@ impl System for RealSystem {
         let baton =
             crate::baton::locate_baton().ok_or_else(|| anyhow::anyhow!("baton not found"))?;
         // Without the context the backend misses its own settings, but can still resume.
-        let ctx = (!context.is_empty())
-            .then(|| crate::baton::resolve_context(&baton, context).ok())
-            .flatten();
-        crate::baton::resume_command(&baton, ctx.as_deref(), agent, id, dir)
+        let ctx = Some(context).filter(|c| !c.is_empty());
+        crate::baton::resume_command(&baton, ctx, agent, id, dir)
     }
 }
 

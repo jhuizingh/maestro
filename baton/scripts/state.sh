@@ -6,7 +6,8 @@
 #
 # refresh rebuilds a context's state files from what the tracker and the forge show now: every
 # active task's `tracker`, `decisions` and `branches` parts, the change request on each branch
-# (with its checks and reviews), and `context.json` (who you are, the active list, the counts).
+# (with its checks, their runs and reviews), a pr-review task's `review` verdict (pr-review.sh
+# rank), and `context.json` (who you are, the active list, the counts).
 # Task files that stopped being active and have no local work here are deleted. This is how
 # writes made on other machines, and by other tools, reach this machine's files.
 #
@@ -19,7 +20,8 @@
 #                      with --task the task's `tracker.observed_at`) is younger than <s> seconds
 #   --background       start it detached and return at once; its output goes to
 #                      <state dir>/.refresh.log. Never blocks the caller
-#   --no-forge         read the tracker only; every branch keeps the change it had
+#   --no-forge         read the tracker only; every branch keeps the change it had, and a review
+#                      task the verdict it had
 #
 # Reads only through the seams (tracker.sh, forge.sh); writes only through `baton-hook state
 # refresh` (hooks/run), which owns the active rule, the counts and the file format. A read that
@@ -179,9 +181,24 @@ _changes() {
   done < <(jq -c '.[] | select(((.pr // "") | tostring) != "" or (.pr_url // "") != "")' <<<"$1")
 }
 
+# _review <leaf> <get json>: the verdict of `pr-review.sh rank` for a task labelled pr-review, as
+# {pending, why}; nothing for any other task, and nothing when rank fails (the part keeps what it
+# had). The list's own object may lack the description the PR link lives in, so the task is read
+# in full first. rank reads the forge itself, through the same context file.
+_review() {
+  local leaf="$1" get="$2" full ranked
+  jq -e '(.labels // []) | index("pr-review")' >/dev/null 2>&1 <<<"$get" || return 0
+  full="$(_T get "$leaf")"
+  jq -e 'type == "object"' >/dev/null 2>&1 <<<"$full" || full="$get"
+  ranked="$("$HERE/pr-review.sh" rank --context "$CTXF" 2>/dev/null <<<"[$full]")" || return 0
+  jq -ce 'select(type == "array" and length == 1) | .[0]
+    | select(.review_pending | IN("yes", "no", "unknown"))
+    | {pending: .review_pending, why: (.review_why // null)}' <<<"$ranked" 2>/dev/null
+}
+
 # _task <leaf> [<get json>]: one bundle entry. A part whose read failed is null.
 _task() {
-  local leaf="$1" get="${2:-}" dec br rc ch
+  local leaf="$1" get="${2:-}" dec br rc ch rv
   if [ -z "$get" ]; then
     get="$(_T get "$leaf")"; rc=$?
     { [ "$rc" -eq 0 ] && jq -e 'type == "object"' >/dev/null 2>&1 <<<"$get"; } || get=null
@@ -193,8 +210,12 @@ _task() {
   { [ "$rc" -eq 0 ] && jq -e 'type == "array"' >/dev/null 2>&1 <<<"$br"; } || br=null
   ch='[]'
   if [ -z "$NO_FORGE" ] && [ "$br" != null ]; then ch="$(_changes "$br" | jq -cs .)" || ch='[]'; fi
+  rv=""
+  if [ -z "$NO_FORGE" ] && [ "$get" != null ]; then rv="$(_review "$leaf" "$get")" || rv=""; fi
+  [ -n "$rv" ] || rv=null
   jq -cn --arg l "$leaf" --argjson g "$get" --argjson d "$dec" --argjson b "$br" --argjson c "$ch" \
-    '{leaf: $l, get: $g, decisions: $d, branches: $b, changes: $c}'
+    --argjson r "$rv" \
+    '{leaf: $l, get: $g, decisions: $d, branches: $b, changes: $c} + (if $r == null then {} else {review: $r} end)'
 }
 
 # --- one task ---------------------------------------------------------------------------------

@@ -42,17 +42,26 @@ clients, with an optional HTTP server on loopback, 2026-11-24. Local to this mac
 | Concept | Generic meaning | Source |
 |---|---|---|
 | Context | A baton context: tracker, member repos, workspace repo | `~/.config/baton/registry.yaml` → each workspace's `context.yaml` |
-| Task | A tracker leaf: id, title, status, assignee, labels, notes, declared state | baton tracker seam (`tracker.sh list/get`) |
-| Declared state | Where a not-closed task stands, from baton's closed vocabulary (`waiting-on-me`, `working`, `waiting-on-review`, `blocked`, `paused`, `waiting-until`, `done-pending-cleanup`), with its `on`/`until`/`why`/`next`, who set it and when | the task object's `state` field (baton `references/declared-state.md`) |
-| You | The name `claim` assigns tasks to, per context | baton tracker seam (`tracker.sh whoami`) |
-| Links | Ticket, epic, PR, plus any extra URLs | ticket/epic: context adapter; worktree and PR: the identity carriers in the member repos' git dirs, plus baton's forge seam (`forge.sh`); the branch registry (`tracker.sh list-branches`) only on demand |
+| Task | A tracker leaf: id, title, status, assignee, labels, notes, declared state | its task file in baton's state directory (`tasks/<leaf>.json`, its `tracker` part; baton `references/state.md`) |
+| Declared state | Where a not-closed task stands, from baton's closed vocabulary (`waiting-on-me`, `working`, `waiting-on-review`, `blocked`, `paused`, `waiting-until`, `done-pending-cleanup`), with its `on`/`until`/`why`/`next`, who set it and when | the task file's `tracker.state` (baton `references/declared-state.md`) |
+| You | The name `claim` assigns tasks to, per context | the context's `context.json` (`whoami.user`) |
+| Links | Ticket, epic, PR, plus any extra URLs | ticket/epic: context adapter; worktree, branches and PR: the task file (`worktree`, `branches.items[]` with each one's `change`) |
 | Progress | One-line status, done, next, checklist count | context adapter (files), latest worker report |
 | Prompt | What a session's pane is asking right now: a question dialog, a permission or plan dialog, or a session waiting at its input line. A question in a task worktree is also recorded as a decision | the session's `waiting` in baton's state directory (see "Prompts") |
-| Decision | A question waiting on you, with an id, options, a recommendation and a status (open, answered, resolved); a task can hold several. Read for tasks labelled `needs-decision`; each unanswered legacy `DECISION` note still counts | baton tracker seam (`tracker.sh decisions`) |
-| Review waiting | A `pr-review` task whose review is still waiting on you, or whose state could not be read | baton's `pr-review.sh rank`, fed fermata's PR cache |
+| Decision | A question waiting on you, with an id, options, a recommendation and a status (open, answered, resolved); a task can hold several. Each unanswered legacy `DECISION` note still counts | the task file's `decisions.items[]` |
+| Review waiting | A `pr-review` task whose review is still waiting on you, or whose state could not be read | the task file's `review` (`pending`, `why`), which baton ranks with `pr-review.sh` |
 | Session | A live or closed agent session (Claude Code or kiro) in a baton context | baton's state directory (`sessions/*.json`, `events/*.jsonl`; baton `references/state.md`), read through `baton-state`; tmux |
 | Turn | One prompt to an orchestrator session and everything up to the next one, as a pointer into its transcript plus the tasks it is about and the tasks it wrote to | fermata's turn records (`turns/*.json`), written when the session's event log shows a turn end |
-| History | Notes, worker reports, session events, transcripts | tracker notes, the state directory's event logs, session transcripts |
+| History | Notes, worker reports, session events, transcripts | the task file's `tracker.notes`, the state directory's event logs, session transcripts |
+
+**fermata reads files; baton talks to the tracker and the forge.** Everything above that comes
+from a tracker or a forge is in baton's state directory (schema 2, `references/state.md`), and
+fermata reads nothing else of theirs: no `tracker.sh`, `forge.sh`, `pr-review.sh`, `bd` or
+`gh`, and no network. For anything else it calls `scripts/frontend.sh`, baton's frontend
+interface (`references/frontend.md`, interface 1): `refresh` to ask baton to read again, `reply`,
+`note`, `decide` and `resolve` to record what the user typed or a session asked, `resume-argv`
+and `session-names`. `baton/scripts/test-fermata-frontend.sh` fails CI on anything else. With the
+tracker or the network down, fermata shows the files as baton last wrote them, with their age.
 
 ## Information architecture
 
@@ -109,10 +118,9 @@ a shared tracker most in-progress tasks belong to other people, and listing them
 yours. `u` switches between **mine** and **everyone**. The setting is not saved, so fermata
 always starts on mine.
 
-- **Who you are** is asked per context through the tracker seam: `tracker.sh whoami`, the name
-  `claim` assigns tasks to (beads: bd's actor, `BEADS_ACTOR`, else git `user.name` in the
-  tracker's repo, else `USER`). No name is configured or hardcoded. A backend that cannot answer
-  leaves you **unknown** in that context.
+- **Who you are** is the context's `context.json` `whoami.user`, which baton asks the tracker
+  for (`tracker.sh whoami`: the name `claim` assigns tasks to). No name is configured or
+  hardcoded. Null, or a context baton has not read yet, leaves you **unknown** in that context.
 - **A task is yours** when any of these holds:
   - its `assignee` is you (trimmed, ignoring case);
   - it has no assignee: nobody else owns it, and leaving it out would hide orphaned work;
@@ -160,7 +168,7 @@ always starts on mine.
   - `w` (also on the Tasks and Decisions lists) switches the client to, in order: the task's live
     Claude pane (the routing plan's `Session` route, found by process as under "Pane
     resolution"; never the orchestrator); else a tmux session named for the task (`session_name`,
-    then `session_name_legacy`, from `task-identity.sh --worktree`), which covers a Claude that
+    then `session_name_legacy`, from `frontend.sh session-names --worktree`), which covers a Claude that
     exited while its session is still up; else it opens a new window in the worktree and says
     there was no live session. Outside tmux there is no client to move, so it shows the
     `tmux attach -t …` command instead.
@@ -340,9 +348,9 @@ When you type an answer or an instruction for a task:
    prefixed `[fermata <task-id>]`. The orchestrator relays it to the worker or acts on it, which
    keeps every approval gate in one place. The orchestrator is the context's live home session
    whose directory is the context's workspace directory.
-3. **Always** record it in the tracker, so history is complete:
+3. **Always** record it in the tracker through `frontend.sh`, so history is complete:
    - **On a decision with an id** (the selected row in Decisions, else the task's only open
-     one): `tracker.sh reply <id> <decision> --kind answer|question --by user --via fermata`.
+     one): `frontend.sh reply <id> <decision> --kind answer|question --text … --by user --via fermata`.
      It is a **question** when the text ends in `?` or was typed after `Q`; a question keeps
      the decision open (and needing you) until the orchestrator responds. An answer marks it
      answered; the orchestrator resolves it once it has acted. The payload is
@@ -352,7 +360,7 @@ When you type an answer or an instruction for a task:
      Free input that replies to no decision goes to a session as typed.
    - **Otherwise** (plain instructions, a session waiting at its input line, or a legacy note
      decision):
-     `tracker.sh note <id> "ANSWER (fermata, <ts>, <outcome>, re <key>): …"`; `<outcome>` is what
+     `frontend.sh note <id> --text "ANSWER (fermata, <ts>, <outcome>, re <key>): …"`; `<outcome>` is what
      routing did (`delivered to a:1.1`, `queued for o:1.2`, `held for a:1.1`, `note only`,
      `send failed to a:1.1`), and `re` names the one legacy decision it answers, or `none` (see
      "Legacy decisions"). Input that names no decision answers the task's only open one, if that
@@ -381,18 +389,10 @@ See "Pane resolution" under "As built".
 
 - **Worktree → task:** the identity carrier at `$(git -C <wt> rev-parse --git-dir)/baton-identity`
   (`leaf=`, `kind=`, `pr=`), read-only.
-- **Task → worktree, PR:** the same carriers, read as a directory store. For each member repo
-  (globs expanded), fermata lists `<git common dir>/worktrees/*/`; a directory with a
-  `baton-identity` file is a baton worktree of task `leaf=`, at the path its `gitdir` file names,
-  on the branch its `HEAD` names (else the carrier's `branch=`). A review worktree's `pr=` is its
-  PR. These are plain file reads: no `git`, no tracker. A worktree whose directory is gone is
-  skipped. Where the worktree lives (`worktree_base`) does not matter, because git records every
-  worktree in the repo's own git dir.
-- **Task → registry entries:** `tracker.sh list-branches <id>`, only on demand: for the detail
-  refresh of one task (`r` in the detail view), and for parked tasks (labelled `keep-task-open`)
-  that the mine filter shows, which need `waiting_on`/`until`. Registry entries come first and a
-  local worktree the registry already names is not listed twice. Other people's tasks, which the
-  mine filter hides, are never fanned out over.
+- **Task → worktree, branches, PR:** the task file. Its `worktree` is the task's local worktree,
+  and `branches.items[]` is the branch registry as baton last read it, each entry with the
+  `change` (the PR) baton read from the forge. Registry entries come first; the local worktree is
+  added as an `open` branch when no entry names it.
 - **Session → task:** the session file's `leaf`, else its directory (`launch_dir`) matched
   against task worktrees.
 - **Background worker → task:** the `worker-start` event's `description` names the task id
@@ -430,7 +430,7 @@ a web page, reaches the same engine.
 |---|---|---|---|
 | Interface | `api.rs` | the `Api` trait, every request, reply, event and error type | know about tmux, HTTP or ratatui |
 | Projection | `project.rs` | the engine's data as API types: the one place that decides what clients see | do I/O |
-| Engine | `engine.rs` | `Loader`, `Router`, `Actions`, `Store`, file watching, reload debounce and retry, the sweep, held-answer release, receipt checks; implements `Api` | hold a cursor, filter or scope |
+| Engine | `engine.rs` | `Loader`, `Router`, `Actions`, `Store`, file watching, reload debounce, the sweep, held-answer release, receipt checks; implements `Api` | hold a cursor, filter or scope |
 | HTTP | `server.rs` | maps HTTP to `Api`, authentication, the event stream | hold any logic of its own |
 | TUI | `app.rs`, `ui.rs` | views, cursors, filters, scope, input, viewer; holds an `Arc<dyn Api>` | reach `Loader`, `Router`, `Actions` or the tracker |
 | Desk | `desk.rs` | what the TUI does on the viewer's own machine: tmux client, browser | be part of the API |
@@ -598,23 +598,21 @@ Not in this work: a web frontend, remote binding, several users, TUI over HTTP (
 
 ## Data refresh
 
-- **Sessions:** watch the `sessions/` directories of the record store (FSEvents on macOS, via the
-  `notify` crate), event-driven. Only an event that names a `.json` file, or cannot say what it
-  names, counts. All the events waiting when the engine looks are answered by one re-read; the
-  first is never held back to wait for more.
-- **Tasks:** watch each tracker's `.beads/` directory for changes, then re-run `tracker.sh list`.
-  Debounce to at most once every 2s. Never poll the tracker on a timer, except to retry a
-  failed read with backoff. A failed or timed-out read keeps the last good task list on
-  screen, marked stale; the list is never blanked while there was ever a success.
-- **PRs:** `forge.sh change-get <sel> --with checks,reviews` per visible task (baton's forge
-  seam, so the context's `integration.forge` decides who answers), cached 60s, refreshed on
-  focus. A failure is cached for less and backs off; the last good state stays on screen, marked stale.
-- **Review state:** one `pr-review.sh rank` per context per refresh, over all its review tasks,
-  fed from the PR cache (see "Review waiting").
-- **Ticket info:** adapter `ttl`, with the same failure rules.
-- **Cost.** A refresh re-reads only what may have changed: see "Tracker write signature" and
-  "Workers" under "Data" for what proves a file unchanged. The TUI draws after a key, a message or
-  a new state, and otherwise once a second for the ages on screen.
+- **Everything is a file.** fermata watches baton's state directory (FSEvents on macOS, via the
+  `notify` crate) and re-reads what changed: a session file or event log re-reads the sessions;
+  a task file or `context.json` re-reads the tasks (debounced to one per second). It never polls
+  the tracker or the forge, and never on a timer.
+- **Asking baton to read again.** `R` runs `frontend.sh refresh` for every context, and `r` in a
+  detail runs `frontend.sh refresh --task <id>`, in the background: what baton finds arrives as
+  its files change. baton throttles refreshes; a throttled request says when the next is
+  allowed. fermata re-reads the files at once either way.
+- **Ages.** Every part baton writes carries the time it read it (`observed_at`). The header shows
+  how old the tasks in scope are (`tasks read 3m ago`, `⚠` past 15 minutes, `tasks not read yet`
+  when baton never read a context), and the detail view a `read` line for the task, its
+  decisions, its branches, its PR and its review.
+- **Ticket info:** adapter `ttl`, with the failure rules under "Failures, staleness and logging".
+- **Cost.** A refresh re-reads only the files that changed (see "Workers" under "Data"). The TUI
+  draws after a key, a message or a new state, and otherwise once a second for the ages on screen.
 - Logging: warnings and errors, plus one info line per answer delivery, size-capped. Never log per redraw, and collapse
   a repeated failure into one line rather than one per key per retry.
 
@@ -622,8 +620,8 @@ Not in this work: a web frontend, remote binding, several users, TUI over HTTP (
 
 - Rust (stable). `ratatui` + `crossterm` (resize and mouse), `tokio` for subprocess fan-out,
   `notify` for file watching, `serde`/`serde_json`/`serde_yaml`, `open` for the browser.
-- All external access is through existing CLIs (`tracker.sh`, `forge.sh`, `tmux`, adapter commands). No
-  direct API clients or tokens.
+- All external access is through baton's `frontend.sh`, `tmux` and adapter commands; tracker and
+  forge data come from baton's state files. No direct API clients or tokens.
 - Every external command runs under one deadline that covers its output as well as its exit. It
   gets its own process group; at the deadline fermata kills the whole group and stops waiting on
   its pipes, so a forked descendant still holding stdout (say, one stuck on a lock) cannot keep a
@@ -719,9 +717,12 @@ Refinements made while building M1–M4. These are the current behaviour.
   `${XDG_CONFIG_HOME:-~/.config}/baton/root` → `installed_plugins.json` (user scope first) → newest
   `cache/maestro/baton/*` by version, then `~/code/maestro/baton` over whichever answered unless its
   `.claude-plugin/plugin.json` version is older (a clone behind `main` would run an older baton).
-- **Context JSON** comes from `resolve-context.sh` with `BATON_CONTEXT=<name>`. It is cached in
-  memory until `R` and on disk keyed by the baton path and the mtimes of context.yaml and the
-  registry. If resolving fails, the context.yaml converted to JSON is used.
+- **Contexts** are the registry's workspaces (their `context.yaml` gives the name, `home` and
+  member repos; `fermata.yaml` the adapter), together with every context baton's state directory
+  holds.
+- **baton's frontend interface.** fermata asks `frontend.sh version` once (and again on `R`) and
+  needs interface 1; another number, or no baton, is an error line and a degraded `baton
+  frontend` health row, while the files are still shown.
 - **Notes** arrive as one text blob. An entry starts at a line shaped like `WORD (…):` or
   `WORD:`; other lines continue the previous entry. Stamps are usually date-only; in the timeline
   a date-only note sorts at the end of its day, capped at the task's `updated_at`. A hand-typed
@@ -733,9 +734,8 @@ Refinements made while building M1–M4. These are the current behaviour.
   `Rec` is shown as `n) <option>`. Otherwise (the fallback): numbered or bulleted lines after the
   first, or inline `(1) … (2) …` markers, with a trailing `Rec:`/`Recommendation:`. A `needs-decision` task with
   no decision at all still shows a placeholder decision, so the label is never invisible.
-- **Seam decisions.** For each task labelled `needs-decision`, `tracker.sh decisions <id>` is
-  read (in parallel); resolved ones are dropped. A failed read keeps the last good list; a
-  backend without the verb falls back to notes alone, with no health failure.
+- **Decisions** are the task file's `decisions.items[]`; resolved ones are dropped. Null
+  (`decisions` not read yet) on a `needs-decision` task shows the placeholder decision.
 - **Legacy decisions.** Every `DECISION` note with no `ANSWER` is waiting, each on its own row: one
   question, or the answer to one, never hides another. An `ANSWER` closes at most one:
   - with `re <key>` or `re <stamp>` in its head (`ANSWER (user, re 19:11Z): …`), the decision with
@@ -753,29 +753,19 @@ Refinements made while building M1–M4. These are the current behaviour.
   "DECISION (label missing: no needs-decision)". Any other later note, `ANSWER` or not, takes them out:
   without the label there is nothing else to say they are still open. Decisions posed with
   `tracker.sh decide` carry the label by construction, so this applies only to legacy notes.
-- **PR:** the newest entry with `pr_url`/`pr` wins (a review carrier's `pr=` takes the task's own
-  PR URL when that URL names the same number, so it shares the PR cache entry). A bare number is
-  looked up in the repo the context names (below), else the one its worktree's clone resolves to
-  (`forge.sh repo-resolve --dir`); with neither it is not looked up at all, since any repo would
-  be a guess. With none
-  recorded, an `open` branch (every local worktree is one) is looked up with
-  `forge.sh change-get <branch> --repo <repo>`; "no PR for branch" (the forge's exit 3) is silent.
-  `<repo>` is what `forge.sh repo-resolve --owner <github.owner> --name <member repo's directory
-  name>` answers (the forge's host applied), asked once per repo per process. A task with no
-  local worktree and no registry read has no PR link.
-- **Checks.** The forge's `checks.runs`: one entry per check, its latest run, oldest first
+- **PR:** the `change` of the newest registry entry that has one: what baton last read from the
+  forge for that entry's `pr_url` (or branch). A task with no such entry has no PR.
+- **Checks.** The change's `checks.runs`, as baton copied them from the forge: one entry per check, its latest run, oldest first
   (baton's references/forge.md). Runs superseded on the same head, such as
   concurrency-cancelled duplicates, are left out by the forge. A run is failing, pending or
   passing as the forge says (on GitHub, failing is a latest run that concluded `FAILURE`,
   `ERROR`, `CANCELLED`, `TIMED_OUT`, `ACTION_REQUIRED` or `STARTUP_FAILURE`). `c` opens the
   first failing check, else the most recent one.
-- **Which tasks load.** One `tracker.sh list --status active` per context: every non-closed
-  task, blocked and deferred included. A backend that refuses `active` (an older baton) is asked
-  for `in_progress` instead, and fermata logs that it fell back. Of the active tasks the list
-  shows those that are `in_progress`, have a declared state, are labelled `needs-decision`, or
-  carry the context adapter's ticket label. The rest, stateless backlog, are not rows: each
-  context counts them as **backlog** (`· backlog N` on its heading, and in the header for the
-  scope), so a blocked task is visible once something declared it, and nothing hides silently.
+- **Which tasks load.** Every task file whose `tracker.status` is not `closed`. baton writes one
+  for each active task and keeps the files of tasks with local work; a file whose `tracker` is
+  null (baton has not read the tracker for it yet) is a row titled "(not read yet)". baton counts
+  the stateless backlog it did not write files for (`context.json` `tasks.counts.backlog`):
+  `· backlog N` on the context's heading, and in the header for the scope.
 - **Declared state** (the task's `state`, written by `tracker.sh state`) is what a task says it
   is doing; the badges below are what fermata sees. The row shows both: the badge column holds
   the first match of the ladder, and when the task declared a state the title cell ends with it
@@ -811,35 +801,11 @@ Refinements made while building M1–M4. These are the current behaviour.
   none). Overdue means `until` is before today's local date; due today is not overdue, and a date
   that is not `YYYY-MM-DD` never is.
 - **Review waiting.** A task labelled `pr-review` (a review of somebody else's PR, from
-  `baton:start --review`) is asked about through baton's `pr-review.sh rank`, the one place the
-  rule lives: fermata pipes the tasks to it and reads back `review_pending` (`yes`, `unknown`,
-  `no`) and `review_why`. It is waiting while the leaf and the PR are open and you are in the
-  PR's review requests or have submitted no review; once you submit, the PR closes or merges, or
-  the leaf closes, it drops back to normal ordering. The row shows the reason after the title.
-  - **One call, no GitHub of its own.** Each refresh makes one `rank` call per context, holding
-    every review task, run beside that context's joins. fermata reads each review PR (the first
-    PR URL in the task's description, then notes, the same rule as `rank`) through its PR cache,
-    whose change objects carry `review_requests` and `latest_reviews`, and passes them as
-    `--pr-data`. A PR URL is one cache entry whatever repo slug the caller has, so the review
-    lookup and the task's own PR line share it. The login comes from `forge.sh whoami` once per
-    context and is passed as `--login`; a failed lookup is retried after 60 s, and it is not
-    asked at all when no PR could be read. With a warm PR cache a refresh starts one `rank`
-    process and makes no forge calls.
-  - **Unknown is its own state.** A PR that could not be read (its error goes in `--pr-data` as
-    `{"error": …}`), or a `rank` call that failed or timed out, makes the task **review ?**,
-    never "not waiting". Only the affected tasks are unknown: one deleted PR leaves the others
-    ranked. An unknown review sorts in the review group, just below the confirmed ones, because it
-    may well be waiting; the row reads "review status unknown: <why>". The first unknown answer
-    logs one line; repeats of the same reason are collapsed (see "Failures, staleness and
-    logging").
-  - **Caching.** Answers are cached 60 s per task (keyed by id and status, so a closed leaf is
-    asked again at once); an unknown answer is cached 20 s, doubling on repeats up to 60 s, so a
-    failure is not re-fired on the very next refresh. A task that had a known answer keeps it
-    when a later lookup fails, marked stale ("as of 14:02, refresh failed: …"); it is unknown only
-    when there was never an answer. A verdict ranked from stale PR data is marked stale too.
-    Concurrent refreshes of the same review tasks wait for the rank already running. All of it is
-    skipped when PR fetching is off. `r` on a review task re-ranks it alone, bypassing the
-    caches.
+  `baton:start --review`) carries baton's verdict in its file's `review`: `pending` is `yes`,
+  `no` or `unknown`, with `why`. baton ranks it with `pr-review.sh rank`, the one place the rule
+  lives. `yes` is **review requested**, and the row shows the reason after the title; `unknown`
+  (the PR could not be read) is **review ?**, never "not waiting", and sorts in the review group
+  just below the confirmed ones. No `review` (not ranked yet) is neither.
 - **Sort.** The groups (review waiting or unknown, needs-you pinned, needs-you, overdue, pinned, rest) come
   first. A waiting review is on top because somebody else is blocked on it, and it was an explicit
   instruction. Overdue sits just below needs-you because a missed look-again date is the next most
@@ -865,87 +831,28 @@ Refinements made while building M1–M4. These are the current behaviour.
 
 ### Refresh
 
-- **Tracker write signature.** Measured on a real beads tracker with read-only verbs
-  (`list`, `get`, `list-branches`): reads bump mtimes on the Dolt `manifest`, the journal file
-  and `journal.idx`, write `temptf/` metrics, and `get` rewrites `last-touched`. No file size
-  changes, and no small file's content changes except `last-touched`. A Dolt write appends to
-  the journal and moves the root hash in `manifest`. That second half is inferred from Dolt's
-  design, because writes could not be tested here. The signature is a hash of every file's size
-  plus the content of files of 4 KB or less, skipping `temptf/`, `LOCK`, `*.lock` and
-  `last-touched`.
-- **What is read to compute it.** Every file and directory is statted each time. A small file is
-  read, and a directory listed, only when
-  - its stamp (size, device, inode, mtime, ctime) differs from the one it was last read under. A
-    write that keeps size and mtime still moves ctime, which no program can set back;
-  - its stamp was younger than 2.1 s when it was read, so a write just after the read could share
-    it on a filesystem with coarse times;
-  - a watch event has named it since, or named something directly in it; or
-  - everything is re-read: the first time, every 60 s of use after that, and when the watcher
-    dropped events, named nothing or named a path outside the directory.
-  The result is always what reading everything would give, so it does not depend on the watcher,
-  and cached signatures from earlier versions only miss once.
-- A tracker watch event names its directory and paths. Events naming only skipped files are
-  dropped. At most every 500 ms fermata recomputes the signatures of the directories with events
-  (and of any that could not be watched), and it reloads (debounced to one per 2s) only when one
-  differs from the signature taken at the last tracker read. Reads by fermata or the orchestrator
-  no longer cause reloads.
-- The header shows `refreshed <age> ago`.
-- baton's hooks rewrite a session file whenever what it shows changes, so a state-directory
-  event only re-reads the snapshots and new event lines, re-matches sessions to tasks and
-  re-badges. It never calls the tracker.
+- A state-directory event names the file that changed. `tasks/` and `context.json` re-read the
+  tasks (debounced to one per second); `sessions/` and `events/` re-read the snapshots and new
+  event lines, re-match sessions to tasks and re-badge. Dot files (a writer's temporary file)
+  are ignored; an event that names nothing, or the directory itself, re-reads both.
+- `R` asks baton to refresh every context (`frontend.sh refresh`) and re-reads everything,
+  bypassing the ticket cache. `r` in a detail asks baton to refresh that task and re-reads its
+  file; opening a detail re-reads the file only.
+- The header shows how old the tasks are (see "Data refresh").
 
 ### Caching and load time
 
-- An on-disk cache lives at `~/Library/Caches/fermata/cache/` (or `$FERMATA_CACHE_DIR`):
-  - tracker state (the active tasks), keyed by the tracker write signature;
-  - the registry entries of parked tasks you see, keyed by the tracker write signature and who
-    you are;
-  - resolved contexts;
-  - ticket info, honouring the adapter `ttl` (`ticket2-*` entries, keyed by workspace and key);
-  - PR state, 60s, including the review fields `rank` needs (`pr3-*` entries; older `pr-*` and
-    `pr2-*` ones are ignored);
-  - who you are per context (`whoami`), 1 hour, an unknown answer included so a backend
-    without the verb is not asked on every load. It is asked beside the tracker read, and kept
-    when that read fails.
-  `R`, and `r` on the Tasks view, bypass it.
-- Contexts resolve in parallel. Within a context, a refresh costs one `list` plus one
-  `list-branches` per parked task you see, never one per task: on an embedded-Dolt tracker each
-  call takes 1.5–2s and holds an exclusive lock, so per-task calls serialize (82 in-progress
-  tasks once cost about 160s against a 20s timeout). The worktree scan is local file reads.
-  Each task's adapter `info` and forge calls run side by side (a task without a ticket lookup needs
-  no second thread), with the context's one review
-  `rank` call beside them. On a signature miss the previous
-  tracker state is joined in the background while the tracker is read, which warms the ticket
-  and PR caches.
-- `--dump` on the current data (6 tasks, 2026-11-12):
-  - everything cached: 0.02s
-  - PR cache expired: 1.5–2.4s
-  - tracker changed (with ticket and PR caches expired too): 3.2–3.6s
-  - no cache at all: about 6.7s
-
-  Those numbers predate the directory-store join; the floor for a tracker change is now `list`
-  (about 1s) plus any parked tasks' `list-branches`.
-- **First paint.** On start the engine offers a cache-only view at once, while the real load runs
-  beside it: each context's last good task list, registry entries and who you are from disk,
-  joined with whatever ticket, PR and review data is cached at any age. It makes no tracker,
-  adapter or forge call, so a slow or hung tracker never leaves the screen blank. The header
-  reads `loading…` until the real load lands and replaces it; a real snapshot is never
-  replaced by a preview. Contexts with nothing cached are simply absent from the preview.
-  After that, every refresh already runs in the background with the previous view on screen.
-- **Stale task list.** When a context's `tracker list` fails or times out, fermata serves that
-  context's last good task list (held in memory, else the disk cache at any age) and marks it
-  stale: `tracker_stale: {<context>: {as_of, error}}` in `--dump`, `⚠ <ctx> tasks as of 14:02`
-  in the header (`⚠ N contexts stale` when several are), and a `tasks` line in the detail view
-  ("as of 14:02, refresh failed: …"). The failure is recorded in the Health view as usual. With
-  no previous success the context errors as before. A stale context is retried on a timer, not
-  on the next signature check: 15 s after the first failure, doubling on each consecutive one up
-  to 5 minutes. A tracker write (a moved signature) or `R` retries at once; only a success resets
-  the backoff. `--doctor` prints a `stale:` line per such context.
-- **Registry entries** (`list-branches`) keep a last good copy per task, in memory and on disk
-  (`registry-<ctx>`). A failed read uses the task's previous entries rather than none, so its
-  `pr_url`, `waiting_on` and `until` survive a timeout; a task never read before gets none.
-  Reads for parked tasks run at most four at a time, since each call holds the tracker's
-  exclusive lock and unbounded fan-out only queues them into the timeout.
+- An on-disk cache lives at `~/Library/Caches/fermata/cache/` (or `$FERMATA_CACHE_DIR`), holding
+  ticket info only, honouring the adapter `ttl` (`ticket2-*` entries, keyed by workspace and
+  key). `R`, and `r` on the Tasks view, bypass it. Tracker and forge data need no cache of
+  fermata's: baton's files are it.
+- A load reads every context's files (a few milliseconds each) and runs each task's adapter `info`
+  side by side.
+- **First paint.** On start the engine offers a view from the files and cached ticket info at
+  once, with no adapter call, while the real load runs beside it; the header reads `loading…`
+  until that lands. A real snapshot is never replaced by a preview.
+- **A bad file.** A task file that cannot be read, or has a newer schema, is skipped and logged;
+  the context's `task state` health row is degraded and names how many. The rest are shown.
 
 ### Build identity
 
@@ -971,12 +878,11 @@ Every place fermata calls something external reports the outcome to one registry
 
 | Source | Scope | Keys | Recorded at |
 |---|---|---|---|
-| tracker | context | `list`, `list-branches`, `whoami`, `resolve-context` | each live read (`list-branches` only when a parked task was read); a signature-cache hit, or a stale task list served after a failed `list`, records the served data's save time |
+| task state | context | `tasks` | each load: are the context's task files readable; its data age is `context.json`'s `tasks.observed_at` |
 | ticket adapter | context | the ticket key | each `info` run (not cache hits, which `fetch.rs` decides) |
-| review rank | context | `rank` | each `pr-review.sh rank` call |
-| forge | global | the PR cache key | each `forge.sh change-get` |
 | session state | global | `sessions` | each load: is baton's state directory readable (see "Sessions: the baton state directory"); a context with no directory yet is fine |
 | tmux | global | `list-panes` | each load in the engine and `--doctor`; never in tests |
+| baton frontend | global | `version` | `frontend.sh version`, at start and on `R` |
 
 - Each source keeps its last success, its last failure (time, kind, message, key), the keys
   whose latest call failed, and the time the data now served was fetched. **Degraded** means at
@@ -986,12 +892,11 @@ Every place fermata calls something external reports the outcome to one registry
   `error`). Elsewhere the message decides: `timeout`, `auth`, `network`, else `error`. A ticket
   `not_found`, and the forge saying there is no such PR, are answers, so they count as successes
   (the task's own row still shows them).
-- A failing ticket, forge or review key that is not asked again for an hour is dropped: those
-  sources are re-asked on a TTL while the task is visible, so silence means the task went
-  away. Tracker, session-state and tmux keys are only re-asked on a load and are never dropped.
+- A failing ticket key that is not asked again for an hour is dropped: tickets are re-asked on
+  a TTL while the task is visible, so silence means the task went away. Task-state,
+  session-state, tmux and frontend keys are only re-asked on a load and are never dropped.
 - Rows exist from the first load for every source a context uses (the ticket adapter only when
-  it has an `info` command; review rank once a context has review tasks), reading `not asked
-  yet` until called, or `cached` while everything shown came from the disk cache.
+  it has an `info` command), reading `not asked yet` until called.
 - **TUI.** `H` opens the Health view: the build, the baton, state-directory, cache and log paths, then
   one row per source with state, last success, data age and last error. While anything is
   degraded the header shows `⚠ N sources degraded · H`.
@@ -1001,17 +906,15 @@ Every place fermata calls something external reports the outcome to one registry
 
 ### Failures, staleness and logging
 
-The ticket, PR and review caches share one set of rules, implemented once in `fetch.rs`
-(`KeyedCache`) and followed by the batched review cache. The tracker's task list and registry
-entries follow the stale-on-error rule too (see "Caching and load time"):
+The ticket cache follows these rules, implemented once in `fetch.rs` (`KeyedCache`). Tracker
+and forge failures are baton's: its files keep the last good data, and their age says how old:
 
 - **Single-flight per key.** A request for a key whose fetch is already running waits for that
   fetch and shares its result, so two joins (the background warm-up and the real one) never run
-  the adapter or the forge twice for the same key. A forced refresh joins a running fetch too.
+  the adapter twice for the same key. A forced refresh joins a running fetch too.
 - **Stale on error.** Each entry keeps the last good value and the last failure separately. When
   the latest outcome is a failure and there was ever a success, the last good value is served,
-  however old, with `*_stale: {as_of, error}` beside it (`ticket_stale`, `pr_stale`,
-  `review_stale` in `--dump`). The detail view shows "as of 14:02, refresh failed: …"; the row
+  however old, with `ticket_stale: {as_of, error}` beside it in `--dump`. The detail view shows "as of 14:02, refresh failed: …"; the row
   keeps its badge and text. Nothing is shown only when there was never a success.
 - **Negative caching.** A failure is cached for less than a success, by class: `not_found` (the
   source answered: an adapter `not_found`, or the forge reporting no such PR) for half the success
@@ -1231,8 +1134,8 @@ question is a decision like any other.
   `decisions` that mirror it, and `tool`. Texts are cut at 2000 characters.
 - **The seam.** `prompts.rs` owns the mirror. Its verbs are `pose` (a question is open in a
   task's session), `answer` (the session's event log has its answer) and `sync` (bring the
-  tracker in line); it writes through the `Tracker` trait's `decide` and `resolve`, so it is
-  backend-agnostic. `permission` and `plan` dialogs are never mirrored: their options are not a
+  tracker in line); it writes through the `Frontend` trait's `decide` and `resolve`
+  (`frontend.sh`), so it is backend-agnostic, and reads a decision's status from the task file. `permission` and `plan` dialogs are never mirrored: their options are not a
   decision anyone else can act on.
 - **Posing.** When the engine reads a worker session (one with a `leaf`) whose `waiting` is an
   `AskUserQuestion` question it has no mirror for, it mints one decision id per question (the
@@ -1250,6 +1153,8 @@ question is a decision like any other.
   when the session is ended, dead or gone, the session ended. `sync` then resolves the decision
   with that as the outcome, or with the answer (`answered in the session: …`) when an `answer`
   event for the question followed (baton writes `<question> → <answer>`), and deletes the file.
+  A decision the task file already shows resolved is only forgotten; one the file's
+  `decisions` (once read) does not hold was never recorded, and is forgotten too.
   A decision answered elsewhere is left to the orchestrator, like any answered one, unless the
   session received that answer; while it still may (held, or sent within 10 minutes), it waits.
   Only ids fermata itself minted are ever touched.
@@ -1355,7 +1260,7 @@ saw it. Answers were lost to dialogs, glued together, or mangled, and nothing sh
 - The check for a pane that does not run Claude Code applies to the task's session, the orchestrator
   and quick replies. What the user said yes to is one pane in one state; if that has changed, the send
   asks again.
-- Routing and notes go through `Tmux` and `Tracker` traits. Unit tests use fakes; one ignored
+- Routing and notes go through `Tmux` and `Frontend` traits. Unit tests use fakes; one ignored
   test (`cargo test -- --ignored`) drives real tmux against a scratch session it creates and kills.
 - Logs (warnings and errors, plus one `INFO` line per answer delivery; 1 MB then rotated once) go to `~/Library/Caches/fermata/fermata.log`
   on macOS, or `$FERMATA_LOG`.

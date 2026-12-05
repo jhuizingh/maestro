@@ -337,9 +337,11 @@ pub struct Context {
     pub name: String,
     /// Who you are in its tracker; null when unknown, and then every task counts as yours.
     pub me: Option<String>,
-    /// Its task list is the last good one, served after a failed read.
+    /// Always null since fermata reads baton's state files: see `observed_at`.
     pub stale: Option<Stale>,
     pub counts: Counts,
+    /// When baton last read its task list from the tracker; null: not read yet.
+    pub observed_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -431,14 +433,30 @@ pub struct Task {
     pub ticket_error: Option<String>,
     pub ticket_stale: Option<Stale>,
     pub pr: Option<Pr>,
+    /// Always null since fermata reads baton's state files (no PR read of its own to fail).
     pub pr_error: Option<String>,
+    /// Always null since fermata reads baton's state files: see `observed.pr`.
     pub pr_stale: Option<Stale>,
     /// Why a review of somebody else's PR waits on you; null when none does.
     pub review_waiting: Option<String>,
     /// Why a review's state could not be read: it may be waiting.
     pub review_unknown: Option<String>,
+    /// Always null since fermata reads baton's state files: see `observed.review`.
     pub review_stale: Option<Stale>,
     pub last_change: Option<String>,
+    /// When baton last read each part shown (its `observed_at`); null: not read yet.
+    pub observed: Observed,
+}
+
+/// When baton last read each part of a task: the tracker record, its decisions, its branches,
+/// the change request shown, and a review's verdict.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Observed {
+    pub tracker: Option<String>,
+    pub decisions: Option<String>,
+    pub branches: Option<String>,
+    pub pr: Option<String>,
+    pub review: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -1001,6 +1019,13 @@ pub mod tests {
             review_unknown: s("unread"),
             review_stale: Some(stale()),
             last_change: s(AT),
+            observed: Observed {
+                tracker: s(AT),
+                decisions: s(AT),
+                branches: s(AT),
+                pr: s(AT),
+                review: s(AT),
+            },
         }
     }
 
@@ -1041,7 +1066,8 @@ pub mod tests {
             contexts: vec![Context {
                 name: "work".into(),
                 me: s("me"),
-                stale: Some(stale()),
+                stale: None,
+                observed_at: s(AT),
                 counts: Counts {
                     shown: 1,
                     mine: 1,

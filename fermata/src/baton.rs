@@ -1,11 +1,16 @@
-//! The baton tracker seam: locate baton, resolve a context, call `tracker.sh`.
-use crate::model::{Branch, Decision, DecisionStatus, Task};
+//! baton's frontend command (`scripts/frontend.sh`, baton's references/frontend.md): the one
+//! baton surface fermata calls. Everything fermata shows comes from the state directory
+//! (`state.rs`, `core.rs`); this is for the rest: a refresh, what the user typed, the command
+//! that reopens a session. fermata never runs the tracker, the forge or an agent's own CLI.
 use crate::util::{CmdOutput, run_cmd};
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-const TRACKER_TIMEOUT: Duration = Duration::from_secs(20);
+const FRONTEND_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The interface number (`frontend.sh version`'s `frontend`) this fermata is written for.
+pub const FRONTEND: u64 = 1;
 
 /// Locate baton: harness env → locate pointer → install record → newest cached, then the dev
 /// clone unless it is older than what those found (baton's references/locating-baton.md).
@@ -90,14 +95,89 @@ fn newest_cached(dir: &Path) -> Option<PathBuf> {
     v.pop()
 }
 
-/// Resolved context JSON via `resolve-context.sh` with `BATON_CONTEXT=<name>`.
-pub fn resolve_context(baton: &Path, name: &str) -> Result<String> {
-    run_resolve(baton, &std::env::temp_dir(), name, name)
+/// `frontend.sh [--context <name>] <args>`, run from a neutral directory. Exit 3 reads as "not
+/// found", 4 as "unsupported verb", 5 as "no such context"; anything else carries stderr.
+pub fn call(baton: &Path, context: Option<&str>, args: &[&str]) -> Result<CmdOutput> {
+    let mut a = vec![
+        baton
+            .join("scripts/frontend.sh")
+            .to_string_lossy()
+            .into_owned(),
+    ];
+    if let Some(c) = context {
+        a.extend(["--context".into(), c.into()]);
+    }
+    a.extend(args.iter().map(|s| s.to_string()));
+    let out = run_cmd(
+        "bash",
+        &a,
+        Some(&std::env::temp_dir()),
+        &[],
+        None,
+        FRONTEND_TIMEOUT,
+    )?;
+    // The verb and its id: what follows may be text the user typed.
+    let what = args[..args.len().min(2)].join(" ");
+    match out.status {
+        Some(0) => Ok(out),
+        Some(3) => bail!("not found: {what}"),
+        Some(4) => bail!("unsupported verb: {}", args.first().copied().unwrap_or("")),
+        Some(5) => bail!("no such context: {}", context.unwrap_or("")),
+        _ => bail!("frontend {what}: {}", out.stderr.trim()),
+    }
 }
 
-/// The command line that reopens agent session `id` in `dir`, from baton's agent seam
-/// (`agent.sh resume-argv --format sh`): fermata knows no agent's command line. `context` is
-/// the resolved context, for the backend's own settings.
+/// What `frontend.sh version` says.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct Version {
+    pub frontend: u64,
+    #[serde(default)]
+    pub baton: String,
+    #[serde(default)]
+    pub verbs: Vec<String>,
+}
+
+/// `frontend.sh version`, refused unless its interface number is the one fermata was written for.
+pub fn version(baton: &Path) -> Result<Version> {
+    let out = call(baton, None, &["version"])?;
+    check_version(baton, &out.stdout)
+}
+
+fn check_version(baton: &Path, json: &str) -> Result<Version> {
+    let v: Version = serde_json::from_str(json.trim())
+        .map_err(|e| anyhow::anyhow!("frontend.sh version: bad JSON: {e}"))?;
+    if v.frontend != FRONTEND {
+        bail!(
+            "baton {} at {} speaks frontend interface {}; this fermata needs {FRONTEND}",
+            v.baton,
+            baton.display(),
+            v.frontend
+        );
+    }
+    Ok(v)
+}
+
+/// Ask baton to read the tracker and the forge again: the whole context, or one task. It runs in
+/// the background (rate-limited by baton); the result arrives as the state files change.
+pub fn refresh(baton: &Path, context: &str, task: Option<&str>) -> Result<String> {
+    let mut args = vec!["refresh"];
+    if let Some(t) = task {
+        args.extend(["--task", t]);
+    }
+    let out = call(baton, Some(context), &args)?;
+    let v: serde_json::Value = serde_json::from_str(out.stdout.trim()).unwrap_or_default();
+    Ok(match v.get("result").and_then(|r| r.as_str()) {
+        Some("throttled") => format!(
+            "refreshed recently; next after {}",
+            v.get("next_after").and_then(|n| n.as_str()).unwrap_or("?")
+        ),
+        Some(r) => r.to_string(),
+        None => "asked".into(),
+    })
+}
+
+/// The command line that reopens agent session `id` in `dir` (`frontend.sh resume-argv`):
+/// fermata knows no agent's command line. `context` is the context's name, for its settings.
 pub fn resume_command(
     baton: &Path,
     context: Option<&str>,
@@ -105,77 +185,31 @@ pub fn resume_command(
     id: &str,
     dir: &str,
 ) -> Result<String> {
-    let script = baton.join("scripts/agent.sh");
-    let mut args = vec![script.to_string_lossy().into_owned()];
-    if context.is_some() {
-        args.extend(["--context".into(), "-".into()]);
-    }
-    args.extend([
-        "--type".into(),
-        agent.into(),
-        "resume-argv".into(),
-        id.into(),
-    ]);
-    args.extend(["--dir".into(), dir.into(), "--format".into(), "sh".into()]);
-    let out = run_cmd(
-        "bash",
-        &args,
-        None,
-        &[],
-        context.map(str::as_bytes),
-        TRACKER_TIMEOUT,
-    )?;
-    if !out.ok() {
-        bail!("agent.sh resume-argv: {}", out.stderr.trim());
-    }
+    let args = [
+        "resume-argv",
+        id,
+        "--agent",
+        agent,
+        "--dir",
+        dir,
+        "--format",
+        "sh",
+    ];
+    let out = call(baton, context, &args)?;
     let line = out.stdout.trim();
     anyhow::ensure!(
         !line.is_empty() && !line.contains('\n'),
-        "agent.sh resume-argv: unexpected output"
+        "frontend.sh resume-argv: unexpected output"
     );
     Ok(line.to_string())
 }
 
-fn run_resolve(baton: &Path, cwd: &Path, context: &str, what: &str) -> Result<String> {
-    let script = baton.join("scripts/resolve-context.sh");
-    let out = run_cmd(
-        "bash",
-        &[script.to_string_lossy().into_owned()],
-        Some(cwd),
-        &[("BATON_CONTEXT", context)],
-        None,
-        TRACKER_TIMEOUT,
-    )?;
-    if !out.ok() {
-        bail!("resolve-context {what}: {}", out.stderr.trim());
-    }
-    serde_json::from_str::<serde_json::Value>(&out.stdout)
-        .map_err(|e| anyhow!("resolve-context {what}: bad JSON: {e}"))?;
-    Ok(out.stdout)
-}
-
 /// The tmux session names baton gives the task in `worktree` (current, then legacy), from
-/// `task-identity.sh --worktree`. Empty when it is not a baton worktree.
+/// `frontend.sh session-names`. Empty when it is not a baton worktree.
 pub fn session_names(baton: &Path, worktree: &str) -> Vec<String> {
-    let script = baton.join("scripts/task-identity.sh");
-    let args = [
-        script.to_string_lossy().into_owned(),
-        "--worktree".into(),
-        worktree.into(),
-        "--format".into(),
-        "json".into(),
-    ];
-    let out = run_cmd(
-        "bash",
-        &args,
-        Some(&std::env::temp_dir()),
-        &[],
-        None,
-        TRACKER_TIMEOUT,
-    );
-    match out {
-        Ok(o) if o.ok() => parse_session_names(&o.stdout),
-        _ => vec![],
+    match call(baton, None, &["session-names", "--worktree", worktree]) {
+        Ok(o) => parse_session_names(&o.stdout),
+        Err(_) => vec![],
     }
 }
 
@@ -183,9 +217,11 @@ fn parse_session_names(json: &str) -> Vec<String> {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
         return vec![];
     };
-    ["session_name", "session_name_legacy"]
-        .iter()
-        .filter_map(|k| v.get(k)?.as_str().filter(|s| !s.is_empty()))
+    v.get("names")
+        .and_then(|n| n.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|n| n.as_str().filter(|s| !s.is_empty()))
         .map(String::from)
         .collect()
 }
@@ -201,209 +237,64 @@ pub struct NewDecision<'a> {
     pub by: &'a str,
 }
 
-/// The tracker verbs fermata uses. The writes are `note` and `reply` (your input), and `decide`
-/// and `resolve` (questions a session asks in its own pane, see `prompts`).
-pub trait Tracker: Send + Sync {
-    fn list(&self, status: &str) -> Result<Vec<Task>>;
-    fn get(&self, id: &str) -> Result<Task>;
-    fn list_branches(&self, id: &str) -> Result<Vec<Branch>>;
+/// The writes fermata makes on the user's behalf, through baton: `note` and `reply` (your
+/// input), and `decide` and `resolve` (questions a session asks in its own pane, see
+/// `prompts`). They reach the screen when baton writes the state files, never directly.
+pub trait Frontend: Send + Sync {
     fn note(&self, id: &str, text: &str) -> Result<()>;
-    /// A task's unresolved decisions. A backend without them errors, and readers fall back.
-    fn decisions(&self, _id: &str) -> Result<Vec<Decision>> {
-        bail!("unsupported verb: decisions")
-    }
-    /// The same, resolved ones included.
-    fn decisions_all(&self, _id: &str) -> Result<Vec<Decision>> {
-        bail!("unsupported verb: decisions")
-    }
     /// Your input on one decision: `kind` is `answer` or `question`.
-    fn reply(&self, _id: &str, _did: &str, _kind: &str, _text: &str) -> Result<()> {
-        bail!("unsupported verb: reply")
-    }
+    fn reply(&self, id: &str, did: &str, kind: &str, text: &str) -> Result<()>;
     /// Pose a decision under an id the caller minted.
-    fn decide(&self, _id: &str, _d: &NewDecision) -> Result<()> {
-        bail!("unsupported verb: decide")
-    }
-    fn resolve(&self, _id: &str, _did: &str, _outcome: &str, _by: &str) -> Result<()> {
-        bail!("unsupported verb: resolve")
-    }
-    /// The name `claim` assigns to here; `None` when the backend cannot say.
-    fn whoami(&self) -> Result<Option<String>> {
-        Ok(None)
-    }
+    fn decide(&self, id: &str, d: &NewDecision) -> Result<()>;
+    fn resolve(&self, id: &str, did: &str, outcome: &str, by: &str) -> Result<()>;
 }
 
-/// `tracker.sh --context - <verb>` with the context JSON on stdin.
-pub struct ShellTracker {
-    pub script: PathBuf,
-    pub ctx_json: String,
+/// `frontend.sh --context <name> <verb>`.
+pub struct ShellFrontend {
+    pub baton: PathBuf,
+    pub context: String,
 }
 
-impl ShellTracker {
-    pub fn new(baton: &Path, ctx_json: String) -> Self {
+impl ShellFrontend {
+    pub fn new(baton: &Path, context: &str) -> Self {
         Self {
-            script: baton.join("scripts/tracker.sh"),
-            ctx_json,
+            baton: baton.to_path_buf(),
+            context: context.to_string(),
         }
     }
 
-    fn call(&self, verb_args: &[&str]) -> Result<CmdOutput> {
-        let mut args = vec![
-            self.script.to_string_lossy().into_owned(),
-            "--context".into(),
-            "-".into(),
-        ];
-        args.extend(verb_args.iter().map(|s| s.to_string()));
-        let out = run_cmd(
-            "bash",
-            &args,
-            Some(&std::env::temp_dir()),
-            &[],
-            Some(self.ctx_json.as_bytes()),
-            TRACKER_TIMEOUT,
-        )?;
-        // The verb and its id: what follows may be text the user typed.
-        let what = verb_args[..verb_args.len().min(2)].join(" ");
-        match out.status {
-            Some(0) => Ok(out),
-            Some(3) => bail!("not found: {what}"),
-            Some(4) => bail!("unsupported verb: {}", verb_args[0]),
-            _ => bail!("tracker {what}: {}", out.stderr.trim()),
-        }
+    fn call(&self, args: &[&str]) -> Result<()> {
+        call(&self.baton, Some(&self.context), args).map(|_| ())
     }
 }
 
-impl Tracker for ShellTracker {
-    fn list(&self, status: &str) -> Result<Vec<Task>> {
-        let out = self.call(&["list", "--status", status])?;
-        Ok(serde_json::from_str(&out.stdout)?)
-    }
-
-    fn get(&self, id: &str) -> Result<Task> {
-        let out = self.call(&["get", id])?;
-        Ok(serde_json::from_str(&out.stdout)?)
-    }
-
-    fn list_branches(&self, id: &str) -> Result<Vec<Branch>> {
-        let out = self.call(&["list-branches", id])?;
-        if out.stdout.trim().is_empty() {
-            return Ok(vec![]);
-        }
-        Ok(serde_json::from_str(&out.stdout)?)
-    }
-
+impl Frontend for ShellFrontend {
     fn note(&self, id: &str, text: &str) -> Result<()> {
-        self.call(&["note", id, text]).map(|_| ())
-    }
-
-    fn whoami(&self) -> Result<Option<String>> {
-        let out = self.call(&["whoami"])?;
-        Ok(parse_whoami(&out.stdout))
-    }
-
-    fn decisions(&self, id: &str) -> Result<Vec<Decision>> {
-        let out = self.call(&["decisions", id])?;
-        parse_decisions(&out.stdout)
-    }
-    fn decisions_all(&self, id: &str) -> Result<Vec<Decision>> {
-        let out = self.call(&["decisions", id, "--all"])?;
-        parse_decisions(&out.stdout)
+        self.call(&["note", id, "--text", text])
     }
 
     fn reply(&self, id: &str, did: &str, kind: &str, text: &str) -> Result<()> {
-        let args = ["reply", id, did, "--kind", kind, "--text", text];
-        self.call(&[&args[..], &["--by", "user", "--via", "fermata"]].concat())
-            .map(|_| ())
+        self.call(&[
+            "reply", id, did, "--kind", kind, "--text", text, "--by", "user", "--via", "fermata",
+        ])
     }
 
     fn decide(&self, id: &str, d: &NewDecision) -> Result<()> {
         let rec = d.rec.map(|n| n.to_string());
-        let mut args = vec!["decide", id, "--question", d.question];
+        let mut args = vec!["decide", id, "--id", d.id, "--question", d.question];
         for o in d.options {
             args.extend(["--option", o]);
         }
         if let Some(r) = &rec {
             args.extend(["--rec", r]);
         }
-        args.extend(["--by", d.by, "--id", d.id]);
-        self.call(&args).map(|_| ())
+        args.extend(["--by", d.by]);
+        self.call(&args)
     }
 
     fn resolve(&self, id: &str, did: &str, outcome: &str, by: &str) -> Result<()> {
         self.call(&["resolve", id, did, "--outcome", outcome, "--by", by])
-            .map(|_| ())
     }
-}
-
-/// One decision as `tracker.sh decisions` prints it (baton's references/tracker.md).
-#[derive(serde::Deserialize)]
-struct WireDecision {
-    id: String,
-    question: String,
-    #[serde(default)]
-    options: Vec<String>,
-    recommendation: Option<String>,
-    status: DecisionStatus,
-    asked_at: Option<String>,
-    answer: Option<WireText>,
-    answered_at: Option<String>,
-    pending_question: Option<WireText>,
-    #[serde(default)]
-    replies: Vec<crate::model::Reply>,
-    asked_by: Option<String>,
-    resolved_at: Option<String>,
-    outcome: Option<String>,
-}
-
-#[derive(serde::Deserialize)]
-struct WireText {
-    text: String,
-}
-
-/// `decisions` output as fermata's decisions; a numeric recommendation names its option.
-fn parse_decisions(json: &str) -> Result<Vec<Decision>> {
-    if json.trim().is_empty() {
-        return Ok(vec![]);
-    }
-    let wire: Vec<WireDecision> = serde_json::from_str(json)?;
-    Ok(wire
-        .into_iter()
-        .map(|w| {
-            let rec = w.recommendation.filter(|r| !r.trim().is_empty()).map(|r| {
-                match r.trim().parse::<usize>().ok().and_then(|n| {
-                    w.options
-                        .get(n.wrapping_sub(1))
-                        .map(|o| format!("{n}) {o}"))
-                }) {
-                    Some(x) => x,
-                    None => r,
-                }
-            });
-            Decision {
-                id: Some(w.id),
-                text: w.question,
-                options: w.options,
-                recommendation: rec,
-                status: w.status,
-                asked_at: w.asked_at,
-                answer: w.answer.map(|a| a.text),
-                answered_at: w.answered_at,
-                pending_question: w.pending_question.map(|q| q.text),
-                replies: w.replies,
-                asked_by: w.asked_by,
-                resolved_at: w.resolved_at,
-                outcome: w.outcome,
-                ..Default::default()
-            }
-        })
-        .collect())
-}
-
-/// `{"user": …}` from `tracker.sh whoami`; a blank or missing user is no answer.
-fn parse_whoami(json: &str) -> Option<String> {
-    let v: serde_json::Value = serde_json::from_str(json).ok()?;
-    let u = v.get("user")?.as_str()?.trim();
-    (!u.is_empty()).then(|| u.to_string())
 }
 
 #[cfg(test)]
@@ -425,45 +316,20 @@ mod tests {
 
     #[test]
     fn session_names_current_then_legacy() {
-        let j =
-            r#"{"session_name":"slug-x-1","session_name_legacy":"baton-x-1-slug","leaf":"x-1"}"#;
+        let j = r#"{"names":["slug-x-1","","baton-x-1-slug"]}"#;
         assert_eq!(parse_session_names(j), vec!["slug-x-1", "baton-x-1-slug"]);
-        assert_eq!(
-            parse_session_names(r#"{"session_name":""}"#),
-            Vec::<String>::new()
-        );
+        assert_eq!(parse_session_names(r#"{"names":[]}"#), Vec::<String>::new());
         assert!(parse_session_names("not json").is_empty());
     }
 
     #[test]
-    fn decisions_parse_the_seam_shape() {
-        let j = r#"[{"id":"d1a2b3c","question":"Merge?","options":["yes","no"],
-            "recommendation":"2","asked_at":"2026-11-23T10:00:00Z","asked_by":"orchestrator",
-            "status":"open","answer":null,"answered_at":null,
-            "pending_question":{"text":"why not?","at":"x","by":"user"},
-            "replies":[{"kind":"question","text":"why not?","at":"x","by":"user","via":null}]},
-          {"id":"d0000001","question":"Name?","options":[],"recommendation":"short",
-            "asked_at":null,"status":"answered","answer":{"text":"bob","at":"y","by":"user"},
-            "answered_at":"2026-11-23T11:00:00Z","pending_question":null}]"#;
-        let d = parse_decisions(j).unwrap();
-        assert_eq!(d[0].id.as_deref(), Some("d1a2b3c"));
-        assert_eq!(d[0].recommendation.as_deref(), Some("2) no"));
-        assert_eq!(d[0].pending_question.as_deref(), Some("why not?"));
-        assert!(d[0].is_open());
-        assert_eq!(d[0].replies[0].kind, "question");
-        assert_eq!(d[0].asked_by.as_deref(), Some("orchestrator"));
-        assert_eq!(d[1].status, DecisionStatus::Answered);
-        assert_eq!(d[1].answer.as_deref(), Some("bob"));
-        assert_eq!(d[1].recommendation.as_deref(), Some("short"));
-        assert!(parse_decisions(" \n").unwrap().is_empty());
-    }
-
-    #[test]
-    fn whoami_reads_the_user() {
-        let j = r#"{"user":" Pat Doe ","source":"git user.name"}"#;
-        assert_eq!(parse_whoami(j).as_deref(), Some("Pat Doe"));
-        assert_eq!(parse_whoami(r#"{"user":""}"#), None);
-        assert_eq!(parse_whoami("nope"), None);
+    fn the_interface_number_is_checked() {
+        let b = Path::new("/b");
+        let v = check_version(b, r#"{"frontend":1,"baton":"0.50.0","verbs":["version"]}"#);
+        assert_eq!(v.unwrap().baton, "0.50.0");
+        let e = check_version(b, r#"{"frontend":2,"baton":"9.0.0"}"#).unwrap_err();
+        assert!(e.to_string().contains("needs 1"), "{e}");
+        assert!(check_version(b, "nope").is_err());
     }
 
     #[test]

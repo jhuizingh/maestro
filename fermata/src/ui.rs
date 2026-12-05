@@ -25,10 +25,33 @@ pub fn split(width: u16) -> Option<(u16, u16)> {
     Some((list, width - list))
 }
 
+/// Tasks older than this (since baton last read the tracker) are flagged in the header.
+const STALE_AFTER: chrono::Duration = chrono::Duration::minutes(15);
+
 fn age(ts: Option<&str>) -> String {
     ts.and_then(parse_ts)
         .map(|t| rel_age(t, Utc::now()))
         .unwrap_or_else(|| "-".into())
+}
+
+/// When baton last read each part of a task, as ages: "task 3m · decisions 3m · PR 5m".
+fn read_ages(o: &crate::api::Observed) -> String {
+    let one = |name: &str, at: &Option<String>| match at {
+        Some(a) => format!("{name} {}", age(Some(a))),
+        None => format!("{name} not read yet"),
+    };
+    let mut v = vec![
+        one("task", &o.tracker),
+        one("decisions", &o.decisions),
+        one("branches", &o.branches),
+    ];
+    v.extend(o.pr.as_ref().map(|a| format!("PR {}", age(Some(a)))));
+    v.extend(
+        o.review
+            .as_ref()
+            .map(|a| format!("review {}", age(Some(a)))),
+    );
+    v.join(" · ")
 }
 
 fn pr_cell(t: &Task) -> String {
@@ -115,22 +138,19 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect) {
             Style::default().fg(theme::ALERT),
         ));
     }
-    let stale: Vec<_> = app
-        .snap
-        .contexts
-        .iter()
-        .filter_map(|c| Some((&c.name, c.stale.as_ref()?)))
-        .collect();
-    match stale[..] {
-        [] => {}
-        [(c, st)] => spans.push(Span::styled(
-            format!("⚠ {c} tasks as of {} ", crate::util::short_ts(&st.as_of)),
-            theme::alert(),
-        )),
-        _ => spans.push(Span::styled(
-            format!("⚠ {} contexts stale ", stale.len()),
-            theme::alert(),
-        )),
+    // How old the tasks are: when baton last read the tracker, never when fermata re-read files.
+    match app.tasks_read_at() {
+        None => {}
+        Some(None) => spans.push(Span::styled("⚠ tasks not read yet · R ", theme::alert())),
+        Some(Some(at)) => {
+            let old = parse_ts(&at).is_some_and(|t| Utc::now() - t > STALE_AFTER);
+            let style = if old { theme::alert() } else { theme::dim() };
+            let mark = if old { "⚠ " } else { "" };
+            spans.push(Span::styled(
+                format!("{mark}tasks read {} ago ", age(Some(&at))),
+                style,
+            ));
+        }
     }
     let degraded = app.snap.health.iter().filter(|s| s.degraded).count();
     if degraded > 0 {
@@ -686,10 +706,7 @@ fn detail_lines(
         ),
     ]));
     l.push(Line::from(m.spans(&t.title, plain)));
-    let home = snap.contexts.iter().find(|c| c.name == t.context);
-    if let Some(st) = home.and_then(|c| c.stale.as_ref()) {
-        l.push(kv("tasks", truncate(&st.text(), 100), theme::muted()));
-    }
+    l.push(kv("read", read_ages(&t.observed), theme::muted()));
     if let Some(st) = &t.state {
         let mut v = st.text.clone();
         if st.by.is_some() || st.at.is_some() {
@@ -749,12 +766,6 @@ fn detail_lines(
         _ => "-".into(),
     };
     l.push(kv("PR", pr, plain));
-    if let (Some(_), Some(st)) = (&t.pr, &t.pr_stale) {
-        l.push(kv("", truncate(&st.text(), 100), theme::muted()));
-    }
-    if let Some(st) = &t.review_stale {
-        l.push(kv("review", truncate(&st.text(), 100), theme::muted()));
-    }
     for b in &t.branches {
         l.push(kv(
             "branch",
@@ -1352,7 +1363,7 @@ fn draw_health(f: &mut Frame, app: &App, area: Rect) {
 
 fn draw_help(f: &mut Frame, area: Rect) {
     let text = "\
-Views:   t tasks · d decisions · s sessions · H health · ? help · q quit · Esc back · R full reload
+Views:   t tasks · d decisions · s sessions · H health · ? help · q quit · Esc back · R ask baton to refresh
 Sort:    S then a highlighted letter: sort by that column (again flips it) · S S default order
 Scope:   M all contexts ↔ one context · C pick the context · [ ] previous/next context
          all contexts: each context's items in their own block, under a heading
@@ -1360,7 +1371,7 @@ Scope:   M all contexts ↔ one context · C pick the context · [ ] previous/ne
 Tasks:   j/k move · Enter detail · o ticket · e epic · p PR · c CI run · r reload
          w go to the task's session (else a new window in its worktree) · W new window in worktree
          : or i  type an instruction/answer for the selected task · * pin ticket · + pin epic
-Detail:  same open keys · a answer · 1-9 pre-fill an option · j/k timeline · Enter open item · r refresh
+Detail:  same open keys · a answer · 1-9 pre-fill an option · j/k timeline · Enter open item · r ask baton to refresh this task
          v conversation: this task's turns, decisions, workers and notes, oldest first
          A resend the latest answer that failed or was not received
          J/K scroll the highlighted item's full text (the panel under the timeline)
@@ -1600,7 +1611,7 @@ mod tests {
         ];
         app.m.tasks.push(t);
         app.load();
-        let mut term = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        let mut term = Terminal::new(TestBackend::new(120, 32)).unwrap();
         for v in [
             View::Tasks,
             View::Decisions,
@@ -1621,8 +1632,8 @@ mod tests {
 
         app.health.fail(
             "ctx",
-            crate::health::Source::Tracker,
-            "list",
+            crate::health::Source::State,
+            "tasks",
             "timeout",
             "timed out",
         );
@@ -1633,7 +1644,7 @@ mod tests {
         let text: String = buf.content().iter().map(|c| c.symbol()).collect();
         assert!(text.contains("⚠ 1 source degraded · H"));
         assert!(text.contains("Sources — 1 source degraded"));
-        assert!(text.contains("timeout [list]: timed out"));
+        assert!(text.contains("timeout [tasks]: timed out"));
     }
 
     #[test]

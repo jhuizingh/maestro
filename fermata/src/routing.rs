@@ -1,7 +1,7 @@
 //! Routing typed input: live session pane, else the orchestrator pane, and always a note.
 //! Panes are found by process (`panes::resolve`), never by a recorded address alone. How text
 //! is typed depends on the session's agent (`typing`).
-use crate::baton::Tracker;
+use crate::baton::Frontend;
 use crate::delivery::{self, Delivery, State};
 use crate::log;
 use crate::model::Session;
@@ -407,7 +407,7 @@ impl Router {
         Ok(())
     }
 
-    pub fn deliver(&self, tracker: &dyn Tracker, req: &Request, route: &Route) -> Result<Outcome> {
+    pub fn deliver(&self, tracker: &dyn Frontend, req: &Request, route: &Route) -> Result<Outcome> {
         let text = crate::util::one_line(&req.text);
         if text.is_empty() {
             bail!("nothing to send");
@@ -592,7 +592,7 @@ impl Router {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::core::tests::FakeTracker;
+    use crate::core::tests::FakeFrontend;
     use crate::panes::tests::{pane, table};
     use std::sync::Arc;
 
@@ -706,7 +706,7 @@ pub mod tests {
     #[test]
     fn answers_record_their_outcome_on_the_note_and_the_delivery() {
         let (r, sent, sc) = stored_router("route-outcome");
-        let tr = FakeTracker::default();
+        let tr = FakeFrontend::default();
         let s = ids("s-a", sess("/wt/a", "a:1.1", Some(11), "working"));
         put_session(&sc.1, &s);
         r.deliver(
@@ -736,7 +736,7 @@ pub mod tests {
     #[test]
     fn decision_input_is_a_reply_not_a_note() {
         let (r, sent) = router();
-        let tr = FakeTracker::default();
+        let tr = FakeFrontend::default();
         let route = plan(&[], "/ws", &[sess("/ws", "o:1.2", Some(21), "idle")]);
         let rq = |task: &str, text: &str, ask| Request {
             reply: Some(Reply {
@@ -780,7 +780,7 @@ pub mod tests {
     #[test]
     fn a_session_reply_names_its_decision() {
         let (r, sent) = router();
-        let tr = FakeTracker::default();
+        let tr = FakeFrontend::default();
         let route = plan(
             &["/wt/a"],
             "/ws",
@@ -814,7 +814,7 @@ pub mod tests {
     #[test]
     fn a_pane_at_a_dialog_is_held_then_released_when_it_closes() {
         let (r, sent, sc) = stored_router("route-held");
-        let tr = FakeTracker::default();
+        let tr = FakeFrontend::default();
         // The snapshot predates the dialog; routing must read the record fresh.
         let snap = ids("s-a", sess("/wt/a", "a:1.1", Some(11), "idle"));
         let mut now = snap.clone();
@@ -850,7 +850,7 @@ pub mod tests {
     #[test]
     fn a_busy_kiro_session_holds_the_answer_until_idle() {
         let (r, sent, sc) = stored_router("route-kiro");
-        let tr = FakeTracker::default();
+        let tr = FakeFrontend::default();
         let mut s = ids("s-a", sess("/wt/a", "a:1.1", Some(11), "working"));
         s.agent = "kiro".into();
         put_session(&sc.1, &s);
@@ -876,7 +876,7 @@ pub mod tests {
     #[test]
     fn a_held_reply_to_a_question_answered_in_the_pane_is_dropped() {
         let (r, sent, sc) = stored_router("route-answered");
-        let tr = FakeTracker::default();
+        let tr = FakeFrontend::default();
         let mut s = ids("s-a", sess("/wt/a", "a:1.1", Some(11), "idle"));
         s.leaf = Some("ctx-1".into());
         s.prompt_open = Some("AskUserQuestion".into());
@@ -932,7 +932,7 @@ pub mod tests {
     #[test]
     fn a_held_answer_whose_session_ends_becomes_note_only() {
         let (r, sent, sc) = stored_router("route-held-gone");
-        let tr = FakeTracker::default();
+        let tr = FakeFrontend::default();
         let mut s = ids("s-a", sess("/wt/a", "a:1.1", Some(11), "idle"));
         s.prompt_open = Some("permission".into());
         put_session(&sc.1, &s);
@@ -952,7 +952,7 @@ pub mod tests {
     #[test]
     fn resend_types_again_without_a_second_note() {
         let (r, sent, sc) = stored_router("route-resend");
-        let tr = FakeTracker::default();
+        let tr = FakeFrontend::default();
         let s = ids("s-a", sess("/wt/a", "a:1.1", Some(11), "idle"));
         put_session(&sc.1, &s);
         let route = plan(&["/wt/a"], "/ws", &[s]);
@@ -990,7 +990,7 @@ pub mod tests {
     #[test]
     fn session_route_sends_and_notes() {
         let (r, sent) = router();
-        let tr = FakeTracker::default();
+        let tr = FakeFrontend::default();
         let s = [sess("/wt/a", "a:1.1", Some(11), "idle")];
         let route = plan(&["/wt/a"], "/ws", &s);
         let o = r
@@ -1010,7 +1010,7 @@ pub mod tests {
     #[test]
     fn orchestrator_prefix() {
         let (r, sent) = router();
-        let tr = FakeTracker::default();
+        let tr = FakeFrontend::default();
         let route = plan(&[], "/ws", &[sess("/ws", "o:1.2", Some(21), "idle")]);
         r.deliver(&tr, &req("ctx-2", "go", None), &route).unwrap();
         assert_eq!(sent.lock().unwrap()[0].1, "[fermata ctx-2] go");
@@ -1027,7 +1027,7 @@ pub mod tests {
             ],
             &[(21, 20), (20, 1), (90, 1)],
         ));
-        let tr = FakeTracker::default();
+        let tr = FakeFrontend::default();
         let route = plan(&[], "/ws", &[sess("/ws", "o:1.2", Some(21), "idle")]);
         let o = r.deliver(&tr, &req("ctx-2", "1", None), &route).unwrap();
         assert_eq!(sent.lock().unwrap()[0].0, "%2");
@@ -1040,7 +1040,7 @@ pub mod tests {
     #[test]
     fn busy_claude_pane_is_not_asked_about() {
         let (r, sent) = router();
-        let tr = FakeTracker::default();
+        let tr = FakeFrontend::default();
         let route = plan(&[], "/ws", &[sess("/ws", "o:1.2", Some(21), "working")]);
         let o = r.deliver(&tr, &req("ctx-3", "go", None), &route).unwrap();
         assert!(matches!(o, Outcome::Delivered { .. }));
@@ -1054,7 +1054,7 @@ pub mod tests {
             vec![pane("%4", 40, "o:1.2", "python3", "/ws")],
             &[(40, 1)],
         ));
-        let tr = FakeTracker::default();
+        let tr = FakeFrontend::default();
         let route = plan(&[], "/ws", &[sess("/ws", "o:1.2", Some(999), "working")]);
         let o = r.deliver(&tr, &req("ctx-3", "go", None), &route).unwrap();
         let ask = asked(o);
@@ -1079,7 +1079,7 @@ pub mod tests {
     #[test]
     fn note_only_and_missing_pane() {
         let (r, sent) = router();
-        let tr = FakeTracker::default();
+        let tr = FakeFrontend::default();
         let o = r
             .deliver(&tr, &req("ctx-4", "x", None), &plan(&[], "/ws", &[]))
             .unwrap();
@@ -1116,7 +1116,7 @@ pub mod tests {
             let s = sess("/other", "o:1.3", None, status);
             let ask = asked(r.send_to_pane(&s, "rm x", None).unwrap());
             assert_eq!((&*ask.pane_id, &*ask.status), ("%9", "running zsh"));
-            let tr = FakeTracker::default();
+            let tr = FakeFrontend::default();
             let route = Route::Orchestrator(Box::new(s.clone()));
             asked(r.deliver(&tr, &req("ctx-1", "go", None), &route).unwrap());
             assert!(sent.lock().unwrap().is_empty());
@@ -1148,7 +1148,7 @@ pub mod tests {
     #[test]
     fn a_held_answer_is_not_sent_to_what_replaced_claude() {
         let (mut r, sent, sc) = stored_router("route-replaced");
-        let tr = FakeTracker::default();
+        let tr = FakeFrontend::default();
         let mut s = ids("s-a", sess("/wt/a", "a:1.1", Some(11), "idle"));
         s.prompt_open = Some("AskUserQuestion".into());
         put_session(&sc.1, &s);
@@ -1172,7 +1172,7 @@ pub mod tests {
     #[test]
     fn a_delivery_is_resent_once_and_not_once_received() {
         let (r, sent, sc) = stored_router("route-claim");
-        let tr = FakeTracker::default();
+        let tr = FakeFrontend::default();
         let s = ids("s-a", sess("/wt/a", "a:1.1", Some(11), "idle"));
         put_session(&sc.1, &s);
         let route = plan(&["/wt/a"], "/ws", &[s]);
@@ -1213,7 +1213,7 @@ pub mod tests {
     #[test]
     fn dry_run_touches_nothing() {
         let r = Router::new(true);
-        let tr = FakeTracker::default();
+        let tr = FakeFrontend::default();
         let route = plan(&["/wt"], "/ws", &[sess("/wt", "real:1.1", None, "idle")]);
         r.deliver(&tr, &req("ctx-5", "x", None), &route).unwrap();
         assert!(tr.notes.lock().unwrap().is_empty());
@@ -1281,7 +1281,7 @@ pub mod tests {
         };
         let resolved = r.resolve(&s);
         let destroy = panes::resolve(&t, &s, Use::Destroy);
-        let tr = FakeTracker::default();
+        let tr = FakeFrontend::default();
         let o = r.deliver(
             &tr,
             &req("ctx-x", "hello $HOME; Enter", None),
