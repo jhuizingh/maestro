@@ -72,6 +72,18 @@ tool. An explicit `--context` is always read for this, even alongside `--type` a
 longer needs to export `BEADS_DIR` itself** — that was the ambient-drift footgun `baton:beads`
 Step 2 exists to catch, and going through the seam removes it by construction.
 
+### Writes reach the state directory
+
+After any write verb succeeds (`create`, `update`, `claim`, `close`, `reopen`, `label-add`,
+`label-remove`, `link`, `note`, `state`, the registry verbs and the decision verbs), `tracker.sh`
+reads the task back (`get`, plus `decisions --all` or `list-branches` when the verb touched those)
+and writes it into the task's file in baton's state directory, so a frontend reading only those
+files sees the write at once ([state.md](./state.md), "How baton writes it"). It happens in the
+dispatcher, after the backend has returned, so a backend implements nothing for it and a caller
+does nothing for it. It never changes the verb's output or exit status: a failed read-back or state
+write is one line on stderr (a `baton-hook` too old to know `observe` is skipped silently, like a missing one: `baton:doctor` reports it). It needs a resolved context (its name names the directory) and is
+skipped with `BATON_STATE_WRITE_THROUGH=off`, which tests not about it set.
+
 ### Exit status
 
 | code | meaning |
@@ -199,13 +211,14 @@ start of a line, a missing label, a hand-typed timestamp). Now:
 - **Only these verbs open, answer or resolve one.** A note, whatever it says, is never read as
   any of them, so free text can no longer hide a decision.
 - **Every event is clock-stamped by the backend**, never by the caller: there is no flag for it.
-- **A question is not an answer.** The caller says which it is (`--kind`). fermata records input
-  that ends in `?`, or is sent with its ask key, as a `question`.
+- **A question is not an answer.** The caller says which it is (`--kind`). A frontend such as fermata
+  sends input that ends in `?`, or is sent with its ask key, as a `question` (through
+  `frontend.sh reply`).
 - **Answered is not resolved.** `answered` means the user is done and the orchestrator has not
   acted yet, which a reader can show with its age so an answer nobody picked up becomes visible.
 
 **`needs-decision` is maintained by the verbs**, as an index: `decide` adds it, and `resolve`
-removes it once nothing unresolved is left. A reader that lists many tasks (fermata) calls
+removes it once nothing unresolved is left. A reader that lists many tasks (`state.sh refresh`) calls
 `decisions` only for tasks carrying the label, rather than once per task. Callers should not add
 or remove it by hand any more.
 
@@ -217,7 +230,7 @@ them exits 4, and a reader falls back to the legacy notes below.
 
 **Legacy decisions**: `DECISION (<ts>): <question> | 1) … | Rec: <n>` notes with the
 `needs-decision` label, answered by a later `ANSWER` note. Readers still parse them during
-migration (fermata does), but nothing new should write them. Every unanswered one stays visible. An
+migration, but nothing new should write them. Every unanswered one stays visible. An
 `ANSWER` closes at most one: the one its head names (`ANSWER (user, re 19:11Z): …`, the question's
 own stamp), else the `DECISION` just before it, if it is the first `ANSWER` since. Read with the
 naming rule, not "the latest note wins", or one answer hides another question.
@@ -775,7 +788,9 @@ older baton (or a hand inspection with `bd label list`) working.
 | `baton:doctor` | `capabilities`, `health`; `install-tool` only on the user's yes |
 | `scripts/state.sh refresh` (after `tracker-sync.sh pull`, each sweep, a stale session hook, a frontend's refresh) | `list --status active`, `whoami`, `get`, `decisions --all`, `list-branches` (read-only: never `sync` or any write) |
 | `baton-hook session-start` | `get` |
-| fermata (`../fermata`) | `list --status active` (falling back to `in_progress`), `get`, `whoami`, `decisions` (tasks labelled `needs-decision`), and `list-branches` only on demand (the detail panel, parked tasks; worktree links come from the identity carriers); `reply` (input on a decision) or `note` (any other input) only when the user sends input; `decide --id … --by session` and `resolve` for a question a task session asks in its own pane (`AskUserQuestion`), so one open there is a decision here too, resolved when the session moves past it |
+| `scripts/state.sh refresh` | `list --status active`, `whoami`, `get`, `decisions --all` (tasks labelled `needs-decision`), `list-branches` (read-only: it writes only the state directory) |
+| `scripts/frontend.sh` (`frontend.md`) | through `state.sh refresh` for `refresh`; `reply` (input on a decision) or `note` (any other input) only when the user sends input; `decide --id … --by session` and `resolve` for a question a task session asks in its own pane (`AskUserQuestion`), so one open there is a decision here too, resolved when the session moves past it |
+| fermata (`../fermata`) and any other frontend | **none.** It reads the state directory (`state.md`) and calls `frontend.sh` for everything else; a test fails the build if its source runs `tracker.sh`, `forge.sh`, `bd` or `gh` |
 | the orchestrator (`orchestrator-replies.md`, per-context guidance) | `decide` to ask the user, `reply --kind response` to answer their question (`--kind answer` for an answer given in the chat), `resolve` once it has acted |
 
 `baton:beads` is the exception and is *supposed* to be: it is the beads backend's own audit

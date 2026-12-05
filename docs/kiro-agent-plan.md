@@ -20,8 +20,9 @@ fermata is the expensive part. It reads Claude's hook payloads, JSONL transcript
 behaviour directly, so it is a Claude Code dashboard, not a baton dashboard. The fix (§4.1) is a
 **baton state directory**. Each agent's hooks, translated by that agent's backend, plus baton's
 own lifecycle skills write the state of active tasks there in a baton-defined format. That format
-is the seam: fermata, and any other reader, just watches the directory, and reads the tracker for
-durable facts.
+is the seam: fermata, and any other reader, just watches the directory. Since state format 2
+(§4.1) baton also copies the tracker's and the forge's view of each task in, so a reader needs
+nothing else, and calls baton's frontend command for anything it does.
 
 **Kiro Crew is a competing orchestrator** (gateway, task runner, conductor) that drives kiro-cli
 itself, so it sits at baton's layer, not under it. Because the employer provides it, it gets its
@@ -338,12 +339,22 @@ It is the only code that knows the agent. Both agents have SessionStart, UserPro
 PreToolUse, PostToolUse, Stop, SubagentStop, SessionEnd and PermissionRequest. Kiro has no
 `Notification` event, so a kiro `waiting` status comes from `PermissionRequest` and `Stop`.
 
-**Where the tracker fits.** The tracker stays the durable, shared record: the task's
-description, declared state, decisions and notes. The state directory is **machine-local and
-live**: who is working on what right now, in which pane, waiting on what. Nothing in the tracker
-is mirrored into the directory, because two copies of one fact drift. A reader joins the two by
-leaf id: fermata keeps reading the tracker through `tracker.sh`, and watches the directory for
-everything live.
+**Where the tracker fits.** *Changed 2026-12-05 (state format 2, epic `jbh-bae6`); this
+reverses the plan as first written, which mirrored nothing from the tracker and had readers join
+the two by leaf id.* The tracker stays the durable, shared record and the only place a write
+goes. **Baton owns it**: only baton reads or writes the tracker and the forge, and it copies what
+a frontend shows into the directory, each part dated with when it was observed. Each task file
+carries the task as the tracker holds it, its decisions, and its branches with their change
+requests and checks (`references/state.md`). The copies are kept in step from both sides:
+every `tracker.sh` write verb rewrites the task's record once the write succeeds (write-through),
+and `state.sh refresh` rebuilds the files from the tracker and the forge after a tracker pull, at
+session start, on each sweep and when a frontend asks. That is how writes made on other machines
+arrive.
+
+The first version's worry, that two copies of one fact drift, is answered by having one writer:
+the copy is a projection baton owns, never edited by a reader, and every part says how old it is.
+In exchange a reader needs no tracker, no forge tool and no network. It shows the last known
+state and its age, and works whatever backend produced it.
 
 **Transcripts are not part of the interface.** The event log carries each turn's prompt and final
 message, which covers recaps and the conversation view. The full transcript (every tool call and
@@ -353,8 +364,12 @@ intermediate message) stays in the agent's own store. A session file may carry a
 render the dashboard. Background workers become events from SubagentStop and the
 `Agent`/`subagent` PreToolUse call, so the `subagents/*.meta.json` scan goes away.
 
-**What fermata becomes.** fermata reads the tracker (as now) and watches the state directory. It
-no longer registers harness hooks, owns session records, or opens `~/.claude`. Its live-state
+**What fermata becomes.** fermata watches the state directory and reads nothing else: no
+tracker, no forge (`tracker.sh`, `forge.sh`, `bd` and `gh` are all off limits to it, and a CI lint
+fails on any of them in its source). For anything it does on the user's behalf it calls one small,
+versioned baton command, `scripts/frontend.sh` (`references/frontend.md`): `refresh`, `reply`,
+`note`, `decide`, `resolve`, `resume-argv`, `session-names`; it checks the interface version at
+startup. It no longer registers harness hooks, owns session records, or opens `~/.claude`. Its live-state
 code is mostly *moved*, not rewritten: `hook.rs`'s handlers become `state-event.sh` plus the
 claude-code `normalise`. What stays agent-specific in fermata is typing into a pane (queueing
 while busy, clearing the line, dialogs that swallow keys). The session file records the agent,
@@ -652,6 +667,11 @@ needed if someone wants a mix. Per-task override only if asked for.
 - 4f The kiro decoder (`baton-hook kiro …`) from Appendix A, registered in `~/.kiro/hooks`.
 - 4g fermata typing into panes: per-agent delivery rules. For kiro, a reply typed into a busy
   pane steers the current turn (Appendix A), so fermata waits for `idle` before sending.
+- 4h Baton owns the tracker (epic `jbh-bae6`): state format 2 copies each task's tracker record,
+  decisions and branches into its task file; `tracker.sh` writes through to it; `state.sh
+  refresh` projects the tracker and the forge into it; `frontend.sh` is the only baton surface a
+  frontend calls; fermata drops every tracker and forge read; the sweep and `agent.sh sessions`
+  read the same records. A full cutover from schema 1, with no dual readers.
 
 **Status (4e and 4g, `jbh-ljp4.3`, fermata 0.4.0, baton 0.40.0).** Done. fermata watches the state
 directory and reads it through `baton-state` (`fermata/src/state.rs`). `fermata/hooks` is

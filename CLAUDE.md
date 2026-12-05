@@ -49,7 +49,16 @@ documented in `baton/references/agent.md`. **No skill, script or hook may run `c
 `freshness`, `sessions`, …). Only that agent's own backend files run its CLI
 (`scripts/agent/<type>.sh`, `scripts/sessions/<type>.sh`, `scripts/freshness/<type>.sh`).
 `baton/scripts/test-agent-calls.sh` enforces it, fermata's Rust source included: fermata relaunches
-through `resume-argv` and reads sessions from baton's state directory, never an agent's own hooks.
+through `frontend.sh resume-argv` and reads sessions from baton's state directory, never an
+agent's own hooks.
+
+**Baton owns the tracker and the forge; a frontend never touches them.** Only baton reads or writes
+them, and it writes everything a frontend shows into the state directory
+(`baton/references/state.md`). fermata, and any other frontend, reads only those files and calls
+only `baton/scripts/frontend.sh` (`baton/references/frontend.md`) for anything else: a refresh,
+input the user typed, the command that reopens a session. It never runs `tracker.sh`, `forge.sh`,
+`agent.sh`, `bd` or `gh`. A field a frontend needs and the files lack is added to the state format
+and written by baton, never fetched by the frontend.
 
 ## Conventions
 

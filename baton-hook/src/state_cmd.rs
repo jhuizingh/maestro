@@ -6,6 +6,8 @@
 //! baton-hook state write --context C --leaf L [--step S] [--detail D] [--kind K]
 //!     [--agent A] [--repo R] [--branch B] [--worktree W] [--tracker JSON]
 //!     [--workflow JSON --cause C] [--no-create]
+//! baton-hook state observe --context C --leaf L [--tracker JSON] [--decisions JSON]
+//!     [--branches JSON]
 //! baton-hook state remove --context C --leaf L
 //! baton-hook state prune --context C
 //! baton-hook state derive [--now T] < inputs.json
@@ -27,11 +29,21 @@
 //! `--tracker` takes the task object `tracker.sh get` printed, as it is, and writes the task
 //! file's `tracker` part with `observed_at` now.
 //!
+//! `observe` is the tracker owner's write (state.md, "Who owns which fields"): `tracker.sh`
+//! runs it after every write verb succeeds, with what the tracker shows now. `--tracker` is the
+//! `get` object, `--decisions` the `decisions --all` array, `--branches` the `list-branches`
+//! array; each given part is replaced whole, stamped `observed_at` now. It creates the task file
+//! only for a task the tracker shows active (`TrackerTask::active`); any other task's file is
+//! updated only if it already exists (it has local work here, or was active until this write).
+//! Each branch keeps the forge's `change` it already had (matched by repo and branch): the forge
+//! is read separately, and a tracker write says nothing about it. Touches neither
+//! `last_activity` nor the event log: a tracker write is not activity on this machine.
+//!
 //! Prints one JSON object (`result`, and what was written); exit 0 on success, 1 on a usage or
 //! write error. Callers in skills treat a failure as non-fatal: the state is a view, not a record.
 
 use baton_state::model::Body;
-use baton_state::{Event, Store, TrackerTask, Workflow};
+use baton_state::{BranchEntry, Decision, Event, Store, TrackerTask, Workflow};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -39,6 +51,8 @@ use std::path::PathBuf;
 pub const USAGE: &str = "usage: baton-hook state write --context C --leaf L [--step S] [--detail D]
            [--kind task|review] [--agent A] [--repo R] [--branch B] [--worktree W]
            [--tracker JSON] [--workflow JSON --cause C] [--no-create]
+       baton-hook state observe --context C --leaf L [--tracker JSON] [--decisions JSON]
+           [--branches JSON]
        baton-hook state remove --context C --leaf L
        baton-hook state prune --context C
        baton-hook state derive [--now <RFC 3339>] < inputs.json
@@ -46,9 +60,24 @@ pub const USAGE: &str = "usage: baton-hook state write --context C --leaf L [--s
        baton-hook state refresh --context C [--plan | --task L] < JSON";
 
 const VALUED: &[&str] = &[
-    "context", "leaf", "step", "detail", "kind", "agent", "repo", "branch", "worktree", "tracker",
-    "workflow", "cause",
+    "context",
+    "leaf",
+    "step",
+    "detail",
+    "kind",
+    "agent",
+    "repo",
+    "branch",
+    "worktree",
+    "tracker",
+    "workflow",
+    "cause",
+    "decisions",
+    "branches",
 ];
+
+/// The options `observe` takes: only the tracker owner's parts.
+const OBSERVE: &[&str] = &["context", "leaf", "tracker", "decisions", "branches"];
 
 struct Opts {
     verb: String,
@@ -58,8 +87,11 @@ struct Opts {
 
 fn parse(args: &[String]) -> Result<Opts, String> {
     let mut it = args.iter();
-    let verb = it.next().ok_or("expected write, remove or prune")?.clone();
-    if !matches!(verb.as_str(), "write" | "remove" | "prune") {
+    let verb = it
+        .next()
+        .ok_or("expected write, observe, remove or prune")?
+        .clone();
+    if !matches!(verb.as_str(), "write" | "observe" | "remove" | "prune") {
         return Err(format!("unknown state verb '{verb}'"));
     }
     let (mut v, mut no_create) = (HashMap::new(), false);
@@ -67,6 +99,9 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         let Some(k) = a.strip_prefix("--") else {
             return Err(format!("unexpected argument '{a}'"));
         };
+        if verb == "observe" && !OBSERVE.contains(&k) {
+            return Err(format!("observe takes no '--{k}'"));
+        }
         if k == "no-create" {
             no_create = true;
         } else if VALUED.contains(&k) {
@@ -82,6 +117,13 @@ fn parse(args: &[String]) -> Result<Opts, String> {
     {
         if v.get(k).is_none_or(|s: &String| s.is_empty()) {
             return Err(format!("--{k} is required"));
+        }
+    }
+    if verb == "write" {
+        for k in ["decisions", "branches"] {
+            if v.contains_key(k) {
+                return Err(format!("--{k} is the tracker owner's: use observe"));
+            }
         }
     }
     if v.contains_key("workflow") != v.contains_key("cause") {
@@ -183,24 +225,75 @@ fn run(o: &Opts, root: Option<PathBuf>) -> Result<Value, String> {
                 .map_err(|e| e.to_string())?;
             Ok(json!({"result": "pruned", "files": gone}))
         }
+        "observe" => observe(o, &store, leaf),
         _ => write(o, &store, leaf),
     }
+}
+
+/// A `get` object as the `tracker` part; none for an absent or empty one (the tracker failed),
+/// which leaves the part as it was.
+fn tracker_part(o: &Opts, now: &str) -> Result<Option<TrackerTask>, String> {
+    let Some(s) = o.v.get("tracker").filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let v: Value = serde_json::from_str(s).map_err(|e| format!("--tracker: {e}"))?;
+    match &v {
+        Value::Object(m) if m.is_empty() => Ok(None),
+        _ => Ok(Some(
+            TrackerTask::from_get(&v, now).map_err(|e| format!("--tracker: {e}"))?,
+        )),
+    }
+}
+
+/// `--decisions`/`--branches`: the seam's JSON array, parsed; none when absent or empty.
+fn list_part(o: &Opts, k: &str) -> Result<Option<Value>, String> {
+    match o.v.get(k).filter(|s| !s.trim().is_empty()) {
+        None => Ok(None),
+        Some(s) => serde_json::from_str(s)
+            .map(Some)
+            .map_err(|e| format!("--{k}: {e}")),
+    }
+}
+
+fn observe(o: &Opts, store: &Store, leaf: &str) -> Result<Value, String> {
+    let now = store.now();
+    let tracker = tracker_part(o, &now)?;
+    let decisions = match list_part(o, "decisions")? {
+        None => None,
+        Some(v) => Some(Decision::observe(&v, &now).map_err(|e| format!("--decisions: {e}"))?),
+    };
+    let branches = match list_part(o, "branches")? {
+        None => None,
+        Some(v) => Some(BranchEntry::observe(&v, &now).map_err(|e| format!("--branches: {e}"))?),
+    };
+    let create = tracker.as_ref().is_some_and(TrackerTask::active);
+    let written = store
+        .update_task(leaf, create, |t| {
+            if let Some(tr) = tracker {
+                t.tracker = Some(tr);
+            }
+            if let Some(d) = decisions {
+                t.decisions = Some(d);
+            }
+            if let Some(mut b) = branches {
+                let old = t.branches.as_ref().map(|o| &o.items[..]).unwrap_or(&[]);
+                for e in &mut b.items {
+                    e.change = old
+                        .iter()
+                        .find(|x| x.repo == e.repo && x.branch == e.branch)
+                        .and_then(|x| x.change.clone());
+                }
+                t.branches = Some(b);
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(json!({"result": format!("{written:?}").to_lowercase(), "leaf": leaf}))
 }
 
 fn write(o: &Opts, store: &Store, leaf: &str) -> Result<Value, String> {
     let get = |k: &str| o.v.get(k).filter(|s| !s.is_empty()).cloned();
     let now = store.now();
-    // An empty or unparseable `get` (the tracker failed) leaves the part as it was.
-    let tracker: Option<TrackerTask> = match get("tracker") {
-        None => None,
-        Some(s) => {
-            let v: Value = serde_json::from_str(&s).map_err(|e| format!("--tracker: {e}"))?;
-            match &v {
-                Value::Object(m) if m.is_empty() => None,
-                _ => Some(TrackerTask::from_get(&v, &now).map_err(|e| format!("--tracker: {e}"))?),
-            }
-        }
-    };
+    let tracker = tracker_part(o, &now)?;
     let workflow: Option<Workflow> = match o.v.get("workflow") {
         None => None,
         Some(s) => Some(serde_json::from_str(s).map_err(|e| format!("--workflow: {e}"))?),
@@ -690,6 +783,104 @@ mod tests {
         assert_eq!(
             main(&a(&["write", "--context", "Bad", "--leaf", "l"]), root),
             1
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn observes_the_tracker_parts() {
+        let dir = std::env::temp_dir().join(format!("baton-hook-obs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = Some(dir.clone());
+        let store = Store::new(&dir, "jbh").unwrap();
+        let obs = |extra: &[&str]| {
+            let mut v = a(&["observe", "--context", "jbh", "--leaf", "l"]);
+            v.extend(a(extra));
+            main(&v, root.clone())
+        };
+        // Not active, no file: nothing is created.
+        assert_eq!(
+            obs(&["--tracker", r#"{"id":"l","title":"T","status":"open"}"#]),
+            0
+        );
+        assert!(!store.task_path("l").exists());
+        // Active: created, with each part given.
+        let br = r#"[{"repo":"w","branch":"l-x","worktree":"/wt","status":"open"}]"#;
+        assert_eq!(
+            obs(&[
+                "--tracker",
+                r#"{"id":"l","title":"T","status":"in_progress"}"#,
+                "--decisions",
+                r#"[{"id":"d1","question":"Q?","options":["a"],"status":"open"}]"#,
+                "--branches",
+                br,
+            ]),
+            0
+        );
+        let t: baton_state::Task = read::snapshot(&store.task_path("l")).unwrap();
+        assert_eq!(t.tracker.as_ref().unwrap().status, "in_progress");
+        assert_eq!(t.decisions.as_ref().unwrap().items[0].id, "d1");
+        assert_eq!(t.last_activity.what, "created", "observe is not activity");
+        assert!(!store.log_path(Some("l")).exists(), "and logs no event");
+        // A branch keeps the change the forge last showed on it.
+        store
+            .update_task("l", false, |t| {
+                let b = &mut t.branches.as_mut().unwrap().items[0];
+                b.change = Some(
+                    baton_state::ObservedChange::from_change(
+                        &json!({"forge":"github","repo":"o/w","number":7,"url":"u",
+                                "state":"open","draft":false,"merged_at":null,"mergeable":"yes"}),
+                        "2026-12-01T00:00:00Z",
+                    )
+                    .unwrap(),
+                );
+            })
+            .unwrap();
+        let br2 = r#"[{"repo":"w","branch":"l-x","worktree":"/wt","status":"pr-open","pr":"7"},
+                      {"repo":"w","branch":"l-y","worktree":"/wt2","status":"open"}]"#;
+        assert_eq!(obs(&["--branches", br2]), 0);
+        let t: baton_state::Task = read::snapshot(&store.task_path("l")).unwrap();
+        let items = &t.branches.as_ref().unwrap().items;
+        assert_eq!(items[0].status, "pr-open");
+        assert_eq!(items[0].change.as_ref().unwrap().number, 7);
+        assert!(items[1].change.is_none());
+        assert_eq!(
+            t.decisions.as_ref().unwrap().items.len(),
+            1,
+            "a part not given is kept"
+        );
+        // Closed: an existing file is still updated (removal is the refresh's job).
+        assert_eq!(
+            obs(&["--tracker", r#"{"id":"l","title":"T","status":"closed"}"#]),
+            0
+        );
+        let t: baton_state::Task = read::snapshot(&store.task_path("l")).unwrap();
+        assert_eq!(t.tracker.unwrap().status, "closed");
+        // Bad input is an error; skill-only options are refused.
+        assert_eq!(obs(&["--decisions", "{"]), 1);
+        assert_eq!(obs(&["--branches", "{}"]), 1);
+        assert!(
+            parse(&a(&[
+                "observe",
+                "--context",
+                "c",
+                "--leaf",
+                "l",
+                "--step",
+                "pr"
+            ]))
+            .is_err()
+        );
+        assert!(
+            parse(&a(&[
+                "write",
+                "--context",
+                "c",
+                "--leaf",
+                "l",
+                "--decisions",
+                "[]"
+            ]))
+            .is_err()
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

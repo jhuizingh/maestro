@@ -27,6 +27,7 @@ TRACKER="$HERE/tracker.sh"
 for t in jq curl tar; do command -v "$t" >/dev/null 2>&1 || { echo "$t is required" >&2; exit 2; }; done
 
 TMP="$(mktemp -d)"
+export BATON_STATE_WRITE_THROUGH=off  # tracker.sh's state write-through is test-tracker.sh's to test
 trap 'rm -rf "$TMP"' EXIT
 PASS=0; FAIL=0
 

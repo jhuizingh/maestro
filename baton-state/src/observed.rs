@@ -507,6 +507,21 @@ mod tests {
         assert_eq!(v["observed_at"], AT);
         assert_eq!(serde_json::from_value::<TrackerTask>(v).unwrap(), t);
         assert!(TrackerTask::from_get(&json!([]), AT).is_err());
+        let active = |g: Value| TrackerTask::from_get(&g, AT).unwrap().active();
+        assert!(active(json!({"title": "t", "status": "in_progress"})));
+        assert!(active(
+            json!({"title": "t", "status": "open", "labels": ["needs-decision"]})
+        ));
+        assert!(active(
+            json!({"title": "t", "status": "open", "state": {"state": "paused"}})
+        ));
+        assert!(!active(
+            json!({"title": "t", "status": "open", "labels": ["x"]})
+        ));
+        assert!(!active(
+            json!({"title": "t", "status": "closed", "labels": ["needs-decision"],
+                               "state": {"state": "done-pending-cleanup"}})
+        ));
         assert!(
             TrackerTask::from_get(&json!({"status": "open"}), AT).is_err(),
             "no title"
