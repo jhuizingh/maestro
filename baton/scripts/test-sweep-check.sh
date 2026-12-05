@@ -255,7 +255,7 @@ export XDG_STATE_HOME="$TMP/state"
 SD="$XDG_STATE_HOME/baton/contexts/t/sessions"; mkdir -p "$SD"
 # state_sess <id> <cwd> <status> [pid]: a session file as state.md defines it.
 state_sess() { jq -n --arg id "$1" --arg c "$2" --arg s "$3" --argjson pid "${4:-null}" \
-  '{schema:1, session_id:$id, agent:"claude-code", role:"worker", leaf:null, context:"t", pid:$pid,
+  '{schema:2, session_id:$id, agent:"claude-code", role:"worker", leaf:null, context:"t", pid:$pid,
     launch_dir:$c, cwd:$c, branch:null, tmux:{session:"tm-1",window:"0",pane:"0",pane_id:"%1"},
     status:$s, waiting:(if $s == "needs_permission" then {kind:"permission", text:"Bash: make", since:"2026-06-15T11:00:00Z"} else null end),
     last_prompt:null, last_message:null, last_tool:null, tool_calls:0,
