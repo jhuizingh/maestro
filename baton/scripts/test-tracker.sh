@@ -976,6 +976,10 @@ OUT="$(STUB_DB="$STUBDB" PATH="$STUBBIN:$PATH" XDG_STATE_HOME="$WTSTATE" BATON_H
 _eq "a failed state write never fails the tracker write" "$RC" "0"
 _eq "  which happened"                               "$(_t get wt-2 | jq -r .status)" "in_progress"
 _has "  and it is reported"                          "$(cat "$TMP/wt-err")" "state write-through for wt-2 failed (the claim itself succeeded): disk on fire"
+printf '#!/bin/sh\necho "baton-hook state: unknown state verb '"'"'observe'"'"'" >&2\nexit 1\n' >"$TMP/old-hook"; chmod +x "$TMP/old-hook"
+STUB_DB="$STUBDB" PATH="$STUBBIN:$PATH" XDG_STATE_HOME="$WTSTATE" BATON_HOOK_BIN="$TMP/old-hook" \
+  bash "$TRACKER" --context "$WTCTX" label-add wt-2 y >/dev/null 2>"$TMP/wt-err"
+_eq "a binary older than the plugin is skipped silently" "$(cat "$TMP/wt-err")" ""
 OUT="$(_w decide no-such-task --question "Q?" 2>/dev/null)"; RC=$?
 _eq "a failed tracker write keeps its exit status"   "$RC" "3"
 _eq "  and writes nothing"                           "$([ -e "$WTDIR/no-such-task.json" ] && echo yes || echo no)" "no"

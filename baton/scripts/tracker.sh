@@ -167,8 +167,11 @@ _write_through() { # $1 = verb, $2 = the verb's output, then the verb's args
   [ -n "$get" ] && parts+=(--tracker "$get")
   [ -n "$dec" ] && parts+=(--decisions "$dec")
   [ -n "$br" ] && parts+=(--branches "$br")
-  res="$("$HERE/../hooks/run" state observe </dev/null --context "$cname" --leaf "$leaf" "${parts[@]}" 2>&1 >/dev/null)" \
-    || echo "tracker: state write-through for $leaf failed (the $verb itself succeeded): ${res:-no detail}" >&2
+  res="$("$HERE/../hooks/run" state observe </dev/null --context "$cname" --leaf "$leaf" "${parts[@]}" 2>&1 >/dev/null)" && return 0
+  # A binary older than this plugin has no `observe`: skipped silently, as with no binary at all.
+  # baton:doctor reports the stale binary; repeating it on every tracker write would be noise.
+  case "$res" in *"unknown state verb 'observe'"*) return 0 ;; esac
+  echo "tracker: state write-through for $leaf failed (the $verb itself succeeded): ${res:-no detail}" >&2
   return 0
 }
 
