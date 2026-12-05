@@ -12,9 +12,10 @@
 #   2. every copy of the cascade is byte-identical to the one in references/locating-baton.md;
 #   3. every skill code block that uses $BATON computes it in that same block (shell state does
 #      not survive from one block to the next, so an inherited $BATON is an empty one);
-#   4. the cascade picks the right root in each situation (harness env, dev clone, the locate
-#      pointer, install record over a newer cached version, newest cached with no record,
-#      CLAUDE_CONFIG_DIR and XDG_CONFIG_HOME honoured) and fails loudly when nothing matches. It runs under bash and, where it is installed, zsh,
+#   4. the cascade picks the right root in each situation (harness env, the dev clone unless it
+#      is older than the installed plugin, the locate pointer, install record over a newer cached
+#      version, newest cached with no record, CLAUDE_CONFIG_DIR and XDG_CONFIG_HOME honoured) and
+#      fails loudly when nothing matches. It runs under bash and, where it is installed, zsh,
 #      because the Bash tool runs the user's shell.
 #
 # Hermetic: the behaviour block builds a fake HOME and config dir under a temp dir and never
@@ -79,6 +80,7 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 printf '%s\n' "$CASCADE" 'printf %s "$BATON"' > "$T/cascade.sh"
 
 _plugin() { mkdir -p "$1/scripts"; }            # a directory that looks like a baton root
+_ver() { mkdir -p "$1/.claude-plugin"; jq -n --arg v "$2" '{name: "baton", version: $v}' > "$1/.claude-plugin/plugin.json"; }
 _record() {                                      # <config-dir> <installPath>
   mkdir -p "$1/plugins"
   jq -n --arg p "$2" '{version: 2, plugins: {"baton@maestro": [
@@ -121,6 +123,32 @@ for SH in $SHELLS; do
   _plugin "$H/home/code/maestro/baton"
   _eq "dev clone beats the installed plugin" \
       "$(_run "$SH" HOME="$H/home")" "$H/home/code/maestro/baton"
+
+  # …unless it is older than the installed plugin: a clone that is behind main would run an older
+  # doctor than the one installed (jbh-loe6.6). Versions compare in version order, not text.
+  _ver "$C/plugins/cache/maestro/baton/0.10.3" 0.10.3
+  _ver "$H/home/code/maestro/baton" 0.9.9
+  _eq "a dev clone older than the installed plugin is skipped" \
+      "$(_run "$SH" HOME="$H/home")" "$C/plugins/cache/maestro/baton/0.10.3"
+  _ver "$H/home/code/maestro/baton" 0.10.3
+  _eq "a dev clone at the installed version wins" \
+      "$(_run "$SH" HOME="$H/home")" "$H/home/code/maestro/baton"
+  _ver "$H/home/code/maestro/baton" 0.11.0
+  _eq "a dev clone newer than the installed plugin wins" \
+      "$(_run "$SH" HOME="$H/home")" "$H/home/code/maestro/baton"
+  _ver "$H/home/code/maestro/baton" 1.0.0
+  _eq "CLAUDE_PLUGIN_ROOT beats even a newer dev clone" \
+      "$(_run "$SH" HOME="$H/home" CLAUDE_PLUGIN_ROOT="$C/plugins/cache/maestro/baton/0.9.0")" \
+      "$C/plugins/cache/maestro/baton/0.9.0"
+  rm -f "$H/home/code/maestro/baton/.claude-plugin/plugin.json"
+  _eq "a dev clone with no version loses to a versioned install" \
+      "$(_run "$SH" HOME="$H/home")" "$C/plugins/cache/maestro/baton/0.10.3"
+  rm -f "$C/plugins/cache/maestro/baton/0.10.3/.claude-plugin/plugin.json"
+  _ver "$H/home/code/maestro/baton" 0.1.0
+  rm -rf "$C/plugins/cache"
+  _eq "a dev clone with nothing installed wins whatever its version" \
+      "$(_run "$SH" HOME="$H/home")" "$H/home/code/maestro/baton"
+  for v in 0.9.0 0.10.0 0.10.3; do _plugin "$C/plugins/cache/maestro/baton/$v"; done
   rm -rf "$H/home/code"
 
   # The locate pointer: written by an agent installer that leaves no Claude install record.

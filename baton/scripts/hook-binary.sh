@@ -3,7 +3,10 @@
 #
 #   hook-binary.sh check     JSON: {status, path, version, plugin_version, detail, install, pin}
 #   hook-binary.sh install   run the install command `check` names
-#   hook-binary.sh repo      the git repo the install builds from (fermata-check.sh uses it too)
+#   hook-binary.sh repo      the git repo the install builds from
+#   hook-binary.sh install-cmd [crate]   the pinned install command for a crate of this repo
+#                                        (default baton-hook; fermata-check.sh asks for fermata)
+#   hook-binary.sh pin       where that command pins to (one line, as `check`'s `pin`)
 #
 # The binary is found as hooks/run finds it: $BATON_HOOK_BIN, ~/.cargo/bin/baton-hook, then PATH.
 #
@@ -58,7 +61,7 @@ _rev() {
 
 _install_cmd() {
   local rev; rev="$(_rev)"
-  printf 'cargo install --locked --force --git %s%s baton-hook\n' "$(_repo)" "${rev:+ --rev $rev}"
+  printf 'cargo install --locked --force --git %s%s %s\n' "$(_repo)" "${rev:+ --rev $rev}" "${1:-baton-hook}"
 }
 
 # Where the install pins to, for `check`'s `pin` field.
@@ -97,6 +100,10 @@ case "${1:-}" in
     $CMD
     ;;
   repo) _repo ;;
-  -h|--help) sed -n '2,27p' "$0" ;;
-  *) _die "usage: hook-binary.sh check|install|repo" ;;
+  install-cmd)
+    case "${2:-baton-hook}" in baton-hook|fermata) _install_cmd "${2:-baton-hook}" ;;
+      *) _die "install-cmd: unknown crate '$2' (baton-hook, fermata)" ;; esac ;;
+  pin) _pin ;;
+  -h|--help) sed -n '2,30p' "$0" ;;
+  *) _die "usage: hook-binary.sh check|install|repo|install-cmd [crate]|pin" ;;
 esac

@@ -7,7 +7,8 @@ use std::time::Duration;
 
 const TRACKER_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Locate baton: harness env → dev clone → locate pointer → install record → newest cached.
+/// Locate baton: harness env → locate pointer → install record → newest cached, then the dev
+/// clone unless it is older than what those found (baton's references/locating-baton.md).
 pub fn locate_baton() -> Option<PathBuf> {
     let ok = |p: &Path| p.join("scripts").is_dir();
     if let Ok(r) = std::env::var("CLAUDE_PLUGIN_ROOT") {
@@ -17,29 +18,43 @@ pub fn locate_baton() -> Option<PathBuf> {
         }
     }
     let home = dirs::home_dir()?;
-    let dev = home.join("code/maestro/baton");
-    if ok(&dev) {
-        return Some(dev);
-    }
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".config"));
-    if let Some(p) = from_pointer(&config.join("baton/root"))
-        && ok(&p)
-    {
-        return Some(p);
-    }
     let bp = std::env::var("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| home.join(".claude"))
         .join("plugins");
-    if let Some(p) = from_install_record(&bp.join("installed_plugins.json"))
-        && ok(&p)
-    {
-        return Some(p);
+    let installed = from_pointer(&config.join("baton/root"))
+        .filter(|p| ok(p))
+        .or_else(|| from_install_record(&bp.join("installed_plugins.json")).filter(|p| ok(p)))
+        .or_else(|| newest_cached(&bp.join("cache/maestro/baton")).filter(|p| ok(p)));
+    let dev = home.join("code/maestro/baton");
+    prefer_dev(ok(&dev).then_some(dev), installed)
+}
+
+/// The dev clone wins over the installed copy unless its version is older: a clone left behind
+/// `main` would otherwise run an older baton than the one installed. Nothing installed → the
+/// clone; a clone with no version loses to an install that has one.
+fn prefer_dev(dev: Option<PathBuf>, installed: Option<PathBuf>) -> Option<PathBuf> {
+    let (Some(d), Some(i)) = (&dev, &installed) else {
+        return dev.or(installed);
+    };
+    match (plugin_version(i), plugin_version(d)) {
+        (None, _) => dev,
+        (Some(_), None) => installed,
+        (Some(iv), Some(dv)) if version_key(&dv) >= version_key(&iv) => dev,
+        _ => installed,
     }
-    newest_cached(&bp.join("cache/maestro/baton")).filter(|p| ok(p))
+}
+
+fn plugin_version(root: &Path) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join(".claude-plugin/plugin.json")).ok()?,
+    )
+    .ok()?;
+    Some(v.get("version")?.as_str()?.to_string()).filter(|s| !s.is_empty())
 }
 
 /// The path an agent installer wrote to baton's locate pointer file, if any.
@@ -449,6 +464,37 @@ mod tests {
         assert_eq!(parse_whoami(j).as_deref(), Some("Pat Doe"));
         assert_eq!(parse_whoami(r#"{"user":""}"#), None);
         assert_eq!(parse_whoami("nope"), None);
+    }
+
+    #[test]
+    fn dev_clone_loses_only_when_older() {
+        let d = std::env::temp_dir().join(format!("fermata-devpick-{}", std::process::id()));
+        let (dev, inst) = (d.join("dev"), d.join("inst"));
+        let ver = |p: &Path, v: Option<&str>| {
+            let f = p.join(".claude-plugin/plugin.json");
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            match v {
+                Some(v) => std::fs::write(&f, format!(r#"{{"version":"{v}"}}"#)).unwrap(),
+                None => {
+                    let _ = std::fs::remove_file(&f);
+                }
+            }
+        };
+        let pick = || prefer_dev(Some(dev.clone()), Some(inst.clone()));
+        ver(&inst, Some("0.43.0"));
+        ver(&dev, Some("0.42.9"));
+        assert_eq!(pick(), Some(inst.clone()), "older clone is skipped");
+        ver(&dev, Some("0.43.0"));
+        assert_eq!(pick(), Some(dev.clone()), "equal versions go to the clone");
+        ver(&dev, Some("0.100.0"));
+        assert_eq!(pick(), Some(dev.clone()), "numeric, not text, order");
+        ver(&dev, None);
+        assert_eq!(pick(), Some(inst.clone()), "unversioned clone loses");
+        ver(&inst, None);
+        assert_eq!(pick(), Some(dev.clone()), "nothing to compare: the clone");
+        assert_eq!(prefer_dev(Some(dev.clone()), None), Some(dev.clone()));
+        assert_eq!(prefer_dev(None, Some(inst.clone())), Some(inst.clone()));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
