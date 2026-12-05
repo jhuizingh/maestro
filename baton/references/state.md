@@ -5,7 +5,8 @@ as the tracker last showed them, their branches and change requests as the forge
 them, the questions waiting on the user, and the live state of every agent session on this
 machine. Readers (fermata, a statusline, a menu-bar app, anything) watch the directory and render
 it. **They never call the tracker or the forge, and never open an agent's own files.** Anything a
-reader does on the user's behalf (answer a decision, ask for a refresh) goes through baton, never
+reader does on the user's behalf (answer a decision, ask for a refresh, reopen a session) goes
+through baton's frontend command, `scripts/frontend.sh` ([frontend.md](./frontend.md)), never
 through `tracker.sh`, `forge.sh` or the backends' own tools.
 
 This file is the contract: where the directory is, what is in it, the shape of every file, how
@@ -13,9 +14,9 @@ writers write and how readers read. **The format is the seam**: a reader written
 works whatever tracker, forge and agent produced the state.
 
 ```
- tracker + forge reads ─┐                       Claude Code hooks ─┐    baton skills: start ·
-                        │                       kiro hooks ────────┤    resume · pr · finish ·
-                        │                                          │    cleanup
+ tracker.sh writes ─────┐                       Claude Code hooks ─┐    baton skills: start ·
+ state.sh refresh ──────┤                       kiro hooks ────────┤    resume · pr · finish ·
+ (tracker + forge reads)│                                          │    cleanup
                         ▼                                          ▼            ▼
                  baton-state Store                   baton-hook <agent> event   baton-hook state write
                  (tracker parts, summary)            (the agent's payload        (lifecycle facts)
@@ -30,6 +31,8 @@ works whatever tracker, forge and agent produced the state.
           events/_home.jsonl         append-only history of the home sessions
                                              ▼
         readers: fermata, statuslines, anything — watch and render
+                                             │
+                                             └─ act through frontend.sh (refresh, reply, resume-argv, …)
 ```
 
 **Status.** Schema 2. The writer is the `baton-state` library (`baton-state/` at the repo root),
@@ -181,7 +184,7 @@ one wrote a field. The owners:
 
 | owner | writes | through |
 |---|---|---|
-| **tracker** | the parts copied from the tracker and the forge, and `context.json` | whatever read the tracker or the forge: `baton-hook state write --tracker` (from `baton:start` and `baton:resume`), and the `baton-state` library's `Store` for any other baton writer |
+| **tracker** | the parts copied from the tracker and the forge, and `context.json` | whatever read or wrote the tracker or the forge: every `tracker.sh` write verb (write-through), `state.sh refresh`, `baton-hook state write --tracker` (from `baton:start` and `baton:resume`), and the `baton-state` library's `Store` for any other baton writer |
 | **hook** | what a session is doing | `baton-hook <agent> event` |
 | **skill** | the lifecycle facts baton's skills observed | `baton-hook state write` |
 | **derive** | the workflow state | the workflow derivation, from either of the last two |
@@ -562,8 +565,20 @@ directory stays a record of what happened rather than of what a reader intended.
 
 Not part of the contract (a reader needs none of this), but where each value comes from.
 
-**The tracker owner.** `baton:start` and `baton:resume` write the `tracker` part from the `get`
-they already did (`state write --tracker`). The library builds every part from the seams' own
+**The tracker owner.** baton is the only thing that reads or writes the tracker and the forge, so
+it keeps these files in step from both directions:
+
+- **Write-through.** Every `tracker.sh` write verb (`create`, `claim`, `update`, `close`,
+  `state`, `record-branch`, `update-branch`, `decide`, `reply`, `resolve`, `label-add`,
+  `label-remove`, `note`) rewrites the task's record once the write succeeds, whichever backend
+  did it. A failed state write is reported and never fails the tracker write.
+- **Refresh.** `state.sh refresh [--task <id>]` rebuilds the task files and `context.json` from
+  what the tracker and the forge show now. It runs after a tracker pull, at session start, on each
+  sweep, and when a frontend asks (`frontend.sh refresh`). It is how writes made on other
+  machines and by other tools arrive.
+- **Lifecycle.** `baton:start` and `baton:resume` write the `tracker` part from the `get` they
+  already did (`state write --tracker`).
+ The library builds every part from the seams' own
 output: `TrackerTask::from_get` (`get`, `list`), `Decision::observe` (`decisions --all`),
 `BranchEntry::observe` (`list-branches`) with `ObservedChange::from_change` (`forge.sh
 change-get`) for each change request, and `Whoami::from_whoami`; `Store::update_summary` writes

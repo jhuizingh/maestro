@@ -648,15 +648,30 @@ other call. GitHub's vocabulary stops at the backend; callers see the lowercase 
 ```
 
 ### The state directory
-Live, machine-local state (which sessions run where, what each is doing, each task's derived
-workflow state, and an append-only history) is written by baton's hooks and skills to
-`${XDG_STATE_HOME:-~/.local/state}/baton/contexts/<context>/`, for readers such as fermata (0.4.0 on) to
-watch. The format is the seam: [`references/state.md`](./references/state.md). Since 0.38.0 the
-`baton-hook` binary writes it, through the `baton-state` library that readers can use too:
-`baton-hook claude-code event` on every session hook, and `baton-hook state …` from `baton:start`,
-`resume`, `pr`, `finish` and `cleanup-worktrees`. Snapshots are rewritten atomically and only when
-something changed, and a task's `last_activity` at most once a minute. kiro sessions write nothing
-until their decoder lands (phase 4f).
+Everything a frontend shows lives in plain files under
+`${XDG_STATE_HOME:-~/.local/state}/baton/contexts/<context>/`: each active task as the tracker
+last showed it (its record, its decisions, its branches and their change requests with checks),
+which sessions run where and what each is doing, each task's derived workflow state, and an
+append-only history. The format is the seam: [`references/state.md`](./references/state.md).
+
+**baton owns the tracker and the forge; a frontend never touches them.** Only baton reads or writes
+them, and it keeps the files in step from both sides: every `tracker.sh` write verb rewrites the
+task's record once the write succeeds, and `scripts/state.sh refresh` rebuilds the files from the
+tracker and the forge after a tracker pull, at session start, on each sweep, and when a frontend
+asks. Every copied part carries the time it was observed, so a frontend shows its age rather than
+passing it off as now, and keeps working with the tracker unreachable and no network.
+
+A frontend (fermata, a statusline, a menu-bar app) reads those files and nothing else. For anything
+it does on the user's behalf (a refresh, an answer to a decision, a note, reopening a session) it
+calls one small, versioned command, `scripts/frontend.sh`
+([`references/frontend.md`](./references/frontend.md)), and never `tracker.sh`, `forge.sh`,
+`agent.sh` or a backend's own tool.
+
+The `baton-hook` binary writes the files, through the `baton-state` library that Rust readers use
+too: `baton-hook claude-code event` on every session hook, and `baton-hook state …` from
+`baton:start`, `resume`, `pr`, `finish`, `cleanup-worktrees`, the write-through and the refresh.
+Snapshots are rewritten atomically and only when something changed, and a task's `last_activity`
+at most once a minute. kiro sessions write nothing until their decoder lands (phase 4f).
 
 ### How a skill finds the scripts
 A skill's Bash block is a fresh shell, and the harness's `CLAUDE_PLUGIN_ROOT` does not reliably

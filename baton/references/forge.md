@@ -225,7 +225,8 @@ diff (`line`, and `start_line` for a range). Anything else in the object is igno
 | `baton:new-repo` | `repo-create` |
 | `baton:session-start` (status) | `change-list --review-requested-me` |
 | `baton:doctor` | `capabilities` |
-| `fermata` (`src/pr.rs`, `src/review.rs`) | `repo-resolve --owner --name`, `change-get --with checks,reviews`, `whoami` |
+| `scripts/state.sh refresh` | `change-get --with checks,reviews` for each branch's change request |
+| fermata and any other frontend | **none**: change requests, checks and reviews come from the state directory (`state.md`), refreshed through `frontend.sh refresh` |
 
 ## Writing a backend
 
