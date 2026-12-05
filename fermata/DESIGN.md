@@ -707,9 +707,10 @@ Refinements made while building M1–M4. These are the current behaviour.
 
 ### Data
 
-- **Locating baton** follows baton's own rule: `$CLAUDE_PLUGIN_ROOT` → `~/code/maestro/baton` →
-  the locate pointer `${XDG_CONFIG_HOME:-~/.config}/baton/root` → `installed_plugins.json` (user
-  scope first) → newest `cache/maestro/baton/*` by version.
+- **Locating baton** follows baton's own rule: `$CLAUDE_PLUGIN_ROOT` → the locate pointer
+  `${XDG_CONFIG_HOME:-~/.config}/baton/root` → `installed_plugins.json` (user scope first) → newest
+  `cache/maestro/baton/*` by version, then `~/code/maestro/baton` over whichever answered unless its
+  `.claude-plugin/plugin.json` version is older (a clone behind `main` would run an older baton).
 - **Context JSON** comes from `resolve-context.sh` with `BATON_CONTEXT=<name>`. It is cached in
   memory until `R` and on disk keyed by the baton path and the mtimes of context.yaml and the
   registry. If resolving fails, the context.yaml converted to JSON is used.

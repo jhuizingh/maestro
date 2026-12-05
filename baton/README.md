@@ -661,11 +661,14 @@ until their decoder lands (phase 4f).
 ### How a skill finds the scripts
 A skill's Bash block is a fresh shell, and the harness's `CLAUDE_PLUGIN_ROOT` does not reliably
 reach it. Every skill therefore makes the first hop to baton's scripts through one cascade:
-`CLAUDE_PLUGIN_ROOT`, then a dev clone at `~/code/maestro/baton`, then the locate pointer
-`~/.config/baton/root` (written by an agent installer that leaves no Claude Code install record),
-then the installed plugin as `installed_plugins.json` records it, then the newest cached version. If none of those match, it
-fails loudly. Before 0.11.1 the hop had only the first two rungs, so on a published install with
-no dev clone every skill ended up at a path that didn't exist.
+`CLAUDE_PLUGIN_ROOT`, then the locate pointer `~/.config/baton/root` (written by an agent
+installer that leaves no Claude Code install record), then the installed plugin as
+`installed_plugins.json` records it, then the newest cached version. A dev clone at
+`~/code/maestro/baton` then takes over from whichever of those answered, unless its version is
+older: from 0.44.0 a clone that has fallen behind `main` no longer runs an older baton (an older
+doctor, missing newer checks) than the one installed. If nothing matches, it fails loudly. Before
+0.11.1 the hop had only `CLAUDE_PLUGIN_ROOT` and the dev clone, so on a published install with no
+dev clone every skill ended up at a path that didn't exist.
 The cascade and its reasoning are in
 [`references/locating-baton.md`](./references/locating-baton.md). It is copied into every block
 that needs it, so [`scripts/test-entry-hop.sh`](./scripts/test-entry-hop.sh) holds every copy to
@@ -842,7 +845,9 @@ rest is shared.
   (Rust 1.91+), where `<commit>` is the one the plugin was installed from (its `gitCommitSha` in
   Claude Code's `installed_plugins.json`). Without `--rev` cargo builds main, which is ahead of the
   plugin as soon as anything lands, so "reinstall to match" never converged before 0.43.0. With no
-  recorded commit (a dev clone, a kiro install) it falls back to main and says so.
+  recorded commit (a dev clone, a kiro install) it falls back to main and says so. From 0.44.0
+  doctor's fermata reinstall (`scripts/fermata-check.sh`) is pinned to the same commit, the same
+  way, through `hook-binary.sh install-cmd fermata`.
 - **Update the plugin first.** `claude plugins update baton@maestro`, restart, then `baton:doctor`:
   the binary is built for the plugin you are on, and a baton:doctor older than 0.37.0 knows nothing
   about `baton-hook` at all. The shim's "not installed" notice and doctor both say so.

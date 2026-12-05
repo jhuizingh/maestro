@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # baton — is an installed fermata binary new enough for baton's state directory? (baton:doctor)
 #
-#   fermata-check.sh     JSON: {checks: [{name, status, detail, fix?}]}, the shape of agent.sh health
+#   fermata-check.sh     JSON: {checks: [{name, status, detail, fix?, pin?}]}, the shape of agent.sh health
+#                        (pin: where fix's install pins to, as hook-binary.sh check reports it)
 #
 # fermata is optional: with no `fermata` on PATH (or $FERMATA_BIN) the list is empty and doctor
 # says nothing. From 0.4.0 fermata reads its sessions from baton's state directory; an older one
@@ -19,7 +20,10 @@ BIN="${FERMATA_BIN:-$(command -v fermata 2>/dev/null)}"
 [ -n "$BIN" ] && [ -x "$BIN" ] || { jq -cn '{checks: []}'; exit 0; }
 
 HAVE="$("$BIN" --version 2>/dev/null | awk 'NR==1 {print $2}')"
-FIX="cargo install --locked --force --git $("$HERE/hook-binary.sh" repo) fermata"
+# The reinstall is pinned to the commit this plugin was installed from, exactly as baton-hook's is
+# (hook-binary.sh): without --rev cargo builds main HEAD, which can be newer than the plugin.
+FIX="$("$HERE/hook-binary.sh" install-cmd fermata)"
+PIN="$("$HERE/hook-binary.sh" pin)"
 
 # 0 when $1 >= $2 (numeric dotted versions; anything after a '-' is ignored).
 _ge() {
@@ -35,9 +39,9 @@ case "$HAVE" in
       jq -cn --arg d "fermata $HAVE → $BIN" '{checks: [{name: "fermata", status: "ok", detail: $d}]}'
     else
       jq -cn --arg d "fermata $HAVE → $BIN is older than $MIN: it reads the retired plugin's session records, so it shows no sessions" \
-        --arg f "$FIX" '{checks: [{name: "fermata", status: "warn", detail: $d, fix: $f}]}'
+        --arg f "$FIX" --arg p "$PIN" '{checks: [{name: "fermata", status: "warn", detail: $d, fix: $f, pin: $p}]}'
     fi ;;
   *)
-    jq -cn --arg d "$BIN does not report a version (older than $MIN?)" --arg f "$FIX" \
-      '{checks: [{name: "fermata", status: "warn", detail: $d, fix: $f}]}' ;;
+    jq -cn --arg d "$BIN does not report a version (older than $MIN?)" --arg f "$FIX" --arg p "$PIN" \
+      '{checks: [{name: "fermata", status: "warn", detail: $d, fix: $f, pin: $p}]}' ;;
 esac
