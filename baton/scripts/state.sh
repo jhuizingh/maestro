@@ -29,7 +29,7 @@
 # running makes another a no-op.
 #
 # Prints one JSON object: baton-hook's result (`result: refreshed`, `tasks`, `active`,
-# `dropped`), or `{"result": "fresh"|"running"|"started"|"skipped", "why": …}`.
+# `dropped`, `problems`: the parts of single tasks that did not parse and were skipped), or `{"result": "fresh"|"running"|"started"|"skipped", "why": …}`.
 # Exit status: 0 refreshed or nothing to do; 1 could not run (no context, the task list or the
 # task could not be read, the write failed).
 #
