@@ -4,8 +4,8 @@
 # Hermetic: the tasks are records in a private state directory (references/state.md), read through
 # the real baton-hook binary (built here unless BATON_HOOK_BIN names one). The sweep reads no
 # tracker and no forge: the context's tracker is a fake backend (`memo`) that refuses and logs
-# every call, and `bd`, `gh` and `tracker.sh` are absent from PATH, with logging fakes standing in
-# so a stray call shows up. Sessions come from a fake backend. Nothing touches a real tracker, session, state directory or network. Exit 0 = all passed.
+# every call, and `bd`, `gh`, `tracker.sh` and `forge.sh` are shadowed on PATH by fakes that do the
+# same, so a stray call by name never reaches a real one and shows up. Sessions come from a fake backend. Nothing touches a real tracker, session, state directory or network. Exit 0 = all passed.
 
 set -uo pipefail
 
@@ -47,7 +47,8 @@ cp "$HERE/agent/claude-code.sh" "$HERE/agent/kiro.sh" "$S/agent/"
 cp "$HERE/../hooks/run" "$TMP/hooks/run"; cp "$HERE/../.claude-plugin/plugin.json" "$TMP/.claude-plugin/"
 
 # `memo`: every verb is logged and refused, so a test proves the sweep reads nothing from the
-# tracker. `bd`, `gh` and `tracker.sh` on PATH do the same, with every real one left out of PATH.
+# tracker. `bd`, `gh`, `tracker.sh` and `forge.sh` on PATH do the same, ahead of any real one.
+# (Shadowed, not removed: dropping each directory holding one would drop /usr/bin on Linux.)
 cat >"$S/tracker/memo.sh" <<'EOF2'
 #!/usr/bin/env bash
 printf 'memo %s\n' "$*" >>"${BATON_TRACKER_DIR:?}/calls"; exit 1
@@ -57,8 +58,7 @@ for t in bd gh tracker.sh forge.sh; do
   printf '#!/usr/bin/env bash\nprintf "%s %%s\\n" "$*" >>"%s/tracker/calls"; exit 1\n' "$t" "$TMP" >"$TMP/fakebin/$t"
   chmod +x "$TMP/fakebin/$t"
 done
-NOTRACKER_PATH="$(PATH="$(_path_without bd)"; PATH="$(_path_without gh)"; _path_without tracker.sh)"
-export PATH="$TMP/fakebin:$NOTRACKER_PATH"
+export PATH="$TMP/fakebin:$PATH"
 cat >"$S/sessions/fake.sh" <<EOF2
 #!/usr/bin/env bash
 [ -f "$TMP/sessions.json" ] || exit 1
