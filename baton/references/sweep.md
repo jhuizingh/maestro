@@ -11,8 +11,8 @@ on, a worker sitting at a prompt, a date that has passed. It has two parts, kept
 ## The check
 
 ```bash
-sweep-check.sh [--context <file|->] [--format text|json] [--backlog each|summary]
-               [--today YYYY-MM-DD] [--now <ISO UTC>] [--stalled-after <hours>] [--stale-after <days>]
+sweep-check.sh [--context <file|->] [--format text|json] [--backlog count|off]
+               [--today YYYY-MM-DD] [--now <ISO UTC>] [--stalled-after <hours>]
 ```
 
 One line per problem, `<kind> <task id> <detail>`, most pressing kind first. Nothing to report
@@ -26,10 +26,12 @@ prints nothing.
 | `overdue` | an `until` before today: on a declared `blocked` or `waiting-until`, or on the registry entry of a `keep-task-open` task (read through `parked.sh`) |
 | `stalled` | declared `working`, no live session in its worktree, and neither the task nor its state changed for 4 hours |
 | `unknown` | the stored state or tracker status is unreadable; or `needs-decision` with no decision record (a legacy note: read it by hand); or in progress with no declared state, no live session, no unresolved decision, and not parked |
-| `backlog` | open or blocked in the tracker, nothing declared, not parked, not `needs-decision`, and untouched for more than 14 days |
+| `backlog` | one line, id `-`: how many open tasks are not active, from `context.json`'s `tasks.counts.backlog` (`state.md`), when there are any. It is the whole context's count, whoever the tasks are assigned to |
 
-`--backlog summary` folds the `backlog` lines into one, with the count and the three oldest, for a
-recurring report. The default is a line each.
+The backlog is reported as a count, not task by task: a task that is not active has no record, and
+the sweep reads nothing but the state directory. `--backlog count` (the default) prints that line;
+`--backlog off` leaves it out. `each` and `summary`, the spellings from when the backlog was judged
+task by task, are still accepted and mean `count`, so a sweep scheduled with them keeps running.
 
 `--format json` prints an array of `{kind, id, title, detail}`.
 
@@ -41,9 +43,9 @@ recurring report. The default is a line each.
 
 **What it reads.** baton's state directory (`references/state.md`), through `hooks/run state
 read`: the context's `context.json` and its task records, each with the task as the tracker last
-showed it, its decisions and its branches. The tracker itself is read once, `tracker.sh list
---status active`, for the backlog: an open task that is not active has no record. It judges what
-the state directory holds, however old; keeping it current is the refresh's job, not the sweep's.
+showed it, its decisions and its branches. That is all: it never reads the tracker or the forge.
+It judges what the state directory holds, however old; keeping it current is the refresh's job,
+not the sweep's.
 
 **A failed read is a line, never a silence.** If the state directory cannot be read (no
 `baton-hook` binary) there is one `unreadable` line and nothing else. Also `unreadable`, and the
@@ -53,12 +55,11 @@ rest still judged:
   read;
 - no `context.json` task list yet (only the tasks with a record are checked);
 - a `needs-decision` task whose decisions were never read, or a parked one whose branches weren't;
-- a task the tracker's list shows as active (in progress, declared, or `needs-decision`) that has
-  no record: the state directory has not caught up with it;
-- the tracker's list failing (the backlog is not checked);
+- a task `context.json` lists as active that has no record: the state directory has not caught up
+  with it;
 - sessions that cannot be listed: `stalled` and `unknown` are then judged as if none were live.
 
-**Read-only.** Tracker verbs used: `list`. It writes nothing to the state directory, does not
+**Read-only.** Tracker verbs used: none. It writes nothing to the state directory, does not
 sync the tracker, never reads or backfills an identity carrier, and touches no session.
 
 **Whose tasks.** Tasks assigned to somebody else are left out unless they carry `needs-decision`.

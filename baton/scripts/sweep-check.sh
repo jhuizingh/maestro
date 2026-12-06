@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # baton — read-only check of one context for things that have quietly stopped.
 #
-#   sweep-check.sh [--context <file|->] [--format text|json] [--backlog each|summary]
+#   sweep-check.sh [--context <file|->] [--format text|json] [--backlog count|off]
 #                  [--today YYYY-MM-DD] [--now <ISO UTC>] [--stalled-after <hours>]
-#                  [--stale-after <days>]
 #
 # Prints one line per problem, `<kind> <task id> <detail>`. Kinds, in order: unreadable, answered,
 # prompt, overdue, stalled, unknown, backlog. Nothing to report prints nothing. The rules for each
@@ -11,8 +10,8 @@
 #
 # Reads baton's state directory (references/state.md): the context summary and the task records,
 # with their decisions and branches, through `hooks/run state read`; live sessions through
-# `agent.sh sessions`. The tracker is read for one thing the records don't carry: the backlog
-# (`tracker.sh list`, open tasks that are not active and so have no record).
+# `agent.sh sessions`. The backlog is the count context.json carries. The tracker and the forge are
+# never read.
 #
 # Writes nothing: no tracker write, no sync, no refresh of the state files, no session touched. A
 # read that fails, or a part never read into the state directory, is an `unreadable` line, never
@@ -25,14 +24,13 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-TRK="$HERE/tracker.sh"
 AGENT="$HERE/agent.sh"
 RUN="$HERE/../hooks/run"
 PARKED="$HERE/parked.sh"
 
 _die() { echo "sweep-check: $*" >&2; exit 1; }
 
-CTX_SRC=""; FORMAT=text; BACKLOG=each; TODAY=""; NOW=""; STALLED_H=4; STALE_D=14
+CTX_SRC=""; FORMAT=text; BACKLOG=count; TODAY=""; NOW=""; STALLED_H=4
 while [ $# -gt 0 ]; do
   case "$1" in
     --context)       CTX_SRC="${2:-}";   shift 2 || _die "option '$1' needs a value" ;;
@@ -41,20 +39,20 @@ while [ $# -gt 0 ]; do
     --today)         TODAY="${2:-}";     shift 2 || _die "option '$1' needs a value" ;;
     --now)           NOW="${2:-}";       shift 2 || _die "option '$1' needs a value" ;;
     --stalled-after) STALLED_H="${2:-}"; shift 2 || _die "option '$1' needs a value" ;;
-    --stale-after)   STALE_D="${2:-}";   shift 2 || _die "option '$1' needs a value" ;;
     -h|--help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) _die "unknown option '$1'" ;;
   esac
 done
 command -v jq >/dev/null 2>&1 || _die "jq is not installed"
 case "$FORMAT" in text|json) ;; *) _die "--format must be text or json" ;; esac
-case "$BACKLOG" in each|summary) ;; *) _die "--backlog must be each or summary" ;; esac
+# each and summary are the spellings from when the backlog was judged per task; a sweep scheduled
+# then still passes them, and both now mean the one count line.
+case "$BACKLOG" in count|off) ;; each|summary) BACKLOG=count ;; *) _die "--backlog must be count or off" ;; esac
 [ -n "$TODAY" ] || TODAY="$(date +%Y-%m-%d)"
 [ -n "$NOW" ] || NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 [[ "$TODAY" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || _die "--today must be YYYY-MM-DD"
 [[ "$NOW" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || _die "--now must be YYYY-MM-DDTHH:MM:SSZ"
 [[ "$STALLED_H" =~ ^[0-9]{1,6}$ ]] || _die "--stalled-after must be a number of hours"
-[[ "$STALE_D" =~ ^[0-9]{1,6}$ ]] || _die "--stale-after must be a number of days"
 
 # --- context ----------------------------------------------------------------------------------
 if [ "$CTX_SRC" = - ]; then CTX="$(cat)"
@@ -70,8 +68,6 @@ printf '%s' "$CTX" >"$CTXF"
 CNAME="$(jq -r '.name // ""' <<<"$CTX")"
 [[ "$CNAME" =~ ^[a-z0-9][a-z0-9-]*$ ]] || _die "the context has no usable name"
 
-_T() { "$TRK" --context "$CTXF" "$@" 2>/dev/null </dev/null; }
-
 # _found <kind> <id> <title> <detail>
 _found() {
   jq -cn --arg kind "$1" --arg id "$2" --arg title "$3" --arg detail "$4" \
@@ -80,18 +76,12 @@ _found() {
 
 _report() {
   local all
-  all="$(jq -cs --arg backlog "$BACKLOG" '
+  all="$(jq -cs '
     def rank: {unreadable:0, answered:1, prompt:2, overdue:3, stalled:4, unknown:5, backlog:6}[.kind];
     def one_line: gsub("[\\x{0000}-\\x{001f}\\x{007f}-\\x{009f}]+"; " ") | gsub(" +"; " ")
       | if length > 200 then .[:199] + "…" else . end;
     [ to_entries[] | .key as $k | .value | . + {_r: rank, _k: $k} ] | sort_by(._r, ._k)
-    | map(del(._r, ._k) | .title |= one_line | .detail |= one_line)
-    | ([ .[] | select(.kind == "backlog") ]) as $b
-    | if $backlog == "summary" and ($b | length) > 1
-      then map(select(.kind != "backlog"))
-           + [{kind: "backlog", id: "-", title: "",
-               detail: "\($b | length) tasks untouched too long; oldest: \([ $b[:3][].id ] | join(", "))"}]
-      else . end' "$FOUND")" || _die "could not assemble the report"
+    | map(del(._r, ._k) | .title |= one_line | .detail |= one_line)' "$FOUND")" || _die "could not assemble the report"
   if [ "$FORMAT" = json ]; then printf '%s\n' "$all"
   else jq -r '.[] | "\(.kind) \(.id) \(.detail)" + (if .title == "" then "" else " — \(.title)" end)' <<<"$all"
   fi
@@ -130,23 +120,12 @@ _mine() { jq -c --arg me "$ME" '
                or (.labels | index("needs-decision")) != null))'; }
 MINE="$(_mine <<<"$TASKS")" || _die "could not read the task records"
 
-# The backlog: open tasks that are not active have no record, so the tracker's list is read for
-# them, and for them only. A task the list shows as active (state.md, "context.json") but that
-# has no record is one the state directory hasn't caught up with: unreadable, not judged.
-if BL="$("$TRK" --context "$CTXF" list --status active 2>/dev/null </dev/null)" \
-   && jq -e 'type == "array" and all(.[]; type == "object" and (.id | type) == "string")' >/dev/null 2>&1 <<<"$BL"; then
-  BL="$(jq -c --argjson rec "$RECORDS" '(($rec | map(.id)) as $ids | map(select(.id as $i | $ids | index($i) | not)))
-    | map(.labels = (.labels // []) | . + {_active: (.status == "in_progress" or .state != null
-                                                     or (.labels | index("needs-decision")) != null)})' <<<"$BL" | _mine)" \
-    || _die "could not read the task list"
-  while IFS=$'\t' read -r ID TITLE; do
-    [ -n "$ID" ] && _found unreadable "$ID" "$TITLE" "active in the tracker, but it has no record in the state directory yet"
-  done < <(jq -r '.[] | select(._active) | [.id, .title // ""] | @tsv' <<<"$BL")
-  BACKLOG_TASKS="$(jq -c 'map(select(._active | not) | del(._active))' <<<"$BL")"
-else
-  BACKLOG_TASKS='[]'
-  _found unreadable - "" "the tracker's task list could not be read; the backlog was not checked"
-fi
+# A task context.json lists as active but that has no record is one the state directory hasn't
+# caught up with: unreadable, not judged. One whose file did not parse was named above.
+while IFS= read -r ID; do
+  [ -n "$ID" ] && _found unreadable "$ID" "" "listed as active in the state directory, but it has no record yet"
+done < <(jq -r '([.tasks[].leaf] + [.unreadable[]?.file | strings | split("/")[-1] | rtrimstr(".json")]) as $ids
+  | (.summary.tasks.active // [])[] | strings | select(. as $i | $ids | index($i) | not)' <<<"$STATE")
 
 # --- live sessions ----------------------------------------------------------------------------
 # Through the agent seam: the context's agent lists its own sessions, each placed on its task.
@@ -187,8 +166,8 @@ while IFS= read -r T; do
 done < <(jq -c '.[] | select(.labels | index("keep-task-open"))' <<<"$MINE")
 
 # --- the rules --------------------------------------------------------------------------------
-jq -c --arg today "$TODAY" --arg now "$NOW" --argjson stalled_h "$STALLED_H" --argjson stale_d "$STALE_D" \
-  --rawfile live "$LIVE" --slurpfile park "$PARK" --argjson backlog "$BACKLOG_TASKS" '
+jq -c --arg today "$TODAY" --arg now "$NOW" --argjson stalled_h "$STALLED_H" \
+  --rawfile live "$LIVE" --slurpfile park "$PARK" '
   def ts: if type != "string" then null
     else (sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z")) as $s
       | try ($s | fromdateiso8601) catch null end;
@@ -201,7 +180,6 @@ jq -c --arg today "$TODAY" --arg now "$NOW" --argjson stalled_h "$STALLED_H" --a
   ($now | fromdateiso8601) as $n
   | ($live | split("\n")) as $live
   | (reduce $park[] as $p ({}; .[$p.id] = $p)) as $park
-  | . + $backlog
   | [ .[]
       | . as $t
       | (.updated_at | ts) as $upd
@@ -211,36 +189,48 @@ jq -c --arg today "$TODAY" --arg now "$NOW" --argjson stalled_h "$STALLED_H" --a
       | (has("keep-task-open") or has("ready-for-worktree-delete")) as $is_parked
       | {id, title: (.title // "")} as $base
       | ( ($ds // [])[] | select(.status == "answered")
-          | $base + {kind: "answered", _s: 0,
+          | $base + {kind: "answered",
               detail: "decision \(.id) answered \(ago(.answered_at | ts)), not resolved: \(.question)"} ),
         ( if ($st == "blocked" or $st == "waiting-until") and ((.state.until // "") | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))
              and .state.until < $today
-          then $base + {kind: "overdue", _s: 0, detail: "\($st) until \(.state.until), which has passed"}
+          then $base + {kind: "overdue", detail: "\($st) until \(.state.until), which has passed"}
           elif ($park[$t.id].overdue // "no") == "yes"
-          then $base + {kind: "overdue", _s: 0, detail: "parked, \($park[$t.id].line)"}
+          then $base + {kind: "overdue", detail: "parked, \($park[$t.id].line)"}
           else empty end ),
         ( if $st == "working" and ($is_live | not)
           then ([$upd, (.state.at | ts)] | map(select(. != null)) | max) as $last
             | if $last == null or ($n - $last) > ($stalled_h * 3600)
-              then $base + {kind: "stalled", _s: 0,
+              then $base + {kind: "stalled",
                 detail: "declared working, no live session, last change \(ago($last))"}
               else empty end
           else empty end ),
-        ( if $st == "unknown" then $base + {kind: "unknown", _s: 0, detail: "its declared state cannot be read"}
-          elif .status == "unknown" then $base + {kind: "unknown", _s: 0, detail: "its tracker status cannot be read"}
+        ( if $st == "unknown" then $base + {kind: "unknown", detail: "its declared state cannot be read"}
+          elif .status == "unknown" then $base + {kind: "unknown", detail: "its tracker status cannot be read"}
           elif has("needs-decision") and $ds == [] then
-            $base + {kind: "unknown", _s: 0, detail: "needs-decision, but no decision is recorded; read its notes"}
+            $base + {kind: "unknown", detail: "needs-decision, but no decision is recorded; read its notes"}
           elif $st == null and .status == "in_progress" and ($is_live | not) and ($is_parked | not)
                and (has("needs-decision") | not)
-          then $base + {kind: "unknown", _s: 0, detail: "in progress, no declared state, no live session"}
-          else empty end ),
-        ( if $st == null and (.status == "open" or .status == "blocked")
-             and (has("needs-decision") | not) and ($is_parked | not)
-             and ($upd == null or ($n - $upd) > ($stale_d * 86400))
-          then $base + {kind: "backlog", _s: ($upd // 0), detail: "untouched, last change \(ago($upd))"}
+          then $base + {kind: "unknown", detail: "in progress, no declared state, no live session"}
           else empty end )
     ]
-  | sort_by(._s)[] | {kind, id, title, detail}' <<<"$MINE" >>"$FOUND" \
+  | .[] | {kind, id, title, detail}' <<<"$MINE" >>"$FOUND" \
   || _die "could not evaluate the tasks"
+
+# --- the backlog ------------------------------------------------------------------------------
+# Open tasks that are not active have no record; context.json counts them. One line, the whole
+# context's count (whoever they are assigned to), when there are any. A missing task list was said
+# above.
+if [ "$BACKLOG" = count ] && jq -e '.summary.tasks != null' >/dev/null <<<"$STATE"; then
+  N="$(jq -r '.summary.tasks.counts.backlog | if type == "number" and . >= 0 and floor == . then . else "" end' <<<"$STATE" 2>/dev/null)"
+  if [ -z "$N" ]; then
+    _found unreadable - "" "the backlog count in the state directory could not be read"
+  elif [ "$N" -gt 0 ]; then
+    _found backlog - "" "$N open task$([ "$N" = 1 ] || echo s) not active, as of $(jq -r --arg now "$NOW" '
+      (.summary.tasks.observed_at // "" | sub("\\.[0-9]+"; "") | try fromdateiso8601 catch null) as $t
+      | if $t == null then "an unreadable time" else (($now | fromdateiso8601) - $t) as $s
+        | if $s < 3600 then "\(($s / 60 | floor) | if . < 0 then 0 else . end)m ago"
+          elif $s < 172800 then "\($s / 3600 | floor)h ago" else "\($s / 86400 | floor)d ago" end end' <<<"$STATE")"
+  fi
+fi
 
 _report

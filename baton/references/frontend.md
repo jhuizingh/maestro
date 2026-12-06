@@ -83,7 +83,7 @@ frontend.sh version
 ```
 
 ```json
-{"frontend": 1, "baton": "0.51.1", "verbs": ["version", "refresh", "reply", "note", "decide", "resolve", "resume-argv", "session-names"]}
+{"frontend": 1, "baton": "0.52.0", "verbs": ["version", "refresh", "reply", "note", "decide", "resolve", "resume-argv", "session-names"]}
 ```
 
 `baton` is the plugin's version, for a frontend's "about" line and its error messages.

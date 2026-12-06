@@ -2,10 +2,10 @@
 # baton — tests for scripts/sweep-check.sh and the scripts/sessions.sh seam.
 #
 # Hermetic: the tasks are records in a private state directory (references/state.md), read through
-# the real baton-hook binary (built here unless BATON_HOOK_BIN names one); the tracker, read only
-# for the backlog, is a read-only file-backed fake backend (`memo`) that fails any write verb and
-# logs every call; sessions come from a fake backend, and `claude` is a fake on PATH. Nothing
-# touches a real tracker, session, state directory or network. Exit 0 = all passed.
+# the real baton-hook binary (built here unless BATON_HOOK_BIN names one). The sweep reads no
+# tracker and no forge: the context's tracker is a fake backend (`memo`) that refuses and logs
+# every call, and `bd`, `gh`, `tracker.sh` and `forge.sh` are shadowed on PATH by fakes that do the
+# same, so a stray call by name never reaches a real one and shows up. Sessions come from a fake backend. Nothing touches a real tracker, session, state directory or network. Exit 0 = all passed.
 
 set -uo pipefail
 
@@ -46,20 +46,19 @@ cp "$HERE/sessions/claude-code.sh" "$HERE/sessions/state.sh" "$S/sessions/"
 cp "$HERE/agent/claude-code.sh" "$HERE/agent/kiro.sh" "$S/agent/"
 cp "$HERE/../hooks/run" "$TMP/hooks/run"; cp "$HERE/../.claude-plugin/plugin.json" "$TMP/.claude-plugin/"
 
-# `memo`: task objects in tasks.json, for `list` (the backlog read). Every other verb is logged
-# and refused, so a test proves the sweep reads nothing else from the tracker.
+# `memo`: every verb is logged and refused, so a test proves the sweep reads nothing from the
+# tracker. `bd`, `gh`, `tracker.sh` and `forge.sh` on PATH do the same, ahead of any real one.
+# (Shadowed, not removed: dropping each directory holding one would drop /usr/bin on Linux.)
 cat >"$S/tracker/memo.sh" <<'EOF2'
 #!/usr/bin/env bash
-set -uo pipefail
-D="${BATON_TRACKER_DIR:?}"
-printf '%s\n' "$*" >>"$D/calls"
-verb="$1"; shift
-grep -qx -- "$verb" "$D/fail" 2>/dev/null && exit 1
-case "$verb" in
-  list) [ "$*" = "--status active" ] || exit 1; jq -c 'map(select(.status != "closed"))' "$D/tasks.json" ;;
-  *) echo "memo: unexpected verb $verb" >&2; exit 1 ;;
-esac
+printf 'memo %s\n' "$*" >>"${BATON_TRACKER_DIR:?}/calls"; exit 1
 EOF2
+mkdir -p "$TMP/fakebin"
+for t in bd gh tracker.sh forge.sh; do
+  printf '#!/usr/bin/env bash\nprintf "%s %%s\\n" "$*" >>"%s/tracker/calls"; exit 1\n' "$t" "$TMP" >"$TMP/fakebin/$t"
+  chmod +x "$TMP/fakebin/$t"
+done
+export PATH="$TMP/fakebin:$PATH"
 cat >"$S/sessions/fake.sh" <<EOF2
 #!/usr/bin/env bash
 [ -f "$TMP/sessions.json" ] || exit 1
@@ -76,12 +75,13 @@ SC="$XDG_STATE_HOME/baton/contexts/t"; mkdir -p "$SC/tasks" "$SC/sessions"
 
 NOW=2026-06-15T12:00:00Z
 RUN() { "$S/sweep-check.sh" --context "$CTXF" --now "$NOW" --today 2026-06-15 "$@"; }
-reset() { rm -f "$DB"/* "$SC"/tasks/* "$SC"/sessions/* "$SC/context.json"; echo '[]' >"$DB/tasks.json"
-          echo '[]' >"$TMP/sessions.json"; WHO=null; }
-# summary: context.json, with whoami.user $WHO (a JSON value) and the given active ids.
-summary() { jq -n --argjson who "$WHO" --argjson ids "${1:-[]}" '{schema:2, context:"t",
+reset() { rm -f "$SC"/tasks/* "$SC"/sessions/* "$SC/context.json"
+          echo '[]' >"$TMP/sessions.json"; WHO=null; BL=0; }
+# summary: context.json, with whoami.user $WHO (a JSON value), backlog count $BL (a JSON value) and
+# the given active ids.
+summary() { jq -n --argjson who "$WHO" --argjson bl "${BL:-0}" --argjson ids "${1:-[]}" '{schema:2, context:"t",
   whoami:{user:$who, source:null, observed_at:"2026-06-15T11:59:00Z"},
-  tasks:{active:$ids, counts:{active:($ids|length), backlog:0, hidden:0, state_unknown:0},
+  tasks:{active:$ids, counts:{active:($ids|length), backlog:$bl, hidden:0, state_unknown:0},
          observed_at:"2026-06-15T11:59:00Z"},
   updated_at:"2026-06-15T11:59:00Z"}' >"$SC/context.json"; }
 # tasks <json array of partial tasks>: a task record for each, as the state directory holds it,
@@ -104,9 +104,6 @@ tasks() {
   done
   summary "$(jq -c 'map(.id)' <<<"$T")"
 }
-# listed <json array>: tasks only the tracker's list has (no record).
-listed() { jq -c 'map({title: ("Title " + .id), status: "open", labels: [], assignee: null, state: null,
-              updated_at: "2026-06-15T11:00:00Z"} + .)' <<<"$1" >"$DB/tasks.json"; }
 kinds() { RUN --format json "$@" | jq -r '[.[] | .kind + ":" + .id] | join(" ")'; }
 
 # Worktrees: sessions are placed on tasks by their records' `worktree`.
@@ -210,33 +207,34 @@ _eq "no session list: said, and judged as none live" "$(kinds)" "unreadable:- un
 RUN >/dev/null; _eq "and exits 2" "$?" 2
 
 echo "== backlog"
-reset; tasks '[{"id":"a","updated_at":"2026-06-01T11:00:00Z"},
-  {"id":"c","updated_at":"2026-01-01T00:00:00Z","status":"blocked"},
-  {"id":"d","updated_at":"2026-01-01T00:00:00Z","state":{"state":"paused"}},
-  {"id":"e","updated_at":"2026-01-01T00:00:00Z","labels":["keep-task-open"]}]'
-listed '[{"id":"a","updated_at":"2026-06-01T11:00:00Z"},{"id":"b","updated_at":"2026-06-01T12:00:00Z"},
-  {"id":"f","updated_at":"2026-01-02T00:00:00Z","status":"blocked"},{"id":"g","updated_at":"2026-01-02T00:00:00Z","status":"closed"}]'
-_eq "records and the list; oldest first; 14d exactly, declared and parked are not" "$(kinds)" "backlog:c backlog:f backlog:a"
-_eq "--stale-after" "$(kinds --stale-after 60)" "backlog:c backlog:f"
-OUT="$(RUN --backlog summary)"; _eq "--backlog summary" "$OUT" "backlog - 3 tasks untouched too long; oldest: c, f, a"
-listed '[{"id":"h","status":"in_progress"},{"id":"i","state":{"state":"working"}},{"id":"j","labels":["needs-decision"]},
-  {"id":"k","updated_at":"2026-06-14T00:00:00Z"}]'
-tasks '[]'
-_eq "active in the tracker without a record is unreadable" "$(kinds)" "unreadable:h unreadable:i unreadable:j"
-echo list >"$DB/fail"; tasks '[{"id":"c","updated_at":"2026-01-01T00:00:00Z"}]'
-OUT="$(RUN)"; RC=$?
-_has "a failed list is said" "$OUT" "unreadable - the tracker's task list could not be read; the backlog was not checked"
-_has "and the records are still judged" "$OUT" "backlog c"; _eq "exit 2" "$RC" 2
-rm "$DB/fail"; echo '[{"status":"open"}]' >"$DB/tasks.json"
-_eq "a list without ids is unreadable" "$(kinds)" "unreadable:- backlog:c"
+reset; tasks '[{"id":"a","updated_at":"2026-01-01T00:00:00Z"},{"id":"c","updated_at":"2026-01-01T00:00:00Z","status":"blocked"}]'
+_eq "an old open or blocked task is not judged" "$(kinds)" ""
+BL=11; summary '["a","c"]'
+_eq "the count from context.json: one line" "$(RUN)" "backlog - 11 open tasks not active, as of 1m ago"
+_eq "--backlog count is the default" "$(RUN --backlog count)" "backlog - 11 open tasks not active, as of 1m ago"
+_eq "each, the older spelling, is the count" "$(RUN --backlog each)" "backlog - 11 open tasks not active, as of 1m ago"
+_eq "and so is summary" "$(RUN --backlog summary)" "backlog - 11 open tasks not active, as of 1m ago"
+_eq "--backlog off" "$(RUN --backlog off; echo "exit $?")" "exit 0"
+RUN --backlog sometimes >/dev/null 2>&1; _eq "anything else is usage" "$?" 1
+RUN --stale-after 60 >/dev/null 2>&1; _eq "--stale-after is gone" "$?" 1
+BL=1; summary '["a","c"]'; _eq "one" "$(RUN)" "backlog - 1 open task not active, as of 1m ago"
+_eq "json" "$(RUN --format json | jq -c .)" '[{"kind":"backlog","id":"-","title":"","detail":"1 open task not active, as of 1m ago"}]'
+BL=0; summary '["a","c"]'; _eq "none: nothing" "$(RUN)" ""
+BL='"x"'; summary '["a","c"]'; OUT="$(RUN)"; RC=$?
+_has "a malformed count: context.json is unreadable, said" "$RC:$OUT" "2:unreadable - a state file could not be read"
+_hasnt "and no backlog line" "$OUT" "backlog"
+BL=3; rm "$SC/context.json"; _eq "no context.json: unreadable once, no backlog line" "$(kinds)" "unreadable:-"
+BL=0; summary '["a","c","h","i"]'
+_eq "active in context.json without a record is unreadable" "$(kinds)" "unreadable:h unreadable:i"
+echo '{"schema":2,' >"$SC/tasks/a.json"
+_eq "a record that does not parse is named once" "$(kinds)" "unreadable:- unreadable:h unreadable:i"
 
 echo "== whose tasks"
 reset; tasks '[{"id":"a","assignee":"Sam","status":"in_progress"},{"id":"b","assignee":" pat ","status":"in_progress"},
   {"id":"c","status":"in_progress"},{"id":"d","assignee":"Sam","status":"in_progress","labels":["needs-decision"]}]'
 _eq "whoami unknown: everyone's" "$(kinds)" "unknown:a unknown:b unknown:c unknown:d"
 WHO='"Pat"'; summary '["a","b","c","d"]'; _eq "mine, unassigned, needs-decision" "$(kinds)" "unknown:b unknown:c unknown:d"
-listed '[{"id":"z","assignee":"Sam","updated_at":"2026-01-01T00:00:00Z"},{"id":"y","updated_at":"2026-01-01T00:00:00Z"}]'
-_eq "the backlog too" "$(kinds)" "unknown:b unknown:c unknown:d backlog:y"
+BL=5; summary '["a","b","c","d"]'; _has "the backlog count is the whole context's" "$(RUN)" "backlog - 5 open tasks not active"
 
 echo "== the state directory"
 reset; tasks '[{"id":"t-1","status":"in_progress"}]'; rm "$SC/context.json"
@@ -250,14 +248,14 @@ _has "no baton-hook binary: unreadable, not silence" "$RC:$OUT" "2:unreadable - 
 _eq "and nothing else" "$(wc -l <<<"$OUT" | tr -d ' ')" 1
 
 echo "== order, hostile text, read-only"
-reset; tasks '[{"id":"z","updated_at":"2026-01-01T00:00:00Z"},{"id":"y","status":"in_progress"},
+reset; BL=2; tasks '[{"id":"z","updated_at":"2026-01-01T00:00:00Z"},{"id":"y","status":"in_progress"},
   {"id":"x","state":{"state":"blocked","until":"2026-01-01"},"title":"a\nprompt evil \u001b[31m$(touch '"$TMP"'/pwned)"},
   {"id":"w","state":{"state":"working"},"updated_at":"2026-06-01T00:00:00Z"}]'
-_eq "most pressing first" "$(kinds)" "overdue:x stalled:w unknown:y backlog:z"
+_eq "most pressing first" "$(kinds)" "overdue:x stalled:w unknown:y backlog:-"
 OUT="$(RUN)"; _eq "a newline in a title adds no line" "$(wc -l <<<"$OUT" | tr -d ' ')" 4
 _hasnt "no escape sequences" "$OUT" $'\033'
 _eq "nothing executed" "$([ -e "$TMP/pwned" ] && echo yes || echo no)" no
-_eq "the tracker: list only" "$(awk '{print $1}' "$DB/calls" | sort -u)" "list"
+_eq "no tracker or forge call, in any run so far" "$(cat "$DB/calls" 2>/dev/null)" ""
 BEFORE="$(cd "$XDG_STATE_HOME" && find . -type f | sort | xargs cat | cksum)"; RUN >/dev/null
 _eq "the state directory is not written" "$(cd "$XDG_STATE_HOME" && find . -type f | sort | xargs cat | cksum)" "$BEFORE"
 
