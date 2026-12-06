@@ -3,8 +3,9 @@
 Every non-closed task can carry **one declared state** from a closed vocabulary. It says what the
 task is doing *right now* in terms a person acts on: is it waiting on me, is someone working it,
 is it stuck, has it been deliberately set aside. It is written through the tracker seam
-(`tracker.sh state`) and read back on every task object, so a dashboard such as fermata shows it
-instead of guessing it.
+(`tracker.sh state`) and read back on every task object, which baton copies into the task's file
+in its state directory ([state.md](./state.md)), so a dashboard such as fermata shows it instead
+of guessing it.
 
 ## Why it exists
 

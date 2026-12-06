@@ -9,7 +9,7 @@ a statusline, a menu-bar app. A frontend has exactly two ways into baton:
    what the person typed, and the command line that reopens a session.
 
 Nothing else. A frontend never runs `tracker.sh`, `forge.sh`, `agent.sh`,
-`resolve-context.sh`, `task-identity.sh`, or a backend's own tool (`bd`, `gh`, `claude`,
+`pr-review.sh`, `resolve-context.sh`, `task-identity.sh`, or a backend's own tool (`bd`, `gh`, `claude`,
 `kiro-cli`), and never holds a context's configuration. That is what lets a frontend keep
 working with the tracker off its PATH and no network, showing the last known state and its age,
 and what keeps every tracker and forge rule in one place: baton.
@@ -60,9 +60,9 @@ and are passed through from it unchanged.
 
 ## Versioning
 
-`version` reports the interface number (`frontend`). A frontend runs it once at startup and
-refuses to run against a number it was not written for, saying which baton it found and which
-number it needs. Within one number:
+`version` reports the interface number (`frontend`). A frontend runs it once at startup and,
+against a number it was not written for, refuses to call any other verb, saying which baton it
+found and which number it needs; it may go on showing the state files. Within one number:
 
 - **Only additions.** A new verb, a new optional argument, a new field in an output object, a new
   `result` value. A frontend ignores fields it does not know, and treats a `result` it does not
@@ -83,7 +83,7 @@ frontend.sh version
 ```
 
 ```json
-{"frontend": 1, "baton": "0.46.0", "verbs": ["version", "refresh", "reply", "note", "decide", "resolve", "resume-argv", "session-names"]}
+{"frontend": 1, "baton": "0.51.1", "verbs": ["version", "refresh", "reply", "note", "decide", "resolve", "resume-argv", "session-names"]}
 ```
 
 `baton` is the plugin's version, for a frontend's "about" line and its error messages.

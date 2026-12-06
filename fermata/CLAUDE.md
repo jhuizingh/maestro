@@ -8,14 +8,15 @@ work (Claude Code, kiro).
 - **Design doc first.** `DESIGN.md` is the source of truth. Change it before (or with) any behaviour
   change, and keep it accurate as the code evolves.
 - **No outward actions.** fermata never pushes, merges, comments, or transitions tickets. It only
-  reads local CLIs/files, relays typed input to tmux panes, and records in the tracker.
+  reads baton's state files (and runs a context's own adapter command), relays typed input to
+  tmux panes, and has baton record what you typed through `frontend.sh`.
 - **fermata is a frontend: it reads baton's state files and calls `scripts/frontend.sh`, nothing
   else** (baton `references/state.md`, `references/frontend.md`). Tasks, decisions, branches, PRs
   and review verdicts come from the task files; never run `tracker.sh`, `forge.sh`,
   `pr-review.sh`, `bd`, `gh` or any other baton script. A field fermata needs that the files lack
   is added to the state format and written by baton. `baton/scripts/test-fermata-frontend.sh`
   enforces it.
-- Tracker writes go through `frontend.sh` (`Frontend` in `src/baton.rs`): `note` and `reply`,
+- Tracker writes are baton's: fermata asks for them through `frontend.sh` (`Frontend` in `src/baton.rs`): `note` and `reply`,
   only when the user sends input, and `decide` and `resolve`, only for questions a session asks
   in its own pane (`prompts.rs`).
 - Sessions come only from baton's state directory, read through the `baton-state` crate

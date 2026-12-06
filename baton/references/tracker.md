@@ -218,9 +218,10 @@ start of a line, a missing label, a hand-typed timestamp). Now:
   acted yet, which a reader can show with its age so an answer nobody picked up becomes visible.
 
 **`needs-decision` is maintained by the verbs**, as an index: `decide` adds it, and `resolve`
-removes it once nothing unresolved is left. A reader that lists many tasks (`state.sh refresh`) calls
-`decisions` only for tasks carrying the label, rather than once per task. Callers should not add
-or remove it by hand any more.
+removes it once nothing unresolved is left. A reader that wants to know cheaply whether any
+task is waiting can filter on the label without reading each task's records (`state.sh refresh`
+still reads `decisions --all` for every task it refreshes). Callers should not add or remove it by
+hand any more.
 
 **Storage** is the same append-only comment stream as the branch registry, folded on read, for the
 same reason; `scripts/tracker/lib-decisions.sh` holds the envelope, the fold and the verbs, so a
@@ -690,12 +691,14 @@ for anything else.
 
 ## Ranking: review tasks waiting on you
 
-Wherever tasks are ranked — `baton:task-list`, session-start's `status`, fermata — an open
+Wherever baton ranks tasks — `baton:task-list`, session-start's `status`, and `state.sh refresh` — an open
 `pr-review` task whose review is still waiting on the user sorts **above everything else**. Being
 asked to review somebody else's work blocks them, so it outranks our own.
 
-The rule lives in one place, `scripts/pr-review.sh rank`, and every listing pipes its task array
-through it rather than deciding for itself:
+The rule lives in one place, `scripts/pr-review.sh rank`, and every baton listing pipes its task array
+through it rather than deciding for itself. A frontend such as fermata never runs it: `state.sh
+refresh` runs it over the `pr-review` tasks and writes the verdict into each task file's `review`
+part ([state.md](./state.md), "`review`"), which the frontend sorts on. A baton listing does it like this:
 
 ```bash
 "$TRK" list --status in_progress | "$BATON/scripts/pr-review.sh" rank
@@ -786,9 +789,8 @@ older baton (or a hand inspection with `bd label list`) working.
 | `baton:requests` | through `home-requests.sh`: `get`, `list`, `list-branches`, `note`, `label-remove`, `close`, `update-branch`, `record-branch`, `claim`; then `tracker-sync.sh push` |
 | `baton:configure` | `init`, `bootstrap`; then `tracker-sync.sh push` |
 | `baton:doctor` | `capabilities`, `health`; `install-tool` only on the user's yes |
-| `scripts/state.sh refresh` (after `tracker-sync.sh pull`, each sweep, a stale session hook, a frontend's refresh) | `list --status active`, `whoami`, `get`, `decisions --all`, `list-branches` (read-only: never `sync` or any write) |
+| `scripts/state.sh refresh` (after `tracker-sync.sh pull`, each sweep, a stale session hook, a frontend's refresh) | `list --status active`, `whoami`, `get`, `decisions --all`, `list-branches` (read-only: never `sync` or any write; it writes only the state directory). It also runs `pr-review.sh rank` over the `pr-review` tasks |
 | `baton-hook session-start` | `get` |
-| `scripts/state.sh refresh` | `list --status active`, `whoami`, `get`, `decisions --all` (tasks labelled `needs-decision`), `list-branches` (read-only: it writes only the state directory) |
 | `scripts/frontend.sh` (`frontend.md`) | through `state.sh refresh` for `refresh`; `reply` (input on a decision) or `note` (any other input) only when the user sends input; `decide --id … --by session` and `resolve` for a question a task session asks in its own pane (`AskUserQuestion`), so one open there is a decision here too, resolved when the session moves past it |
 | fermata (`../fermata`) and any other frontend | **none.** It reads the state directory (`state.md`) and calls `frontend.sh` for everything else; a test fails the build if its source runs `tracker.sh`, `forge.sh`, `bd` or `gh` |
 | the orchestrator (`orchestrator-replies.md`, per-context guidance) | `decide` to ask the user, `reply --kind response` to answer their question (`--kind answer` for an answer given in the chat), `resolve` once it has acted |

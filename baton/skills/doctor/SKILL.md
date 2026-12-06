@@ -186,8 +186,9 @@ Print it with the other checks (`✅` ok, `⚠️` warn, `❌` fail). Every agen
 the shim fails open, and baton's guards and session-start orientation are off until it is
 installed.
 
-Then fermata, which is optional. From 0.4.0 it reads its sessions from baton's state directory;
-an older binary still reads the retired fermata plugin's session records and shows nothing:
+Then fermata, which is optional. From 0.5.0 it reads schema 2 of baton's state directory (and
+calls `frontend.sh` for the rest); an older binary reads a schema nothing writes any more, or the
+retired fermata plugin's session records, and shows nothing:
 
 ```bash
 # Locate baton: harness env → locate pointer → install record → newest cached, then the dev clone unless older (references/locating-baton.md)
@@ -200,7 +201,7 @@ _BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 "$BATON/scripts/fermata-check.sh" | jq -r '.checks[] | "\(.status)\t\(.name)\t\(.detail)\t\(.fix // "")"'
 ```
 
-No fermata on the machine prints nothing; say nothing about it either. Below 0.4.0 it is a
+No fermata on the machine prints nothing; say nothing about it either. Below 0.5.0 it is a
 warning, never a failure: baton works without fermata. Its `fix` is a reinstall pinned like the
 hook binary's: `--rev` the commit this plugin was installed from. When the check's `pin` says no
 commit is recorded (a dev clone, a kiro install), the fix builds main HEAD: say so, as for the hook

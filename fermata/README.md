@@ -62,8 +62,8 @@ has no hooks or plugin of its own. On a new machine:
    - **baton**: the plugin from this marketplace (see the top-level README's Install section),
      with at least one context configured. fermata finds it the same way baton's own scripts do.
    - `tmux` on `PATH`.
-5. **Sessions come from baton.** fermata shows the sessions baton's `baton-hook` (0.38.0 or
-   newer) records in baton's state directory, for every agent baton supports. Install
+5. **Sessions come from baton.** fermata shows the sessions baton's `baton-hook` (at the version
+   of your baton plugin) records in baton's state directory, for every agent baton supports. Install
    `baton-hook` as the baton README says; `baton:doctor` offers to. fermata has no hooks of its
    own any more. If you installed the old `fermata` plugin, remove it:
    `claude plugins uninstall fermata@maestro`. See "Sessions: the baton state directory" in
@@ -77,8 +77,9 @@ has no hooks or plugin of its own. On a new machine:
 **Updating.** Re-run the install command with `--force` (or `git pull` and re-run the `--path`
 form). Updating baton does not rebuild fermata, so update both together. fermata checks two
 numbers against the baton it finds: the state directory's `schema` (it skips files of a newer
-schema and reports them) and `frontend.sh version` at startup (it refuses to start against an
-interface number it was not built for, naming the baton it found and the number it needs).
+schema and reports them) and `frontend.sh version` at startup (against an interface number it
+was not built for it reports an error naming the baton it found and the number it needs, and a
+degraded `baton frontend` health row; it still shows the files but will not ask baton for a refresh).
 Within one number, a newer baton only adds fields, which an older fermata ignores. When baton
 could not tell who you are on the tracker, fermata shows everyone, saying so in the header.
 

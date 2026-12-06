@@ -291,7 +291,9 @@ A backend is `scripts/agent/<type>.sh`, run as its own process (never sourced), 
 its arguments, minus anything `agent.sh` handles itself (`--dir`, `--format`).
 
 1. Implement `launch-argv`, `resume-argv`, `install`, `update`, `freshness`, `capabilities`,
-   `skill-ref`, `health` and `sessions` (`sessions` by adding `scripts/sessions/<type>.sh`).
+   `skill-ref`, `health` and `sessions` (`sessions` runs `scripts/sessions.sh list`, which reads baton's state
+   directory through the `state` backend; add `scripts/sessions/<type>.sh` only to list sessions your
+   agent keeps in files of its own, as `kiro` does).
    Exit 4 for any verb you cannot support, never a silent success.
 2. For `launch-argv`, print `{"argv": [...], "args": [...]}` with no `env` prefix.
 3. If your agent leaves no install record the cascade reads, write the locate pointer in

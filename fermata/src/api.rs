@@ -10,9 +10,9 @@ pub const VERSION: &str = "v1";
 pub trait Api: Send + Sync {
     /// The whole dashboard, from memory. Never blocks on a source.
     fn state(&self) -> Arc<State>;
-    /// May read files, tmux or (`Conversation`) the tracker: call it off a UI thread when slow.
+    /// May read files or tmux: call it off a UI thread when slow.
     fn query(&self, q: Query) -> Result<Answer, Error>;
-    /// May block on the tracker, tmux or a reload.
+    /// May block on baton (`frontend.sh`), tmux or a reload.
     fn command(&self, c: Command) -> Result<Reply, Error>;
     /// What changed, never the change itself; a lagging receiver re-reads everything.
     fn subscribe(&self) -> broadcast::Receiver<Event>;
