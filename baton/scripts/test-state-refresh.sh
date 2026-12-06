@@ -31,7 +31,7 @@ export XDG_STATE_HOME="$TMP/state"
 
 # A plugin tree: scripts/, hooks/run, and the plugin.json baton-hook reads its version from.
 P="$TMP/baton"; S="$P/scripts"; mkdir -p "$S/tracker" "$S/forge" "$P/hooks" "$P/.claude-plugin"
-cp "$HERE/state.sh" "$HERE/tracker.sh" "$HERE/tracker-relay.sh" "$HERE/forge.sh" "$S/"
+cp "$HERE/state.sh" "$HERE/pr-review.sh" "$HERE/tracker.sh" "$HERE/tracker-relay.sh" "$HERE/forge.sh" "$S/"
 cp "$HERE"/tracker/lib-*.sh "$S/tracker/"
 cp "$HERE/../hooks/run" "$P/hooks/"
 cp "$HERE/../.claude-plugin/plugin.json" "$P/.claude-plugin/"
@@ -194,6 +194,32 @@ if command -v yq >/dev/null 2>&1; then
 else
   echo "  (yq not installed: --context <name> not tested)"
 fi
+
+echo "== check runs and a review task's verdict"
+RPR="https://example.test/acme/widgets/pull/9"
+jq --arg pr "$RPR" '. + [{id: "t-6", title: "Review it", status: "in_progress", labels: ["pr-review"], state: {state: "paused", by: "Sam"},
+          description: "Review of \($pr)"}]' "$DB/tasks.json" >"$DB/x" && mv "$DB/x" "$DB/tasks.json"
+jq '.checks.runs = [{name: "test", state: "failing", url: "https://ci.test/1"}] | .checks.state = "failing"' \
+  "$TMP/forge/changes/https___example.test_acme_widgets_pull_8.json" >"$TMP/x" \
+  && mv "$TMP/x" "$TMP/forge/changes/https___example.test_acme_widgets_pull_8.json"
+echo '{"state":"open","review_requests":["sam"],"latest_reviews":[]}' >"$TMP/forge/changes/https___example.test_acme_widgets_pull_9.json"
+REFRESH >/dev/null
+_eq "check runs are kept" "$(jq -c '.branches.items[0].change.checks.runs' "$SD/tasks/t-2.json")" \
+  '[{"name":"test","state":"failing","url":"https://ci.test/1"}]'
+_eq "a pr-review task has its verdict" "$(jq -c '.review | [.pending, .why, (.observed_at | type)]' "$SD/tasks/t-6.json")" \
+  '["yes","no review submitted yet","string"]'
+_eq "another task has none" "$(jq -c '.review // "none"' "$SD/tasks/t-2.json")" '"none"'
+# The verdict moves with the PR; --no-forge and a failed read leave it be.
+echo '{"state":"merged","review_requests":[],"latest_reviews":[]}' >"$TMP/forge/changes/https___example.test_acme_widgets_pull_9.json"
+: >"$TMP/forge/calls"
+REFRESH --no-forge >/dev/null
+_eq "--no-forge keeps the verdict" "$(jq -r .review.pending "$SD/tasks/t-6.json")/$(wc -l <"$TMP/forge/calls" | tr -d ' ')" "yes/0"
+touch "$TMP/forge/down"; REFRESH --task t-6 >/dev/null; rm -f "$TMP/forge/down"
+_eq "an unreadable PR makes it unknown, not missing" "$(jq -r .review.pending "$SD/tasks/t-6.json")" unknown
+rm -f "$TMP/forge/changes/https___example.test_acme_widgets_pull_9.json"
+echo '{"state":"merged","review_requests":[],"latest_reviews":[]}' >"$TMP/forge/changes/https___example.test_acme_widgets_pull_9.json"
+REFRESH --task t-6 >/dev/null
+_eq "--task rewrites it from the PR" "$(jq -c '[.review.pending, .review.why]' "$SD/tasks/t-6.json")" '["no","PR merged"]'
 
 echo "== skipped"
 _eq "BATON_STATE_REFRESH=off" "$(BATON_STATE_REFRESH=off REFRESH | jq -r .result)" skipped

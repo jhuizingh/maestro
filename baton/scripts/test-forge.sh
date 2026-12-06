@@ -258,8 +258,9 @@ while IFS= read -r f; do
   h="$(awk '/^[[:space:]]*```/ { fence = !fence; next } fence { print FNR ":" $0 }' "$f" | grep -E "$RE" || true)"
   [ -z "$h" ] || HITS="$HITS$(sed "s|^|${f#$ROOT/}:|" <<<"$h")"$'\n'
 done < <(find "$ROOT/skills" "$ROOT/references" -name '*.md' 2>/dev/null; echo "$ROOT/README.md")
-# fermata reads PRs through forge.sh too: no Rust source runs gh as a program. (Its example
-# ticket adapter, examples/ticket-info.sh, is a user's own adapter, not a PR read.)
+# fermata reads no PR at all (it shows the state files; test-fermata-frontend.sh), so no Rust
+# source runs gh as a program. (Its example ticket adapter, examples/ticket-info.sh, is a user's
+# own adapter, not a PR read.)
 RS='(run_cmd|Command::new)\([[:space:]]*"gh"'
 _eq "the Rust pattern catches a call" "$(printf '%s\n' 'run_cmd("gh", &a, None)' 'Command::new("gh")' 'bin.join("gh")' | grep -cE "$RS")" "2"
 if [ -d "$ROOT/../fermata/src" ]; then

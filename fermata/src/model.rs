@@ -22,7 +22,7 @@ where
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
-/// A tracker task object, as emitted by `tracker.sh list/get`.
+/// A task as the tracker holds it: a task file's `tracker` part, with its leaf as `id`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Task {
     pub id: String,
@@ -47,10 +47,10 @@ pub struct Task {
     pub created_at: Option<String>,
     #[serde(default)]
     pub updated_at: Option<String>,
-    /// The declared state (`tracker.sh state`); None when none was declared.
+    /// The declared state; None when none was declared.
     #[serde(default)]
     pub state: Option<TaskState>,
-    /// Filled by fermata from `decisions` for `needs-decision` tasks; `None` when not read.
+    /// The task file's unresolved decisions; `None` while baton has not read them.
     #[serde(default)]
     pub decisions: Option<Vec<Decision>>,
 }
@@ -124,7 +124,7 @@ impl Task {
     }
 }
 
-/// A branch registry entry from `tracker.sh list-branches`.
+/// A branch registry entry (a task file's `branches.items[]`), or its local worktree.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Branch {
     #[serde(default, deserialize_with = "null_as_default")]
@@ -242,16 +242,6 @@ pub struct Stale {
     pub error: String,
 }
 
-impl Stale {
-    pub fn text(&self) -> String {
-        format!(
-            "as of {}, refresh failed: {}",
-            crate::util::short_ts(&self.as_of),
-            self.error
-        )
-    }
-}
-
 /// What an adapter's `info` command prints. Every field except `key` is optional.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct TicketInfo {
@@ -303,9 +293,16 @@ pub struct PrInfo {
     pub is_draft: bool,
     pub review_decision: Option<String>,
     pub checks: Checks,
-    /// `{state, reviewRequests, latestReviews}` as gh gave it: `pr-review.sh rank`'s input.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub review: Option<serde_json::Value>,
+}
+
+/// When baton last read each part of a task file (its `observed_at`s); None: never read.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Observed {
+    pub tracker: Option<String>,
+    pub decisions: Option<String>,
+    pub branches: Option<String>,
+    pub pr: Option<String>,
+    pub review: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -597,10 +594,8 @@ pub struct JoinedTask {
     pub ticket_error: Option<TicketError>,
     /// Set when `ticket` is the last good value and the latest refresh failed.
     pub ticket_stale: Option<Stale>,
+    /// The change request on its newest branch that has one, as baton last read it.
     pub pr: Option<PrInfo>,
-    pub pr_error: Option<String>,
-    /// Set when `pr` is the last good state and the latest refresh failed.
-    pub pr_stale: Option<Stale>,
     pub progress: Progress,
     /// Unresolved decisions, open and answered, oldest first.
     pub decisions: Vec<Decision>,
@@ -609,12 +604,13 @@ pub struct JoinedTask {
     pub badge: Badge,
     pub pin_rank: Option<usize>,
     pub last_change: Option<String>,
-    /// Why a review of somebody else's PR is waiting on you (`pr-review.sh rank`); None if not.
+    /// Why a review of somebody else's PR is waiting on you (the task file's `review`, baton's
+    /// `pr-review.sh rank` verdict); None if not.
     pub review_waiting: Option<String>,
     /// Why a review's state could not be read; it may be waiting, so it sorts with the waiting.
     pub review_unknown: Option<String>,
-    /// Set when the review verdict is the last known one, or was ranked from stale PR data.
-    pub review_stale: Option<Stale>,
+    /// When baton last read each part shown.
+    pub observed: Observed,
 }
 
 impl JoinedTask {

@@ -21,30 +21,30 @@ const FORGET: Duration = Duration::hours(1);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
-    Tracker,
+    /// The state directory's task files and `context.json`: baton's view of the tracker and
+    /// the forge. Its data age is when baton last read the task list.
+    State,
     Tickets,
-    Review,
-    /// PRs, through baton's forge seam.
-    Forge,
     Sessions,
     Tmux,
+    /// baton's frontend command (`frontend.sh version`).
+    Frontend,
 }
 
 impl Source {
     pub fn label(self) -> &'static str {
         match self {
-            Source::Tracker => "tracker",
+            Source::State => "task state",
             Source::Tickets => "ticket adapter",
-            Source::Review => "review rank",
-            Source::Forge => "forge",
             Source::Sessions => "session records",
             Source::Tmux => "tmux",
+            Source::Frontend => "baton frontend",
         }
     }
 
     /// Re-asked on a TTL while its task is visible, so a silent failing key can be dropped.
     fn forgets(self) -> bool {
-        matches!(self, Source::Tickets | Source::Review | Source::Forge)
+        matches!(self, Source::Tickets)
     }
 }
 
@@ -198,13 +198,10 @@ impl Health {
         }
     }
 
-    /// The data served came from a cache saved at `at`; nothing was asked.
-    pub fn cached(&self, scope: &str, src: Source, at: DateTime<Utc>) {
+    /// The data served was observed at `at` by its writer (baton's `observed_at`): its age.
+    pub fn observed(&self, scope: &str, src: Source, at: DateTime<Utc>) {
         let mut m = self.map.lock().unwrap();
-        let e = m.entry((scope.to_string(), src)).or_default();
-        if e.data_at.is_none_or(|d| d < at) {
-            e.data_at = Some(at);
-        }
+        m.entry((scope.to_string(), src)).or_default().data_at = Some(at);
     }
 
     pub fn rows(&self) -> Vec<Row> {
@@ -362,45 +359,48 @@ mod tests {
     fn silent_keyed_failures_are_forgotten_but_tracker_ones_are_not() {
         let h = Health::default();
         let then = Utc::now() - Duration::hours(2);
-        h.fail_at("w", Source::Forge, "o/r#1", "error", "x", then);
-        h.fail_at("w", Source::Tracker, "list", "error", "x", then);
+        h.fail_at("w", Source::Tickets, "A-1", "error", "x", then);
+        h.fail_at("w", Source::State, "tasks", "error", "x", then);
         let rows = h.rows();
         let get = |s| rows.iter().find(|r| r.source == s).unwrap();
-        assert!(!get(Source::Forge).degraded);
-        assert!(get(Source::Tracker).degraded);
+        assert!(!get(Source::Tickets).degraded);
+        assert!(get(Source::State).degraded);
     }
 
     #[test]
-    fn data_age_comes_from_the_newest_fetch_or_cache() {
+    fn data_age_comes_from_the_writer() {
         let h = Health::default();
         let now = Utc::now();
-        h.cached("w", Source::Tracker, now - Duration::seconds(300));
+        h.observed("w", Source::State, now - Duration::seconds(300));
         assert_eq!(h.rows_at(now)[0].data_age_s, Some(300));
         assert_eq!(h.rows_at(now)[0].state(), "cached");
-        h.cached("w", Source::Tracker, now - Duration::seconds(900));
+        h.ok_at("w", Source::State, "tasks", now - Duration::seconds(10));
+        assert_eq!(h.rows_at(now)[0].data_age_s, Some(10));
+        h.observed("w", Source::State, now - Duration::seconds(600));
         assert_eq!(
             h.rows_at(now)[0].data_age_s,
-            Some(300),
-            "an older cache never wins"
+            Some(600),
+            "what the writer observed is the age"
         );
-        h.ok_at("w", Source::Tracker, "list", now - Duration::seconds(10));
-        assert_eq!(h.rows_at(now)[0].data_age_s, Some(10));
     }
 
     #[test]
     fn report_lists_each_source_and_the_verdict() {
         let h = Health::default();
-        h.ok("work", Source::Tracker, "list");
-        h.fail("", Source::Forge, "o/r#3", "auth", "gh auth login");
+        h.ok("work", Source::State, "tasks");
+        h.fail("", Source::Frontend, "version", "error", "needs 1");
         let out = report(&h.rows(), &[("log", "/x/fermata.log".into())]);
         assert!(out.starts_with("fermata "));
         assert!(out.contains("log    /x/fermata.log"));
-        let gh = out.lines().find(|l| l.contains(" forge ")).unwrap();
-        assert!(gh.starts_with("(all)") && gh.contains("degraded"));
-        assert!(gh.contains("auth [o/r#3]: gh auth login"));
+        let f = out
+            .lines()
+            .find(|l| l.contains(" baton frontend "))
+            .unwrap();
+        assert!(f.starts_with("(all)") && f.contains("degraded"));
+        assert!(f.contains("error [version]: needs 1"));
         assert!(
             out.lines()
-                .any(|l| l.starts_with("work") && l.contains("tracker"))
+                .any(|l| l.starts_with("work") && l.contains("task state"))
         );
         assert!(out.ends_with("1 source degraded\n"));
     }

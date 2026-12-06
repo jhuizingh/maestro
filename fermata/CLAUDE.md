@@ -9,15 +9,19 @@ work (Claude Code, kiro).
   change, and keep it accurate as the code evolves.
 - **No outward actions.** fermata never pushes, merges, comments, or transitions tickets. It only
   reads local CLIs/files, relays typed input to tmux panes, and records in the tracker.
-- Tracker access goes only through baton's `tracker.sh` seam. The writes are
-  `note` and `reply`, only when the user sends input, and `decide` and `resolve`, only for questions
-  a session asks in its own pane (`prompts.rs`).
-- PRs are read only through baton's `forge.sh` seam (`src/forge.rs`): never run `gh` (or any
-  forge's tool) from Rust. `baton/scripts/test-forge.sh` enforces it.
+- **fermata is a frontend: it reads baton's state files and calls `scripts/frontend.sh`, nothing
+  else** (baton `references/state.md`, `references/frontend.md`). Tasks, decisions, branches, PRs
+  and review verdicts come from the task files; never run `tracker.sh`, `forge.sh`,
+  `pr-review.sh`, `bd`, `gh` or any other baton script. A field fermata needs that the files lack
+  is added to the state format and written by baton. `baton/scripts/test-fermata-frontend.sh`
+  enforces it.
+- Tracker writes go through `frontend.sh` (`Frontend` in `src/baton.rs`): `note` and `reply`,
+  only when the user sends input, and `decide` and `resolve`, only for questions a session asks
+  in its own pane (`prompts.rs`).
 - Sessions come only from baton's state directory, read through the `baton-state` crate
   (`src/state.rs`). fermata registers no hooks of its own and opens no agent's files except a
   session's transcript pointer (and its workers' transcripts beside it). Agents are relaunched
-  through baton's `agent.sh resume-argv`, never by running `claude` or `kiro-cli`
+  through baton's `frontend.sh resume-argv`, never by running `claude` or `kiro-cli`
   (`baton/scripts/test-agent-calls.sh` enforces it).
 - Ticket systems live in per-context adapters (`<workspace>/fermata.yaml`), never in the core.
 - The TUI is an ordinary client: `app.rs` and `ui.rs` reach data and actions only through `Api`
@@ -25,7 +29,8 @@ work (Claude Code, kiro).
 - The server listens on loopback only, and every request needs the token. No flag may widen that, and
   no path may come from a client.
 - `/v1` only gains fields and values. Update `API.md` and re-bless `api-v1.json` with any change.
-- Tests must never touch live tmux sessions or the real tracker: use the fakes in `routing.rs`.
+- Tests must never touch live tmux sessions, the real tracker or the real state directory: use
+  the fakes in `routing.rs` and `core.rs`, and a scratch state root.
 - Lives in the public maestro repo: no employer names, ticket keys, real URLs or personal paths
   in code, tests or docs.
 
@@ -42,6 +47,7 @@ cargo test -p fermata -- --ignored        # scratch-tmux integration test (creat
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
 target/release/fermata --dump  # headless JSON of the joined task list
+bash baton/scripts/test-fermata-frontend.sh   # no tracker, forge or baton script but frontend.sh
 ```
 
 Inline comments: two lines max. Follow `.editorconfig`.

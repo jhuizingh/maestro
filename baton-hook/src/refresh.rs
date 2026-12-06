@@ -21,11 +21,13 @@
 //!  "list": [task, …],
 //!  "tasks": [{"leaf": "…", "get": task | null, "decisions": [decision, …] | null,
 //!             "branches": [entry, …] | null,
+//!             "review": {"pending": "yes"|"no"|"unknown", "why": "…"|null} | null,
 //!             "changes": [{"repo": "…", "branch": "…", "change": change | null}]}]}
 //! ```
 //!
 //! A part that is `null` or missing was not read (the read failed, or was not asked for), and
-//! keeps what the file had. In `changes`, `"change": null` means the forge was asked and has no
+//! keeps what the file had. `review` is `pr-review.sh rank`'s verdict for a `pr-review` task,
+//! written whole as the task's `review` part. In `changes`, `"change": null` means the forge was asked and has no
 //! change request on that branch; a branch not listed keeps the change it had. `whoami: null`
 //! means the tracker was asked and could not say; a missing `whoami` keeps the file's.
 //!
@@ -35,8 +37,8 @@
 //! task files that stopped being active and have no local work are deleted.
 
 use baton_state::{
-    BranchEntry, Counts, Decision, ObservedChange, Store, Summary, Task, TaskList, TrackerTask,
-    Whoami, read,
+    BranchEntry, Counts, Decision, ObservedChange, Review, Store, Summary, Task, TaskList,
+    TrackerTask, Whoami, read,
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -108,6 +110,10 @@ pub fn apply(store: &Store, input: &Value, only: Option<&str>) -> Result<Value, 
             None | Some(Value::Null) => None,
             Some(b) => Some(BranchEntry::observe(b, &now).map_err(|e| format!("{leaf}: {e}"))?),
         };
+        let review = match t.get("review") {
+            None | Some(Value::Null) => None,
+            Some(r) => Some(review(r, &now).map_err(|e| format!("{leaf}: {e}"))?),
+        };
         let changes = changes(t, &now).map_err(|e| format!("{leaf}: {e}"))?;
         let active = seen.get(leaf).is_some_and(TrackerTask::active);
         let w = store
@@ -117,6 +123,9 @@ pub fn apply(store: &Store, input: &Value, only: Option<&str>) -> Result<Value, 
                 }
                 if let Some(d) = decisions {
                     f.decisions = Some(d);
+                }
+                if let Some(r) = review {
+                    f.review = Some(r);
                 }
                 if let Some(mut b) = branches {
                     // The forge is read separately: a branch keeps the change it had.
@@ -285,6 +294,26 @@ fn listed(t: &Value, now: &str) -> Result<(String, TrackerTask), String> {
         .to_string();
     let tr = TrackerTask::from_get(t, now).map_err(|e| format!("{id}: {e}"))?;
     Ok((id, tr))
+}
+
+/// A task's `review` verdict: `pending` is `yes`, `no` or `unknown`; `why` its reason, if any.
+fn review(v: &Value, now: &str) -> Result<Review, String> {
+    let pending = v
+        .get("pending")
+        .and_then(Value::as_str)
+        .filter(|p| matches!(*p, "yes" | "no" | "unknown"))
+        .ok_or("review.pending is yes, no or unknown")?;
+    let why = match v.get("why") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(_) => return Err("review.why is a string".into()),
+    };
+    Ok(Review {
+        pending: pending.into(),
+        why,
+        observed_at: now.into(),
+        extra: Default::default(),
+    })
 }
 
 type Changes = HashMap<(String, String), Option<ObservedChange>>;
@@ -456,6 +485,45 @@ mod tests {
                 .change
                 .is_none()
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_review_verdict_is_written_whole_and_kept_when_absent() {
+        let (s, dir) = store("review");
+        let get =
+            json!({"id": "wk-1", "title": "R", "status": "in_progress", "labels": ["pr-review"]});
+        let with = |r: Value| json!({"tasks": [{"leaf": "wk-1", "get": get, "review": r}]});
+        apply(
+            &s,
+            &with(json!({"pending": "yes", "why": "review requested"})),
+            Some("wk-1"),
+        )
+        .unwrap();
+        let r = task(&s, "wk-1").unwrap().review.unwrap();
+        assert_eq!(
+            (r.pending.as_str(), r.why.as_deref(), r.observed_at.as_str()),
+            ("yes", Some("review requested"), T0)
+        );
+        // An absent or null verdict keeps the part.
+        let none = json!({"tasks": [{"leaf": "wk-1", "get": get}]});
+        apply(&s, &none, Some("wk-1")).unwrap();
+        apply(&s, &with(Value::Null), Some("wk-1")).unwrap();
+        assert_eq!(task(&s, "wk-1").unwrap().review.unwrap().pending, "yes");
+        // A new verdict replaces the whole part, a missing why included.
+        apply(&s, &with(json!({"pending": "no"})), Some("wk-1")).unwrap();
+        let r = task(&s, "wk-1").unwrap().review.unwrap();
+        assert_eq!((r.pending.as_str(), r.why), ("no", None));
+        // Bad verdicts are refused.
+        assert!(apply(&s, &with(json!({"pending": "maybe"})), Some("wk-1")).is_err());
+        assert!(apply(&s, &with(json!({"why": "x"})), Some("wk-1")).is_err());
+        assert!(apply(&s, &with(json!({"pending": "yes", "why": 3})), Some("wk-1")).is_err());
+        // A task that is not a review has no review key in its file.
+        let other = json!({"tasks": [{"leaf": "wk-2", "get": {"id": "wk-2", "title": "O", "status": "in_progress"}}]});
+        apply(&s, &other, Some("wk-2")).unwrap();
+        let raw: Value =
+            serde_json::from_str(&std::fs::read_to_string(s.task_path("wk-2")).unwrap()).unwrap();
+        assert!(raw.get("review").is_none_or(Value::is_null));
         let _ = std::fs::remove_dir_all(dir);
     }
 

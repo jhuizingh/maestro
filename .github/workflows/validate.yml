@@ -385,6 +385,12 @@ jobs:
       # the refresh rate limit. The seams behind it are stubs.
       - name: frontend.sh verbs, version and refresh throttle
         run: bash baton/scripts/test-frontend.sh
+      # A frontend reads the state files and calls frontend.sh, nothing else: fermata's Rust
+      # source runs no tracker or forge tool (bd, gh, …) and no baton script but frontend.sh.
+      - name: fermata calls only frontend.sh
+        run: |
+          bash baton/scripts/test-fermata-frontend.sh --self-test
+          bash baton/scripts/test-fermata-frontend.sh
 
   json-reemit:
     name: JSON re-emit

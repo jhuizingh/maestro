@@ -20,8 +20,8 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 
-const DEBOUNCE: Duration = Duration::from_secs(2);
-const SIG_CHECK: Duration = Duration::from_millis(500);
+/// At most one load per this long: a refresh rewrites many task files in a burst.
+const DEBOUNCE: Duration = Duration::from_secs(1);
 /// How often mirrored prompts are synced and old records pruned.
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
 /// How often unacknowledged deliveries are looked at (transcript check, alarms).
@@ -54,15 +54,9 @@ struct Inner {
     deliveries: Vec<Delivery>,
     phase: api::Phase,
     loading: bool,
+    /// A task file or `context.json` changed since this instant: reload once it settles.
     pending: Option<Instant>,
-    /// When to retry a failed tracker read (backoff from the loader).
-    retry_at: Option<Instant>,
     last_load: Option<Instant>,
-    /// Tracker directories with watch events since their signature was last checked.
-    touched: HashSet<PathBuf>,
-    /// Tracker directories whose events arrive; the others are checked with any of them.
-    watched: HashSet<PathBuf>,
-    last_sig_check: Option<Instant>,
     /// Off in `--dry-run` and in tests; `start` turns it on.
     sweep: bool,
     last_sweep: Option<Instant>,
@@ -221,17 +215,7 @@ impl Engine {
     }
 
     fn drive(&self, rx: Receiver<Msg>) {
-        let mut errs = vec![];
-        let trackers: Vec<_> = self
-            .0
-            .loader
-            .contexts(&mut errs)
-            .into_iter()
-            .filter_map(|c| c.tracker_dir)
-            .collect();
         let (wtx, wrx) = channel::<Change>();
-        let watching = watch::start(trackers, wtx.clone());
-        self.lock().watched = watching.trackers.clone();
         *self.0.wtx.lock().unwrap() = Some(wtx);
         self.watch_state();
         let tx = self.0.tx.clone();
@@ -297,30 +281,6 @@ impl Engine {
             }));
             let _ = tx.send(Msg::Snapshot(Box::new(r.unwrap_or_default())));
         });
-    }
-
-    /// Tracker events only count when the write signature moved (reads touch files too).
-    fn check_sigs(&self) {
-        let (snap, dirs, watched) = {
-            let mut i = self.lock();
-            // With no contexts yet there is nothing to compare: the events keep.
-            if i.touched.is_empty()
-                || i.snap.contexts.is_empty()
-                || i.last_sig_check.is_some_and(|t| t.elapsed() < SIG_CHECK)
-            {
-                return;
-            }
-            i.last_sig_check = Some(Instant::now());
-            let dirs = std::mem::take(&mut i.touched);
-            (i.snap.clone(), dirs, i.watched.clone())
-        };
-        let check = |c: &&config::Context| {
-            let hit = |d| dirs.contains(d) || !watched.contains(d);
-            c.tracker_dir.as_ref().is_some_and(hit)
-        };
-        if self.0.loader.moved(snap.contexts.iter().filter(check)) {
-            self.lock().pending.get_or_insert_with(Instant::now);
-        }
     }
 
     /// Watch baton's state directory, once it exists (baton's writers create it).
@@ -486,7 +446,6 @@ impl Engine {
     }
 
     fn tick(&self) {
-        self.check_sigs();
         let due = |last: &mut Option<Instant>, every: Duration| {
             let d = last.is_none_or(|t| t.elapsed() >= every);
             if d {
@@ -507,10 +466,6 @@ impl Engine {
         }
         let reload = {
             let mut i = self.lock();
-            let retry = !i.loading && i.retry_at.is_some_and(|t| t <= Instant::now());
-            if retry {
-                i.retry_at = None;
-            }
             let settled = !i.loading
                 && i.pending
                     .is_some_and(|p| p.elapsed() >= Duration::from_millis(300))
@@ -518,7 +473,7 @@ impl Engine {
             if settled {
                 i.pending = None;
             }
-            retry || settled
+            settled
         };
         if reload {
             self.reload(false);
@@ -559,9 +514,6 @@ impl Engine {
                 let mut i = self.lock();
                 i.loading = false;
                 i.phase = api::Phase::Loaded;
-                i.retry_at = s
-                    .retry_in_s
-                    .map(|n| Instant::now() + Duration::from_secs(n));
                 i.snap = Arc::new(*s);
             }
             Msg::Reacted => {
@@ -575,9 +527,8 @@ impl Engine {
                 }
             }
             Msg::Change(Change::Sessions) => return self.rematch_sessions(),
-            Msg::Change(Change::Tasks { dir, touched }) => {
-                self.0.loader.signer.mark(&dir, &touched);
-                self.lock().touched.insert(dir);
+            Msg::Change(Change::Tasks) => {
+                self.lock().pending.get_or_insert_with(Instant::now);
                 return;
             }
         }
@@ -819,13 +770,13 @@ impl Engine {
         note_key: Option<String>,
         resend_of: Option<String>,
     ) -> Result<Reply, Error> {
-        let (tracker, route) = {
+        let (frontend, route) = {
             let i = self.lock();
             let t = i.task(task).ok_or_else(|| no_task(task))?;
             let (Some(ctx), Some(route)) = (i.context(&t.context), self.route(&i, t)) else {
                 return Err(Error::new(Code::NotFound, "unknown context"));
             };
-            (self.0.loader.tracker(ctx), route)
+            (self.0.loader.frontend(&ctx.name), route)
         };
         let before: HashSet<String> = self.stored().into_iter().map(|d| d.id).collect();
         let summary = self.send_with(c, |confirmed| {
@@ -838,7 +789,7 @@ impl Engine {
                 reply: reply.clone(),
                 note_key: note_key.clone(),
             };
-            self.0.router.deliver(&*tracker, &req, &route)
+            self.0.router.deliver(&*frontend, &req, &route)
         })?;
         self.load_deliveries();
         self.publish();
@@ -1039,6 +990,9 @@ impl Engine {
         self.act(|a| a.snapshot_restore(&file))
     }
 
+    /// Re-join one task from its file as it is now. `force` (the `r` key) also asks baton to read
+    /// it again (in the background: what it finds arrives as its file changes) and bypasses the
+    /// ticket cache; opening a detail does neither.
     fn refresh(&self, task: &TaskRef, force: bool) -> Result<Reply, Error> {
         let (c, live) = {
             let i = self.lock();
@@ -1049,13 +1003,50 @@ impl Engine {
                 .ok_or_else(|| Error::new(Code::NotFound, "unknown context"))?;
             (c, i.snap.sessions.clone())
         };
-        let j = self
-            .0
-            .loader
-            .refresh_one(&c, &task.id, &live, force)
-            .map_err(|e| Error::source(format!("refresh {}: {e}", task.id)))?;
-        self.replace(j);
-        Ok(Reply::new("refreshed"))
+        let asked = if !force {
+            Ok("re-read".to_string())
+        } else if self.0.dry_run {
+            Ok("dry-run: baton not asked".to_string())
+        } else {
+            self.0.loader.ask_refresh(&c.name, Some(&task.id))
+        };
+        if let Some(j) = self.0.loader.reload_one(&c, &task.id, &live, force) {
+            self.replace(j);
+        }
+        asked
+            .map(|r| Reply::new(format!("baton refresh: {r}")))
+            .map_err(|e| Error::source(format!("refresh {}: {e:#}", task.id)))
+    }
+
+    /// Ask baton to refresh every context, in the background; a failure is a notice.
+    fn refresh_all(&self) {
+        if self.0.dry_run {
+            return;
+        }
+        let names: Vec<String> = self
+            .lock()
+            .snap
+            .contexts
+            .iter()
+            .map(|c| c.name.clone())
+            .collect();
+        let e = self.clone();
+        std::thread::spawn(move || {
+            let failed: Vec<String> = names
+                .iter()
+                .filter_map(|n| {
+                    e.0.loader
+                        .ask_refresh(n, None)
+                        .err()
+                        .map(|err| format!("{n}: {err:#}"))
+                })
+                .collect();
+            if let Some(f) = failed.first() {
+                crate::log::warn(format!("baton refresh: {}", failed.join("; ")));
+                e.lock().notice(format!("baton refresh failed: {f}"));
+                e.publish();
+            }
+        });
     }
 
     fn replace(&self, j: JoinedTask) {
@@ -1077,11 +1068,9 @@ impl Engine {
     fn run(&self, c: &Command) -> Result<Reply, Error> {
         match &c.verb {
             Verb::Refresh { force, task: None } => {
-                if *force {
-                    self.0.loader.forget_contexts();
-                }
-                self.reload(true);
-                Ok(Reply::new("reloading…"))
+                self.refresh_all();
+                self.reload(*force);
+                Ok(Reply::new("asked baton to refresh; reloading…"))
             }
             Verb::Refresh {
                 force,
@@ -1334,7 +1323,7 @@ fn mark_found(st: &crate::store::Store, look: Vec<(String, PathBuf, String, Stri
 pub mod tests {
     use super::*;
     use crate::actions::FakeSystem;
-    use crate::core::tests::{FakeTracker, jt};
+    use crate::core::tests::{FakeFrontend, jt};
     use crate::model::Branch;
     use crate::routing::tests::{Sent, ids, put_session, sess, stored_router};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1344,7 +1333,7 @@ pub mod tests {
         pub e: Engine,
         rx: Receiver<Msg>,
         sent: Sent,
-        tr: Arc<FakeTracker>,
+        tr: Arc<FakeFrontend>,
         sys: Arc<FakeSystem>,
         live: Arc<Mutex<Vec<Session>>>,
         closed: Arc<Mutex<Vec<Session>>>,
@@ -1353,7 +1342,7 @@ pub mod tests {
 
     pub fn rig(name: &str) -> Rig {
         let (router, sent, sc) = stored_router(&format!("engine-{name}"));
-        let tr = Arc::new(FakeTracker::default());
+        let tr = Arc::new(FakeFrontend::default());
         let t2 = tr.clone();
         let sys = Arc::new(FakeSystem::default());
         let live: Arc<Mutex<Vec<Session>>> = Arc::default();
@@ -1486,21 +1475,6 @@ pub mod tests {
     }
 
     #[test]
-    fn a_failed_list_schedules_a_retry_and_a_clean_one_disarms_it() {
-        let r = rig("retry");
-        let mut s = r.snap(vec![]);
-        s.retry_in_s = Some(30);
-        r.e.on_msg(Msg::Snapshot(Box::new(s)));
-        let left = r.e.lock().retry_at.unwrap() - Instant::now();
-        assert!(
-            left > Duration::from_secs(25) && left <= Duration::from_secs(30),
-            "{left:?}"
-        );
-        r.load(vec![]);
-        assert!(r.e.lock().retry_at.is_none());
-    }
-
-    #[test]
     fn a_reload_during_a_load_waits_for_it() {
         let r = rig("pending");
         r.e.lock().loading = true;
@@ -1514,53 +1488,6 @@ pub mod tests {
         .unwrap();
         assert!(r.e.lock().pending.is_some());
         assert!(r.rx.try_recv().is_err(), "no second load started");
-    }
-
-    #[test]
-    fn tracker_events_count_when_their_signature_moved() {
-        use crate::signature::Touched;
-        let r = rig("sigs");
-        let dirs: Vec<PathBuf> = ["one", "two"].iter().map(|n| r.sc.0.join(n)).collect();
-        let mut snap = r.snap(vec![]);
-        snap.contexts.clear();
-        for (d, name) in dirs.iter().zip(["one", "two"]) {
-            std::fs::create_dir_all(d).unwrap();
-            std::fs::write(d.join("manifest"), "root-a").unwrap();
-            let mut c = crate::app::tests::ctx(name);
-            c.tracker_dir = Some(d.clone());
-            let sig = r.e.0.loader.signer.signature(d).unwrap();
-            let sigs = &r.e.0.loader.sigs;
-            sigs.lock().unwrap().insert(name.into(), sig);
-            snap.contexts.push(c);
-        }
-        let event = |d: &PathBuf| {
-            r.e.lock().last_sig_check = None;
-            r.e.on_msg(Msg::Change(Change::Tasks {
-                dir: d.clone(),
-                touched: Touched::Paths(vec![d.canonicalize().unwrap().join("manifest")]),
-            }));
-            r.e.check_sigs();
-            r.e.lock().pending.take().is_some()
-        };
-        std::fs::write(dirs[0].join("manifest"), "root-b").unwrap();
-        assert!(!event(&dirs[0]), "nothing to compare before the first view");
-        r.e.on_msg(Msg::Snapshot(Box::new(snap)));
-        r.e.lock().watched = dirs.iter().cloned().collect();
-        r.e.lock().last_sig_check = Some(Instant::now());
-        r.e.check_sigs();
-        assert!(r.e.lock().pending.take().is_none(), "at most every 500 ms");
-        r.e.lock().last_sig_check = None;
-        r.e.check_sigs();
-        assert!(r.e.lock().pending.take().is_some(), "the event was kept");
-        std::fs::write(dirs[0].join("manifest"), "root-a").unwrap();
-        assert!(!event(&dirs[0]), "back to what was read");
-        // Two's write is told by two's events, unless two is not watched.
-        std::fs::write(dirs[1].join("manifest"), "root-b").unwrap();
-        assert!(!event(&dirs[0]));
-        r.e.lock().watched.remove(&dirs[1]);
-        assert!(event(&dirs[0]));
-        r.e.lock().watched.insert(dirs[1].clone());
-        assert!(event(&dirs[1]));
     }
 
     #[test]

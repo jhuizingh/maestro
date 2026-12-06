@@ -311,7 +311,7 @@ pub fn task_decisions(task: &Task) -> Vec<Decision> {
         None if out.is_empty() => out.push(Decision {
             text: match task.decisions {
                 Some(_) => "(labelled needs-decision; no open decision)".into(),
-                None => "(labelled needs-decision; decisions could not be read)".into(),
+                None => "(labelled needs-decision; decisions not read yet)".into(),
             },
             ..Default::default()
         }),
@@ -587,7 +587,7 @@ mod tests {
         // Unread decisions and no legacy note: the label alone still shows.
         t.notes.clear();
         t.decisions = None;
-        assert!(task_decisions(&t)[0].text.contains("could not be read"));
+        assert!(task_decisions(&t)[0].text.contains("not read yet"));
         t.labels.clear();
         assert!(task_decisions(&t).is_empty());
     }

@@ -65,10 +65,8 @@
         },
         "me": "me",
         "name": "work",
-        "stale": {
-          "as_of": "2026-01-02T03:04:05Z",
-          "error": "timed out"
-        }
+        "observed_at": "2026-01-02T03:04:05Z",
+        "stale": null
       }
     ],
     "decisions": [
@@ -203,6 +201,13 @@
         "last_change": "2026-01-02T03:04:05Z",
         "mine": true,
         "needs_you": true,
+        "observed": {
+          "branches": "2026-01-02T03:04:05Z",
+          "decisions": "2026-01-02T03:04:05Z",
+          "pr": "2026-01-02T03:04:05Z",
+          "review": "2026-01-02T03:04:05Z",
+          "tracker": "2026-01-02T03:04:05Z"
+        },
         "parent": "work-0",
         "pin_rank": 0,
         "pins": {
@@ -375,6 +380,13 @@
       "last_change": "2026-01-02T03:04:05Z",
       "mine": true,
       "needs_you": true,
+      "observed": {
+        "branches": "2026-01-02T03:04:05Z",
+        "decisions": "2026-01-02T03:04:05Z",
+        "pr": "2026-01-02T03:04:05Z",
+        "review": "2026-01-02T03:04:05Z",
+        "tracker": "2026-01-02T03:04:05Z"
+      },
       "parent": "work-0",
       "pin_rank": 0,
       "pins": {

@@ -81,7 +81,9 @@ fn contexts(s: &Snapshot, tasks: &[api::Task], sessions: &[api::Session]) -> Vec
         api::Context {
             name: name.into(),
             me: s.me.get(name).cloned(),
-            stale: s.tracker_stale.get(name).map(stale),
+            // The state files are what baton last observed: their age, not a failed read.
+            stale: None,
+            observed_at: s.observed.get(name).cloned().flatten(),
             counts: api::Counts {
                 shown: ours().count(),
                 mine: ours().filter(|t| t.mine).count(),
@@ -259,11 +261,18 @@ pub fn task(t: &JoinedTask, ctx: Option<&Context>, me: Option<&str>, rank: usize
                 summary: p.checks.summary(),
             },
         }),
-        pr_error: t.pr_error.clone(),
-        pr_stale: t.pr_stale.as_ref().map(stale),
+        pr_error: None,
+        pr_stale: None,
         review_waiting: t.review_waiting.clone(),
         review_unknown: t.review_unknown.clone(),
-        review_stale: t.review_stale.as_ref().map(stale),
+        review_stale: None,
+        observed: api::Observed {
+            tracker: t.observed.tracker.clone(),
+            decisions: t.observed.decisions.clone(),
+            branches: t.observed.branches.clone(),
+            pr: t.observed.pr.clone(),
+            review: t.observed.review.clone(),
+        },
         last_change: t.last_change.clone(),
     }
 }

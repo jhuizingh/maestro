@@ -1,108 +1,94 @@
-//! File watching (kqueue/FSEvents via `notify`): tracker dirs and baton's state directory.
+//! File watching (kqueue/FSEvents via `notify`): baton's state directory, every context in it.
 use crate::log;
-use crate::signature::{Touched, noise};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Change {
-    /// Something in the tracker directory `dir` (as given to `start`).
-    Tasks { dir: PathBuf, touched: Touched },
-    /// Something in baton's state directory.
+    /// A task file or a `context.json`: what baton knows of the tracker and the forge.
+    Tasks,
+    /// A session file or an event log.
     Sessions,
 }
 
-/// What an event in a tracker directory means; `root` is its canonical path. Events that only
-/// name files the write signature skips mean nothing.
-fn tasks(ev: Event, dir: &Path, root: &Path) -> Option<Change> {
+/// What an event in the state directory means. Only `.json` and `.jsonl` files (and the
+/// directories) count, never a dot name (temporary files and locks). An event naming a task
+/// file or a `context.json` is a task change; one that cannot say what it names is both.
+fn classify(ev: Event, root: &Path) -> Vec<Change> {
     if matches!(ev.kind, EventKind::Access(_)) {
-        return None;
+        return vec![];
     }
-    let touched = if ev.need_rescan() || ev.paths.is_empty() {
-        Touched::Unknown
-    } else {
-        let skip = |p: &PathBuf| p.strip_prefix(root).is_ok_and(noise);
-        let v: Vec<PathBuf> = ev.paths.into_iter().filter(|p| !skip(p)).collect();
-        if v.is_empty() {
-            return None;
+    if ev.need_rescan() || ev.paths.is_empty() {
+        return vec![Change::Tasks, Change::Sessions];
+    }
+    let dot = |p: &Path| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with('.'))
+    };
+    let (mut tasks, mut sessions) = (false, false);
+    for p in &ev.paths {
+        let rel = p.strip_prefix(root).unwrap_or(p);
+        let json = p.extension().is_some_and(|x| x == "json" || x == "jsonl");
+        if p == root || (!json && !dot(p) && rel.components().count() <= 2) {
+            // The root, a context's directory or one of its subdirectories.
+            tasks = true;
+            sessions = true;
+            continue;
         }
-        Touched::Paths(v)
-    };
-    Some(Change::Tasks {
-        dir: dir.to_path_buf(),
-        touched,
-    })
-}
-
-/// As `tasks`, for the state directory: only its `.json` and `.jsonl` files (and the
-/// directory itself) count, never a dot name (temporary files and locks).
-fn sessions(ev: Event, root: &Path) -> Option<Change> {
-    let counts = |p: &PathBuf| {
-        p == root
-            || (p.extension().is_some_and(|x| x == "json" || x == "jsonl")
-                && !p
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with('.')))
-    };
-    let named = ev.need_rescan() || ev.paths.is_empty() || ev.paths.iter().any(counts);
-    (named && !matches!(ev.kind, EventKind::Access(_))).then_some(Change::Sessions)
+        if !json || dot(p) {
+            continue;
+        }
+        let task = rel
+            .components()
+            .nth(1)
+            .is_some_and(|c| c.as_os_str() == "tasks")
+            || p.file_name().is_some_and(|n| n == "context.json");
+        if task {
+            tasks = true;
+        } else {
+            sessions = true;
+        }
+    }
+    let mut v = vec![];
+    if tasks {
+        v.push(Change::Tasks);
+    }
+    if sessions {
+        v.push(Change::Sessions);
+    }
+    v
 }
 
 /// Keep it for as long as events are wanted.
 #[derive(Default)]
 pub struct Watching {
     _watchers: Vec<notify::RecommendedWatcher>,
-    /// The tracker directories really watched.
-    pub trackers: HashSet<PathBuf>,
 }
 
 /// Watch the state directory, every context in it, as one tree.
 pub fn start_state(root: &Path, tx: Sender<Change>) -> Watching {
-    watch(vec![], Some(root.to_path_buf()), tx)
-}
-
-pub fn start(trackers: Vec<PathBuf>, tx: Sender<Change>) -> Watching {
-    watch(trackers, None, tx)
-}
-
-fn watch(trackers: Vec<PathBuf>, state: Option<PathBuf>, tx: Sender<Change>) -> Watching {
     let mut out = Watching::default();
-    let mut add = |path: PathBuf, tracker: bool, mode: RecursiveMode| {
-        let tx = tx.clone();
-        // Events name canonical paths; watching one makes that so on every platform.
-        let root = path.canonicalize().unwrap_or_else(|_| path.clone());
-        let (dir, at) = (path.clone(), root.clone());
-        let w = notify::recommended_watcher(move |r: notify::Result<Event>| {
-            let c = match r {
-                Ok(ev) if tracker => tasks(ev, &dir, &at),
-                Ok(ev) => sessions(ev, &at),
-                Err(_) => None,
-            };
-            if let Some(c) = c {
+    if !root.exists() {
+        return out;
+    }
+    // Events name canonical paths; watching one makes that so on every platform.
+    let at: PathBuf = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let base = at.clone();
+    let w = notify::recommended_watcher(move |r: notify::Result<Event>| {
+        if let Ok(ev) = r {
+            for c in classify(ev, &base) {
                 let _ = tx.send(c);
             }
-        });
-        match w {
-            Ok(mut w) => match w.watch(&root, mode) {
-                Ok(()) => {
-                    out._watchers.push(w);
-                    if tracker {
-                        out.trackers.insert(path);
-                    }
-                }
-                Err(e) => log::warn(format!("watch {}: {e}", path.display())),
-            },
-            Err(e) => log::warn(format!("watcher: {e}")),
         }
-    };
-    for t in trackers.into_iter().filter(|p| p.exists()) {
-        add(t, true, RecursiveMode::Recursive);
-    }
-    if let Some(d) = state.filter(|d| d.exists()) {
-        add(d, false, RecursiveMode::Recursive);
+    });
+    match w {
+        Ok(mut w) => match w.watch(&at, RecursiveMode::Recursive) {
+            Ok(()) => out._watchers.push(w),
+            Err(e) => log::warn(format!("watch {}: {e}", root.display())),
+        },
+        Err(e) => log::warn(format!("watcher: {e}")),
     }
     out
 }
@@ -118,53 +104,31 @@ mod tests {
         e
     }
 
-    fn touched(e: Event) -> Option<Touched> {
-        match tasks(e, Path::new("/link"), Path::new("/t")) {
-            Some(Change::Tasks { dir, touched }) => {
-                assert_eq!(dir, Path::new("/link"), "named as the context names it");
-                Some(touched)
-            }
-            _ => None,
-        }
-    }
-
     #[test]
-    fn tracker_events() {
-        let paths = |v: &[&str]| Some(Touched::Paths(v.iter().map(PathBuf::from).collect()));
+    fn state_events() {
+        let root = Path::new("/s");
+        let got = |e| classify(e, root);
+        let (t, s) = (Change::Tasks, Change::Sessions);
+        assert_eq!(got(ev(&["/s/work/sessions/a.json"])), [s]);
+        assert_eq!(got(ev(&["/s/work/events/l.jsonl"])), [s]);
+        assert_eq!(got(ev(&["/s/work/tasks/wk-1.json"])), [t]);
+        assert_eq!(got(ev(&["/s/work/context.json"])), [t]);
         assert_eq!(
-            touched(ev(&["/t/noms/manifest"])),
-            paths(&["/t/noms/manifest"])
+            got(ev(&[
+                "/s/work/tasks/.wk-1.json.tmp.1.2",
+                "/s/work/sessions/a.json"
+            ])),
+            [s]
         );
-        assert_eq!(touched(ev(&["/t"])), paths(&["/t"]));
-        for p in ["/t/last-touched", "/t/a/LOCK", "/t/x.lock", "/t/a/temptf/m"] {
-            assert_eq!(touched(ev(&[p])), None, "{p}");
-        }
-        assert_eq!(touched(ev(&["/t/a/LOCK", "/t/b"])), paths(&["/t/b"]));
-        assert_eq!(touched(ev(&[])), Some(Touched::Unknown));
+        assert!(got(ev(&["/s/work/tasks/.wk-1.json.lock"])).is_empty());
+        assert!(got(ev(&["/s/work/.refresh.log"])).is_empty());
+        assert_eq!(got(ev(&["/s"])), [t, s]);
+        assert_eq!(got(ev(&["/s/work/tasks"])), [t, s]);
+        assert_eq!(got(ev(&[])), [t, s]);
         let dropped = Event::new(EventKind::Other).set_flag(Flag::Rescan);
-        assert_eq!(touched(dropped), Some(Touched::Unknown));
-        let mut read = ev(&["/t/b"]);
+        assert_eq!(got(dropped), [t, s]);
+        let mut read = ev(&["/s/work/tasks/wk-1.json"]);
         read.kind = EventKind::Access(AccessKind::Any);
-        assert_eq!(touched(read), None);
-    }
-
-    #[test]
-    fn session_events() {
-        let root = Path::new("/s/sessions");
-        let hit = |e| sessions(e, root).is_some();
-        assert!(hit(ev(&["/s/sessions/a.json"])));
-        assert!(hit(ev(&["/s/sessions/.a.tmp", "/s/sessions/a.json"])));
-        assert!(hit(ev(&["/s/sessions"])));
-        assert!(hit(ev(&[])));
-        assert!(hit(Event::new(EventKind::Other).set_flag(Flag::Rescan)));
-        assert!(!hit(ev(&["/s/sessions/.a.json.tmp"])));
-        assert!(
-            !hit(ev(&["/s/sessions/.a.json"])),
-            "a lock or temporary file"
-        );
-        assert!(hit(ev(&["/s/events/l.jsonl"])));
-        let mut read = ev(&["/s/sessions/a.json"]);
-        read.kind = EventKind::Access(AccessKind::Any);
-        assert!(!hit(read));
+        assert!(got(read).is_empty());
     }
 }

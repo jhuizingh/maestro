@@ -86,7 +86,7 @@ could not tell who you are on the tracker, fermata shows everyone, saying so in 
 
 | Where | Keys |
 |---|---|
-| Everywhere | `t` tasks · `d` decisions · `s` sessions · `H` health (also when the header shows `⚠ N sources degraded`) · `?` help · `R` full reload · `m` mouse capture (off by default) · `Esc`/`q` back · `q` quit (top views) |
+| Everywhere | `t` tasks · `d` decisions · `s` sessions · `H` health (also when the header shows `⚠ N sources degraded`) · `?` help · `R` ask baton to refresh everything · `m` mouse capture (off by default) · `Esc`/`q` back · `q` quit (top views) |
 | Tasks, Detail, Decisions, Sessions | `M` all contexts ↔ one context · `C` pick the context · `[`/`]` previous/next context |
 | Context picker | `j`/`k` · `Enter` show only that context · `Esc` back |
 | Tasks, Detail | `u` mine ↔ everyone. Mine (the default) is tasks assigned to you, unassigned ones, and anything waiting on you; the header says how many it hides |

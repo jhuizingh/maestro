@@ -210,6 +210,33 @@ pub struct Checks {
     pub failing: Vec<String>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub pending: Vec<String>,
+    /// One per check, its latest run, oldest first (forge.md, `checks.runs`). Empty when the
+    /// forge gave none.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub runs: Vec<Run>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One check's latest run: `state` `passing`, `failing` or `pending`; `url` its page, if any.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Run {
+    pub name: String,
+    pub state: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// Whether a review task is waiting on you (state.md, the task file's `review`): `pending` is
+/// `yes`, `no` or `unknown`, as `pr-review.sh rank` answers, with its reason.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Review {
+    pub pending: String,
+    #[serde(default)]
+    pub why: Option<String>,
+    pub observed_at: String,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -242,8 +269,8 @@ pub struct ObservedChange {
     pub extra: Map<String, Value>,
 }
 
-/// The change object's fields the task file keeps; the rest (head, base, runs, latest reviews,
-/// edits) are the forge's to answer when asked.
+/// The change object's fields the task file keeps; the rest (head, base, latest reviews, edits)
+/// are the forge's to answer when asked.
 const CHANGE_KEPT: &[&str] = &[
     "forge",
     "repo",
@@ -268,9 +295,6 @@ impl ObservedChange {
             .iter()
             .filter_map(|k| m.get(*k).map(|v| ((*k).to_string(), v.clone())))
             .collect();
-        if let Some(Value::Object(c)) = kept.get_mut("checks") {
-            c.remove("runs");
-        }
         kept.insert("observed_at".into(), Value::String(observed_at.into()));
         serde_json::from_value(Value::Object(kept)).map_err(|e| format!("change object: {e}"))
     }
@@ -571,7 +595,7 @@ mod tests {
             "title": "t", "state": "open", "draft": false, "merged_at": null, "mergeable": "yes",
             "head": {"ref": "wk-1-x"},
             "checks": {"state": "failing", "failing": ["test"], "pending": [],
-                       "runs": [{"name": "test"}]},
+                       "runs": [{"name": "test", "state": "failing", "url": null}]},
             "review_decision": "review_required", "review_requests": ["pat"],
             "latest_reviews": []
         });
@@ -582,7 +606,7 @@ mod tests {
         for gone in ["title", "head", "latest_reviews"] {
             assert!(v.get(gone).is_none(), "{gone}");
         }
-        assert!(v["checks"].get("runs").is_none());
+        assert_eq!(v["checks"]["runs"][0]["name"], "test", "runs are kept");
         o.items[0].change = Some(c);
         let v = serde_json::to_value(&o).unwrap();
         assert_eq!(v["items"][0]["change"]["number"], 91);
