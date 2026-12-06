@@ -721,9 +721,12 @@ Refinements made while building M1–M4. These are the current behaviour.
 - **Contexts** are the registry's workspaces (their `context.yaml` gives the name, `home` and
   member repos; `fermata.yaml` the adapter), together with every context baton's state directory
   holds.
-- **baton's frontend interface.** fermata asks `frontend.sh version` once (and again on `R`) and
-  needs interface 1; another number, or no baton, is an error line and a degraded `baton
-  frontend` health row, while the files are still shown.
+- **baton's frontend interface.** fermata asks `frontend.sh version` once per baton (and again on
+  `R`) and needs interface 1; another number, or no baton, is an error line and a degraded `baton
+  frontend` health row, while the files are still shown. Every other verb (`refresh`, `note`,
+  `reply`, `decide`, `resolve`, `resume-argv`, `session-names`) goes through `baton::call`, which
+  refuses with that same message until the cached answer is interface 1; a `version` call that
+  failed outright is not cached, so the next call asks again.
 - **Notes** arrive as one text blob. An entry starts at a line shaped like `WORD (…):` or
   `WORD:`; other lines continue the previous entry. Stamps are usually date-only; in the timeline
   a date-only note sorts at the end of its day, capped at the task's `updated_at`. A hand-typed

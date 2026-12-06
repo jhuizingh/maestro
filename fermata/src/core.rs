@@ -331,7 +331,7 @@ impl Loader {
         if force || v.is_none() {
             let r = match &self.baton {
                 None => Err("baton not found".to_string()),
-                Some(b) => baton::version(b).map_err(|e| format!("{e:#}")),
+                Some(b) => baton::checked(b, force).map_err(|e| format!("{e:#}")),
             };
             self.health.record("", Source::Frontend, "version", &r);
             *v = Some(r);
