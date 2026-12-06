@@ -469,7 +469,7 @@ pub fn sync_real(store: &Store, wait: bool) -> Result<Vec<String>> {
         return Ok(vec![]);
     }
     let baton = crate::baton::locate_baton().context("baton not found")?;
-    crate::baton::version(&baton)?;
+    crate::baton::checked(&baton, false)?;
     let root = crate::state::root();
     sync(
         store,

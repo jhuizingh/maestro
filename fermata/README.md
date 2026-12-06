@@ -79,7 +79,8 @@ form). Updating baton does not rebuild fermata, so update both together. fermata
 numbers against the baton it finds: the state directory's `schema` (it skips files of a newer
 schema and reports them) and `frontend.sh version` at startup (against an interface number it
 was not built for it reports an error naming the baton it found and the number it needs, and a
-degraded `baton frontend` health row; it still shows the files but will not ask baton for a refresh).
+degraded `baton frontend` health row; it still shows the files but calls no other `frontend.sh`
+verb: no refresh, no notes, replies or decisions, and no resuming a session).
 Within one number, a newer baton only adds fields, which an older fermata ignores. When baton
 could not tell who you are on the tracker, fermata shows everyone, saying so in the header.
 

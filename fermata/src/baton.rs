@@ -4,7 +4,9 @@
 //! that reopens a session. fermata never runs the tracker, the forge or an agent's own CLI.
 use crate::util::{CmdOutput, run_cmd};
 use anyhow::{Result, bail};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 const FRONTEND_TIMEOUT: Duration = Duration::from_secs(20);
@@ -95,9 +97,15 @@ fn newest_cached(dir: &Path) -> Option<PathBuf> {
     v.pop()
 }
 
-/// `frontend.sh [--context <name>] <args>`, run from a neutral directory. Exit 3 reads as "not
-/// found", 4 as "unsupported verb", 5 as "no such context"; anything else carries stderr.
+/// `frontend.sh [--context <name>] <args>`, run from a neutral directory, and refused unless
+/// that baton's interface number is the one fermata was written for (`checked`). Exit 3 reads
+/// as "not found", 4 as "unsupported verb", 5 as "no such context"; anything else carries stderr.
 pub fn call(baton: &Path, context: Option<&str>, args: &[&str]) -> Result<CmdOutput> {
+    checked(baton, false)?;
+    raw_call(baton, context, args)
+}
+
+fn raw_call(baton: &Path, context: Option<&str>, args: &[&str]) -> Result<CmdOutput> {
     let mut a = vec![
         baton
             .join("scripts/frontend.sh")
@@ -137,15 +145,41 @@ pub struct Version {
     pub verbs: Vec<String>,
 }
 
-/// `frontend.sh version`, refused unless its interface number is the one fermata was written for.
-pub fn version(baton: &Path) -> Result<Version> {
-    let out = call(baton, None, &["version"])?;
-    check_version(baton, &out.stdout)
+/// What each baton's `frontend.sh version` answered, kept for the life of the process. A call
+/// that failed outright is not kept, so it is asked again next time.
+static VERSIONS: Mutex<Option<HashMap<PathBuf, Version>>> = Mutex::new(None);
+
+/// `frontend.sh version`, asked once per baton (again when `force`), refused unless its
+/// interface number is the one fermata was written for. Every other verb is gated on it.
+pub fn checked(baton: &Path, force: bool) -> Result<Version> {
+    let known = (!force)
+        .then(|| VERSIONS.lock().unwrap().as_ref()?.get(baton).cloned())
+        .flatten();
+    let v = match known {
+        Some(v) => v,
+        None => {
+            let out = raw_call(baton, None, &["version"])?;
+            let v = parse_version(&out.stdout)?;
+            let mut m = VERSIONS.lock().unwrap();
+            m.get_or_insert_with(HashMap::new)
+                .insert(baton.to_path_buf(), v.clone());
+            v
+        }
+    };
+    require(baton, v)
 }
 
+fn parse_version(json: &str) -> Result<Version> {
+    serde_json::from_str(json.trim())
+        .map_err(|e| anyhow::anyhow!("frontend.sh version: bad JSON: {e}"))
+}
+
+#[cfg(test)]
 fn check_version(baton: &Path, json: &str) -> Result<Version> {
-    let v: Version = serde_json::from_str(json.trim())
-        .map_err(|e| anyhow::anyhow!("frontend.sh version: bad JSON: {e}"))?;
+    require(baton, parse_version(json)?)
+}
+
+fn require(baton: &Path, v: Version) -> Result<Version> {
     if v.frontend != FRONTEND {
         bail!(
             "baton {} at {} speaks frontend interface {}; this fermata needs {FRONTEND}",
@@ -330,6 +364,72 @@ mod tests {
         let e = check_version(b, r#"{"frontend":2,"baton":"9.0.0"}"#).unwrap_err();
         assert!(e.to_string().contains("needs 1"), "{e}");
         assert!(check_version(b, "nope").is_err());
+    }
+
+    /// A fake baton whose `frontend.sh` logs each verb and reports interface `n`.
+    fn fake_baton(tag: &str, n: u64) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("fermata-gate-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("scripts")).unwrap();
+        let sh = format!(
+            "[ \"$1\" = --context ] && shift 2\necho \"$1\" >>'{log}'\n\
+             [ \"$1\" = version ] && echo '{{\"frontend\":{n},\"baton\":\"9.9.9\"}}'\n\
+             [ \"$1\" = session-names ] && echo '{{\"names\":[\"s-1\"]}}'\nexit 0\n",
+            log = d.join("log").display()
+        );
+        std::fs::write(d.join("scripts/frontend.sh"), sh).unwrap();
+        d
+    }
+
+    fn logged(d: &Path) -> Vec<String> {
+        let s = std::fs::read_to_string(d.join("log")).unwrap_or_default();
+        s.lines().map(String::from).collect()
+    }
+
+    #[test]
+    fn every_verb_is_refused_against_another_interface() {
+        let b = fake_baton("other", FRONTEND + 1);
+        let f = ShellFrontend::new(&b, "work");
+        let d = NewDecision {
+            id: "d1",
+            question: "q",
+            options: &[],
+            rec: None,
+            by: "session",
+        };
+        let errs = [
+            f.note("t-1", "hi").unwrap_err(),
+            f.reply("t-1", "d1", "answer", "yes").unwrap_err(),
+            f.decide("t-1", &d).unwrap_err(),
+            f.resolve("t-1", "d1", "yes", "user").unwrap_err(),
+            refresh(&b, "work", None).unwrap_err(),
+            resume_command(&b, Some("work"), "claude", "s", "/w").unwrap_err(),
+        ];
+        for e in &errs {
+            assert!(e.to_string().contains("needs 1"), "{e}");
+        }
+        assert!(session_names(&b, "/w").is_empty());
+        assert_eq!(
+            logged(&b),
+            vec!["version"],
+            "asked once, nothing else called"
+        );
+        assert!(checked(&b, true).is_err());
+        assert_eq!(
+            logged(&b),
+            vec!["version", "version"],
+            "a forced check asks again"
+        );
+        std::fs::remove_dir_all(&b).unwrap();
+    }
+
+    #[test]
+    fn the_right_interface_lets_verbs_through() {
+        let b = fake_baton("same", FRONTEND);
+        let f = ShellFrontend::new(&b, "work");
+        f.note("t-1", "hi").unwrap();
+        assert_eq!(session_names(&b, "/w"), vec!["s-1"]);
+        assert_eq!(logged(&b), vec!["version", "note", "session-names"]);
+        std::fs::remove_dir_all(&b).unwrap();
     }
 
     #[test]
