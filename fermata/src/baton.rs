@@ -238,28 +238,6 @@ pub fn resume_command(
     Ok(line.to_string())
 }
 
-/// The tmux session names baton gives the task in `worktree` (current, then legacy), from
-/// `frontend.sh session-names`. Empty when it is not a baton worktree.
-pub fn session_names(baton: &Path, worktree: &str) -> Vec<String> {
-    match call(baton, None, &["session-names", "--worktree", worktree]) {
-        Ok(o) => parse_session_names(&o.stdout),
-        Err(_) => vec![],
-    }
-}
-
-fn parse_session_names(json: &str) -> Vec<String> {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
-        return vec![];
-    };
-    v.get("names")
-        .and_then(|n| n.as_array())
-        .into_iter()
-        .flatten()
-        .filter_map(|n| n.as_str().filter(|s| !s.is_empty()))
-        .map(String::from)
-        .collect()
-}
-
 /// A decision to pose.
 pub struct NewDecision<'a> {
     /// `d` + hex, minted by the caller so that a repeated try cannot pose it twice.
@@ -349,14 +327,6 @@ mod tests {
     }
 
     #[test]
-    fn session_names_current_then_legacy() {
-        let j = r#"{"names":["slug-x-1","","baton-x-1-slug"]}"#;
-        assert_eq!(parse_session_names(j), vec!["slug-x-1", "baton-x-1-slug"]);
-        assert_eq!(parse_session_names(r#"{"names":[]}"#), Vec::<String>::new());
-        assert!(parse_session_names("not json").is_empty());
-    }
-
-    #[test]
     fn the_interface_number_is_checked() {
         let b = Path::new("/b");
         let v = check_version(b, r#"{"frontend":1,"baton":"0.50.0","verbs":["version"]}"#);
@@ -373,7 +343,7 @@ mod tests {
         let sh = format!(
             "[ \"$1\" = --context ] && shift 2\necho \"$1\" >>'{log}'\n\
              [ \"$1\" = version ] && echo '{{\"frontend\":{n},\"baton\":\"9.9.9\"}}'\n\
-             [ \"$1\" = session-names ] && echo '{{\"names\":[\"s-1\"]}}'\nexit 0\n",
+             exit 0\n",
             log = d.join("log").display()
         );
         std::fs::write(d.join("scripts/frontend.sh"), sh).unwrap();
@@ -407,7 +377,6 @@ mod tests {
         for e in &errs {
             assert!(e.to_string().contains("needs 1"), "{e}");
         }
-        assert!(session_names(&b, "/w").is_empty());
         assert_eq!(
             logged(&b),
             vec!["version"],
@@ -427,8 +396,8 @@ mod tests {
         let b = fake_baton("same", FRONTEND);
         let f = ShellFrontend::new(&b, "work");
         f.note("t-1", "hi").unwrap();
-        assert_eq!(session_names(&b, "/w"), vec!["s-1"]);
-        assert_eq!(logged(&b), vec!["version", "note", "session-names"]);
+        f.note("t-2", "again").unwrap();
+        assert_eq!(logged(&b), vec!["version", "note", "note"]);
         std::fs::remove_dir_all(&b).unwrap();
     }
 

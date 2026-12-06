@@ -3,13 +3,10 @@
 use crate::actions::tmux;
 use crate::api::Pane;
 use anyhow::{Result, bail};
-use std::path::PathBuf;
 
 pub trait Terminal: Send + Sync {
     /// Switch the client to a pane id (`%NN`) or a session (`=name`).
     fn switch_client(&self, target: &str) -> Result<()>;
-    /// A tmux session with exactly this name exists.
-    fn has_session(&self, name: &str) -> bool;
     fn new_window(&self, dir: &str) -> Result<()>;
     fn open_url(&self, url: &str) -> Result<()>;
 }
@@ -26,9 +23,6 @@ impl Terminal for Real {
         }
         tmux(&["switch-client", "-t", target]).map(|_| ())
     }
-    fn has_session(&self, name: &str) -> bool {
-        tmux(&["has-session", "-t", &format!("={name}")]).is_ok()
-    }
     fn new_window(&self, dir: &str) -> Result<()> {
         if self.dry_run {
             return Ok(());
@@ -40,12 +34,19 @@ impl Terminal for Real {
     }
 }
 
+/// Where `w` goes: the pane answers to the task are delivered to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Target {
+    pub pane: Pane,
+    /// The task's own session, not the orchestrator.
+    pub own: bool,
+}
+
 pub struct Desk {
     pub term: Box<dyn Terminal>,
     /// Running inside tmux, so `switch-client` has a client to move.
     pub in_tmux: bool,
     pub dry_run: bool,
-    baton: Option<PathBuf>,
 }
 
 impl Desk {
@@ -54,7 +55,6 @@ impl Desk {
             term: Box::new(Real { dry_run }),
             in_tmux: std::env::var_os("TMUX").is_some_and(|v| !v.is_empty()),
             dry_run,
-            baton: crate::baton::locate_baton(),
         }
     }
 
@@ -74,41 +74,19 @@ impl Desk {
         })
     }
 
-    /// tmux session names baton would give the worktree's task.
-    pub fn names(&self, worktree: Option<&str>) -> Vec<String> {
-        match (&self.baton, worktree) {
-            (Some(b), Some(w)) => crate::baton::session_names(b, w),
-            _ => vec![],
-        }
-    }
-
-    /// `w` on a task: its live Claude pane, else a tmux session named for the task, else a new
-    /// window in the worktree. Never the orchestrator: that is not the task's session.
-    /// `live` is the pane, or why there is none.
-    pub fn open_task(
-        &self,
-        live: Result<Pane, String>,
-        names: &[String],
-        worktree: Option<&str>,
-    ) -> String {
-        let why = match live {
-            Ok(p) => return self.jump(&p).unwrap_or_else(|e| format!("jump: {e}")),
-            Err(why) => why,
-        };
-        if let Some(n) = names.iter().find(|n| self.term.has_session(n)) {
-            return self
-                .switch(&format!("={n}"), &format!("session {n}"))
-                .unwrap_or_else(|e| format!("jump: {e}"));
-        }
-        let Some(w) = worktree else {
-            return format!("{why}; no worktree");
-        };
-        if !self.in_tmux {
-            return format!("{why}; not inside tmux, worktree is {w}");
-        }
-        match self.term.new_window(w) {
-            Ok(()) => format!("{why}; opened new window in {w}"),
-            Err(e) => format!("{why}; tmux: {e}"),
+    /// `w` on a task: the pane an answer to it would be delivered to — its own live Claude
+    /// pane, else the orchestrator's. Never a fresh window: `W` is that. `target` is the pane
+    /// and whether it is the task's own, or why there is none.
+    pub fn open_task(&self, target: Result<Target, String>) -> String {
+        match target {
+            Ok(Target { pane, own: true }) => {
+                self.jump(&pane).unwrap_or_else(|e| format!("jump: {e}"))
+            }
+            Ok(Target { pane, own: false }) => self
+                .switch(&pane.id, &format!("the orchestrator, {}", pane.label))
+                .map(|m| format!("no live session; {m}, where answers go"))
+                .unwrap_or_else(|e| format!("jump: {e}")),
+            Err(why) => format!("{why}; W opens a new window"),
         }
     }
 
@@ -137,7 +115,6 @@ pub mod tests {
     /// Records what would have moved, in order.
     struct Fake {
         calls: Calls,
-        sessions: Vec<String>,
     }
 
     impl Fake {
@@ -151,9 +128,6 @@ pub mod tests {
         fn switch_client(&self, t: &str) -> Result<()> {
             self.call(format!("switch-client {t}"))
         }
-        fn has_session(&self, name: &str) -> bool {
-            self.sessions.iter().any(|s| s == name)
-        }
         fn new_window(&self, d: &str) -> Result<()> {
             self.call(format!("new-window {d}"))
         }
@@ -162,70 +136,67 @@ pub mod tests {
         }
     }
 
-    pub fn fake(sessions: &[&str], in_tmux: bool) -> (Desk, Calls) {
+    pub fn fake(in_tmux: bool) -> (Desk, Calls) {
         let calls = Calls::default();
         let d = Desk {
             term: Box::new(Fake {
                 calls: calls.clone(),
-                sessions: names(sessions),
             }),
             in_tmux,
             dry_run: false,
-            baton: None,
         };
         (d, calls)
     }
 
-    fn names(n: &[&str]) -> Vec<String> {
-        n.iter().map(|s| s.to_string()).collect()
-    }
-
-    fn pane() -> Result<Pane, String> {
-        Ok(Pane {
-            id: "%1".into(),
-            label: "a:1.1".into(),
+    fn target(id: &str, label: &str, own: bool) -> Result<Target, String> {
+        Ok(Target {
+            pane: Pane {
+                id: id.into(),
+                label: label.into(),
+            },
+            own,
         })
-    }
-
-    fn none() -> Result<Pane, String> {
-        Err("no live session".into())
     }
 
     #[test]
     fn w_jumps_to_the_live_session_pane() {
-        let (d, calls) = fake(&["a-ctx-1"], true);
-        let m = d.open_task(pane(), &names(&["a-ctx-1"]), Some("/wt/a"));
+        let (d, calls) = fake(true);
+        let m = d.open_task(target("%1", "a:1.1", true));
         assert_eq!(m, "jumped to a:1.1");
         assert_eq!(*calls.lock().unwrap(), vec!["switch-client %1"]);
     }
 
+    /// The bug this guards: `w` on a task with no session opened an empty window, while an
+    /// answer to it went to the orchestrator.
     #[test]
-    fn w_without_a_session_opens_a_window() {
-        let (d, calls) = fake(&[], true);
-        let m = d.open_task(none(), &[], Some("/wt/b"));
-        assert_eq!(m, "no live session; opened new window in /wt/b");
-        assert_eq!(*calls.lock().unwrap(), vec!["new-window /wt/b"]);
+    fn w_without_a_session_goes_where_answers_go() {
+        let (d, calls) = fake(true);
+        let m = d.open_task(target("%9", "jbh-home:1.1", false));
         assert_eq!(
-            d.open_task(none(), &[], None),
-            "no live session; no worktree"
+            m,
+            "no live session; jumped to the orchestrator, jbh-home:1.1, where answers go"
         );
+        assert_eq!(*calls.lock().unwrap(), vec!["switch-client %9"]);
     }
 
     #[test]
-    fn w_falls_back_to_the_task_named_tmux_session() {
-        let (d, calls) = fake(&["legacy-b"], true);
-        let m = d.open_task(none(), &names(&["b-ctx-2", "legacy-b"]), Some("/wt/b"));
-        assert_eq!(m, "jumped to session legacy-b");
-        assert_eq!(*calls.lock().unwrap(), vec!["switch-client =legacy-b"]);
+    fn w_with_nowhere_to_go_opens_nothing() {
+        let (d, calls) = fake(true);
+        let m = d.open_task(Err("no live session and no orchestrator".into()));
+        assert_eq!(
+            m,
+            "no live session and no orchestrator; W opens a new window"
+        );
+        assert!(calls.lock().unwrap().is_empty());
     }
 
     #[test]
     fn w_outside_tmux_gives_an_attach_hint() {
-        let (d, calls) = fake(&[], false);
-        let m = d.open_task(pane(), &[], Some("/wt/a"));
+        let (d, calls) = fake(false);
+        let m = d.open_task(target("%1", "a:1.1", true));
         assert!(m.contains("tmux attach -t '%1'"), "{m}");
-        let m = d.open_task(none(), &[], Some("/wt/a"));
-        assert_eq!(m, "no live session; not inside tmux, worktree is /wt/a");
+        let m = d.open_task(target("%9", "o:1.1", false));
+        assert!(m.contains("tmux attach -t '%9'"), "{m}");
         assert!(calls.lock().unwrap().is_empty());
     }
 
@@ -241,31 +212,39 @@ pub mod tests {
             return;
         }
         let tag = std::process::id();
-        let (live, named) = (format!("fw-live-{tag}"), format!("fw-named-{tag}"));
+        let (live, home) = (format!("fw-live-{tag}"), format!("fw-home-{tag}"));
         let dir = std::env::temp_dir()
             .to_string_lossy()
             .trim_end_matches('/')
             .to_string();
-        for n in [&live, &named] {
+        for n in [&live, &home] {
             tmux(&["new-session", "-d", "-s", n, "-c", &dir, "sleep 60"]).unwrap();
         }
-        let id = tmux(&["display", "-p", "-t", &format!("={live}:"), "#{pane_id}"]).unwrap();
+        let pane = |n: &str| {
+            let id = tmux(&["display", "-p", "-t", &format!("={n}:"), "#{pane_id}"]).unwrap();
+            Pane {
+                id: id.trim().into(),
+                label: n.into(),
+            }
+        };
         let client = || tmux(&["list-clients", "-F", "#{client_session}"]).unwrap();
         let d = Desk::new(false);
-        let p = Pane {
-            id: id.trim().into(),
-            label: live.clone(),
-        };
-        let m1 = d.open_task(Ok(p), &[], Some(&dir));
+        let m1 = d.open_task(Ok(Target {
+            pane: pane(&live),
+            own: true,
+        }));
         let c1 = client();
-        let m2 = d.open_task(none(), &names(&["fw-absent", &named]), Some(&dir));
+        let m2 = d.open_task(Ok(Target {
+            pane: pane(&home),
+            own: false,
+        }));
         let c2 = client();
-        for n in [&live, &named] {
+        for n in [&live, &home] {
             let _ = tmux(&["kill-session", "-t", &format!("={n}")]);
         }
         assert!(m1.starts_with("jumped to"), "{m1}");
         assert!(c1.contains(&live), "{c1}");
-        assert_eq!(m2, format!("jumped to session {named}"));
-        assert!(c2.contains(&named), "{c2}");
+        assert!(m2.contains("where answers go"), "{m2}");
+        assert!(c2.contains(&home), "{c2}");
     }
 }

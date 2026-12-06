@@ -60,8 +60,8 @@ from a tracker or a forge is in baton's state directory (schema 2, `references/s
 fermata reads nothing else of theirs: no `tracker.sh`, `forge.sh`, `pr-review.sh`, `bd` or
 `gh`, and no network. For anything else it calls `scripts/frontend.sh`, baton's frontend
 interface (`references/frontend.md`, interface 1): `refresh` to ask baton to read again, `reply`,
-`note`, `decide` and `resolve` to record what the user typed or a session asked, `resume-argv`
-and `session-names`. `baton/scripts/test-fermata-frontend.sh` fails CI on anything else. With the
+`note`, `decide` and `resolve` to record what the user typed or a session asked, and
+`resume-argv`. `baton/scripts/test-fermata-frontend.sh` fails CI on anything else. With the
 tracker or the network down, fermata shows the files as baton last wrote them, with their age.
 
 ## Information architecture
@@ -166,13 +166,13 @@ always starts on mine.
   - Header: ticket (key, title, status), epic, PR (state, review decision, checks).
   - Keys: `o` ticket, `e` epic, `p` PR, `c` failing or latest CI run, `w` go to the task's session,
     `W` open the worktree in a new tmux window.
-  - `w` (also on the Tasks and Decisions lists) switches the client to, in order: the task's live
-    Claude pane (the routing plan's `Session` route, found by process as under "Pane
-    resolution"; never the orchestrator); else a tmux session named for the task (`session_name`,
-    then the legacy name, both from `frontend.sh session-names --worktree`), which covers a Claude that
-    exited while its session is still up; else it opens a new window in the worktree and says
-    there was no live session. Outside tmux there is no client to move, so it shows the
-    `tmux attach -t …` command instead.
+  - `w` (also on the Tasks and Decisions lists) switches the client to the pane an answer to the
+    task would be delivered to now: it reads the task's `route` (the same routing plan delivery
+    uses) and resolves that session's pane as under "Pane resolution". So it is the task's live
+    Claude pane (`Session`), else the orchestrator's (`Orchestrator`, and the status line says
+    so), and `w` and delivery cannot disagree. With neither (`Note`) it opens nothing and says
+    there is nowhere to go; `W` is the explicit way to a fresh window. Outside tmux there is no
+    client to move, so it shows the `tmux attach -t …` command instead.
   - Body: every unresolved decision (id, question, options, recommendation, state and age, your
     pending question or answer); done / next; checklist. With several, `▶` marks the one input goes to.
   - Timeline: tracker notes, worker reports, session log lines (prompts, notifications, stops), newest first.
@@ -724,7 +724,7 @@ Refinements made while building M1–M4. These are the current behaviour.
 - **baton's frontend interface.** fermata asks `frontend.sh version` once per baton (and again on
   `R`) and needs interface 1; another number, or no baton, is an error line and a degraded `baton
   frontend` health row, while the files are still shown. Every other verb (`refresh`, `note`,
-  `reply`, `decide`, `resolve`, `resume-argv`, `session-names`) goes through `baton::call`, which
+  `reply`, `decide`, `resolve`, `resume-argv`) goes through `baton::call`, which
   refuses with that same message until the cached answer is interface 1; a `version` call that
   failed outright is not cached, so the next call asks again.
 - **Notes** arrive as one text blob. An entry starts at a line shaped like `WORD (…):` or
