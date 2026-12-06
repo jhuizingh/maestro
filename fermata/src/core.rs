@@ -166,7 +166,7 @@ pub fn branches_of(f: &baton_state::Task) -> Vec<Branch> {
         .iter()
         .flat_map(|b| &b.items)
         .map(|b| Branch {
-            repo: b.repo.clone(),
+            repo: b.repo.clone().unwrap_or_default(),
             branch: b.branch.clone(),
             worktree: b.worktree.clone(),
             status: b.status.clone(),

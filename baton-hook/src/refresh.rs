@@ -11,7 +11,8 @@
 //!     → {"fetch": [leaf, …]}     the tasks to read in full: active by the tracker, or with
 //!                                local work here (a task file with a `worktree`)
 //! baton-hook state refresh --context C [--task L] < bundle
-//!     → {"result": "refreshed", "tasks": n, "active": [leaf, …] | null, "dropped": [path, …]}
+//!     → {"result": "refreshed", "tasks": n, "active": [leaf, …] | null, "dropped": [path, …],
+//!        "problems": [{"leaf": "…", "part": "…", "error": "…"}, …]}
 //! ```
 //!
 //! The bundle:
@@ -49,7 +50,11 @@ pub fn plan(store: &Store, input: &Value) -> Result<Value, String> {
     let now = store.now();
     let mut fetch: Vec<String> = Vec::new();
     for t in &list {
-        let (id, tr) = listed(t, &now)?;
+        let Ok((id, tr)) = listed(t, &now)
+            .inspect_err(|e| eprintln!("baton-hook state refresh: list: {e} (skipped)"))
+        else {
+            continue;
+        };
         if tr.active() {
             fetch.push(id);
         }
@@ -75,84 +80,126 @@ pub fn apply(store: &Store, input: &Value, only: Option<&str>) -> Result<Value, 
         Some(_) => return Err("\"tasks\" is an array".into()),
     };
     // The tracker's view of every task: the list, then each full read over it.
+    // One task's bad part never stops the rest: it is skipped (the file keeps what it had),
+    // reported on stderr and listed in `problems`.
+    let mut problems: Vec<Value> = Vec::new();
     let mut seen: HashMap<String, TrackerTask> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
     for t in list.iter().flatten() {
-        let (id, tr) = listed(t, &now)?;
-        order.push(id.clone());
-        seen.insert(id, tr);
+        match listed(t, &now) {
+            Ok((id, tr)) => {
+                order.push(id.clone());
+                seen.insert(id, tr);
+            }
+            Err(e) => {
+                let id = t.get("id").and_then(Value::as_str).unwrap_or("?");
+                problem(&mut problems, id, "list", e);
+            }
+        }
     }
     let mut written = 0;
     for t in &tasks {
-        let leaf = t
+        let Some(leaf) = t
             .get("leaf")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
-            .ok_or("each task needs a \"leaf\"")?;
+        else {
+            problem(
+                &mut problems,
+                "?",
+                "leaf",
+                "a bundle task has no \"leaf\"".into(),
+            );
+            continue;
+        };
         if only.is_some_and(|o| o != leaf) {
             return Err(format!(
                 "--task {} was given, but the bundle has {leaf}",
                 only.unwrap()
             ));
         }
-        let tracker = match t.get("get") {
-            None | Some(Value::Null) => None,
-            Some(g) => Some(TrackerTask::from_get(g, &now).map_err(|e| format!("{leaf}: {e}"))?),
-        };
+        let tracker = keep(
+            &mut problems,
+            leaf,
+            "get",
+            match t.get("get") {
+                None | Some(Value::Null) => Ok(None),
+                Some(g) => TrackerTask::from_get(g, &now).map(Some),
+            },
+        );
         if let Some(tr) = &tracker {
             seen.insert(leaf.to_string(), tr.clone());
         }
-        let decisions = match t.get("decisions") {
-            None | Some(Value::Null) => None,
-            Some(d) => Some(Decision::observe(d, &now).map_err(|e| format!("{leaf}: {e}"))?),
-        };
-        let branches = match t.get("branches") {
-            None | Some(Value::Null) => None,
-            Some(b) => Some(BranchEntry::observe(b, &now).map_err(|e| format!("{leaf}: {e}"))?),
-        };
-        let review = match t.get("review") {
-            None | Some(Value::Null) => None,
-            Some(r) => Some(review(r, &now).map_err(|e| format!("{leaf}: {e}"))?),
-        };
-        let changes = changes(t, &now).map_err(|e| format!("{leaf}: {e}"))?;
+        let decisions = keep(
+            &mut problems,
+            leaf,
+            "decisions",
+            match t.get("decisions") {
+                None | Some(Value::Null) => Ok(None),
+                Some(d) => Decision::observe(d, &now).map(Some),
+            },
+        );
+        let branches = keep(
+            &mut problems,
+            leaf,
+            "branches",
+            match t.get("branches") {
+                None | Some(Value::Null) => Ok(None),
+                Some(b) => BranchEntry::observe(b, &now).map(Some),
+            },
+        );
+        let review = keep(
+            &mut problems,
+            leaf,
+            "review",
+            match t.get("review") {
+                None | Some(Value::Null) => Ok(None),
+                Some(r) => review(r, &now).map(Some),
+            },
+        );
+        let changes =
+            keep(&mut problems, leaf, "changes", changes(t, &now).map(Some)).unwrap_or_default();
         let active = seen.get(leaf).is_some_and(TrackerTask::active);
-        let w = store
-            .update_task(leaf, active, |f| {
-                if let Some(tr) = tracker {
-                    f.tracker = Some(tr);
+        let w = store.update_task(leaf, active, |f| {
+            if let Some(tr) = tracker {
+                f.tracker = Some(tr);
+            }
+            if let Some(d) = decisions {
+                f.decisions = Some(d);
+            }
+            if let Some(r) = review {
+                f.review = Some(r);
+            }
+            if let Some(mut b) = branches {
+                // The forge is read separately: a branch keeps the change it had.
+                let old = f.branches.as_ref().map(|o| &o.items[..]).unwrap_or(&[]);
+                for e in &mut b.items {
+                    e.change = old
+                        .iter()
+                        .find(|x| x.repo == e.repo && x.branch == e.branch)
+                        .and_then(|x| x.change.clone());
                 }
-                if let Some(d) = decisions {
-                    f.decisions = Some(d);
-                }
-                if let Some(r) = review {
-                    f.review = Some(r);
-                }
-                if let Some(mut b) = branches {
-                    // The forge is read separately: a branch keeps the change it had.
-                    let old = f.branches.as_ref().map(|o| &o.items[..]).unwrap_or(&[]);
-                    for e in &mut b.items {
-                        e.change = old
-                            .iter()
-                            .find(|x| x.repo == e.repo && x.branch == e.branch)
-                            .and_then(|x| x.change.clone());
-                    }
-                    f.branches = Some(b);
-                }
-                if let Some(b) = f.branches.as_mut() {
-                    for e in &mut b.items {
-                        if let Some(c) = changes.get(&(e.repo.clone(), e.branch.clone())) {
-                            e.change = c.clone();
-                        }
+                f.branches = Some(b);
+            }
+            if let Some(b) = f.branches.as_mut() {
+                for e in &mut b.items {
+                    if let Some(c) = change_for(&changes, e) {
+                        e.change = c.clone();
                     }
                 }
-            })
-            .map_err(|e| e.to_string())?;
-        if w.wrote() {
-            written += 1;
+            }
+        });
+        match w {
+            Ok(w) if w.wrote() => written += 1,
+            Ok(_) => {}
+            Err(e) => problem(&mut problems, leaf, "write", e.to_string()),
         }
     }
     if only.is_some() {
-        return Ok(json!({"result": "refreshed", "tasks": written, "active": null, "dropped": []}));
+        return Ok(
+            json!({"result": "refreshed", "tasks": written, "active": null, "dropped": [],
+                         "problems": problems}),
+        );
     }
 
     // The summary: who you are, the active list, the counts.
@@ -261,7 +308,27 @@ pub fn apply(store: &Store, input: &Value, only: Option<&str>) -> Result<Value, 
     Ok(json!({
         "result": "refreshed", "tasks": written, "active": active,
         "dropped": dropped.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+        "problems": problems,
     }))
+}
+
+/// Report one task's bad part: on stderr, and in the result's `problems`.
+fn problem(problems: &mut Vec<Value>, leaf: &str, part: &str, e: String) {
+    eprintln!("baton-hook state refresh: {leaf}: {part}: {e}");
+    problems.push(json!({"leaf": leaf, "part": part, "error": e}));
+}
+
+/// A part as read, or `None` (keep what the file had) with the reason reported.
+fn keep<T>(
+    problems: &mut Vec<Value>,
+    leaf: &str,
+    part: &str,
+    r: Result<Option<T>, String>,
+) -> Option<T> {
+    r.unwrap_or_else(|e| {
+        problem(problems, leaf, part, e);
+        None
+    })
 }
 
 /// The leaves with local work on this machine: a task file with a `worktree`.
@@ -317,6 +384,15 @@ fn review(v: &Value, now: &str) -> Result<Review, String> {
 }
 
 type Changes = HashMap<(String, String), Option<ObservedChange>>;
+
+/// What the forge said for an entry's branch. The shell half keys a repo-less entry by `""`, so
+/// an entry whose repo was inherited falls back to that key.
+fn change_for<'a>(changes: &'a Changes, e: &BranchEntry) -> Option<&'a Option<ObservedChange>> {
+    let repo = e.repo.clone().unwrap_or_default();
+    changes
+        .get(&(repo, e.branch.clone()))
+        .or_else(|| changes.get(&(String::new(), e.branch.clone())))
+}
 
 /// A task's `changes`: what the forge said for each branch it was asked about.
 fn changes(t: &Value, now: &str) -> Result<Changes, String> {
@@ -382,7 +458,12 @@ mod tests {
         let p = plan(&s, &json!({"list": list()})).unwrap();
         assert_eq!(p, json!({"fetch": ["wk-1", "wk-2", "wk-3", "wk-9"]}));
         assert!(plan(&s, &json!({})).is_err());
-        assert!(plan(&s, &json!({"list": [{"title": "no id"}]})).is_err());
+        let bad = json!({"list": [{"title": "no id"}, list()[0]]});
+        assert_eq!(
+            plan(&s, &bad).unwrap()["fetch"][0],
+            "wk-1",
+            "a bad entry is skipped"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -514,10 +595,16 @@ mod tests {
         apply(&s, &with(json!({"pending": "no"})), Some("wk-1")).unwrap();
         let r = task(&s, "wk-1").unwrap().review.unwrap();
         assert_eq!((r.pending.as_str(), r.why), ("no", None));
-        // Bad verdicts are refused.
-        assert!(apply(&s, &with(json!({"pending": "maybe"})), Some("wk-1")).is_err());
-        assert!(apply(&s, &with(json!({"why": "x"})), Some("wk-1")).is_err());
-        assert!(apply(&s, &with(json!({"pending": "yes", "why": 3})), Some("wk-1")).is_err());
+        // Bad verdicts are reported and skipped: the part keeps what it had.
+        for bad in [
+            json!({"pending": "maybe"}),
+            json!({"why": "x"}),
+            json!({"pending": "yes", "why": 3}),
+        ] {
+            let out = apply(&s, &with(bad), Some("wk-1")).unwrap();
+            assert_eq!(out["problems"][0]["part"], "review");
+        }
+        assert_eq!(task(&s, "wk-1").unwrap().review.unwrap().pending, "no");
         // A task that is not a review has no review key in its file.
         let other = json!({"tasks": [{"leaf": "wk-2", "get": {"id": "wk-2", "title": "O", "status": "in_progress"}}]});
         apply(&s, &other, Some("wk-2")).unwrap();
@@ -550,20 +637,73 @@ mod tests {
             "full needs a list"
         );
         assert!(apply(&s, &json!({"list": {}}), None).is_err());
-        assert!(apply(&s, &json!({"list": [], "tasks": [{"get": {}}]}), None).is_err());
-        assert!(
-            apply(
-                &s,
-                &json!({"list": [], "tasks": [{"leaf": "x", "decisions": {}}]}),
-                None
-            )
-            .is_err()
+        let out = apply(&s, &json!({"list": [], "tasks": [{"get": {}}]}), None).unwrap();
+        assert_eq!(out["problems"][0]["part"], "leaf");
+        let out = apply(
+            &s,
+            &json!({"list": [], "tasks": [{"leaf": "x", "decisions": {}}]}),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            out["problems"][0],
+            json!({"leaf": "x", "part": "decisions", "error": "decisions is a JSON array"})
         );
         // whoami asked and unanswered: user null, nothing hidden.
         apply(&s, &json!({"whoami": null, "list": list()}), None).unwrap();
         let sum: Summary = read::snapshot(&s.summary_path()).unwrap();
         assert!(sum.whoami.unwrap().user.is_none());
         assert_eq!(sum.tasks.unwrap().counts.hidden, 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_branch_entry_with_no_repo_refreshes() {
+        let (s, dir) = store("norepo");
+        let bundle = json!({"list": list(), "tasks": [{"leaf": "wk-1", "get": list()[0],
+            "branches": [
+                {"repo": "widgets", "branch": "wk-1-x", "worktree": "/wt/wk-1", "status": "open"},
+                {"branch": "wk-1-x", "status": "pr-open", "pr": "7"},
+                {"branch": "wk-1-old", "status": "merged"}],
+            "changes": [{"repo": "", "branch": "wk-1-x", "change":
+                {"forge": "github", "repo": "acme/widgets", "number": 7, "url": "u",
+                 "state": "open"}}]}]});
+        let out = apply(&s, &bundle, None).unwrap();
+        assert_eq!(out["problems"], json!([]));
+        let items = task(&s, "wk-1").unwrap().branches.unwrap().items;
+        assert_eq!(
+            items.iter().map(|e| e.repo.as_deref()).collect::<Vec<_>>(),
+            [Some("widgets"), Some("widgets"), None],
+            "inherited from the same branch's entry; unknown when there is none"
+        );
+        assert_eq!(items[1].change.as_ref().unwrap().number, 7);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn one_bad_task_does_not_stop_the_others() {
+        let (s, dir) = store("partial");
+        let bundle = json!({"list": [list()[0], {"title": "no id"}, list()[2]], "tasks": [
+            {"leaf": "wk-1", "get": list()[0], "branches": {"not": "an array"},
+             "decisions": []},
+            {"leaf": "wk-3", "get": list()[2], "branches": []}]});
+        let out = apply(&s, &bundle, None).unwrap();
+        assert_eq!(out["active"], json!(["wk-1", "wk-3"]));
+        assert_eq!(out["tasks"], 2);
+        let parts: Vec<_> = out["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| (p["leaf"].as_str().unwrap(), p["part"].as_str().unwrap()))
+            .collect();
+        assert_eq!(parts, [("?", "list"), ("wk-1", "branches")]);
+        let t1 = task(&s, "wk-1").unwrap();
+        assert!(t1.branches.is_none(), "the bad part is skipped");
+        assert!(
+            t1.decisions.is_some() && t1.tracker.is_some(),
+            "the rest is written"
+        );
+        assert!(task(&s, "wk-3").unwrap().branches.is_some());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

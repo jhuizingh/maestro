@@ -308,7 +308,10 @@ impl ObservedChange {
 /// the change request on it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BranchEntry {
-    pub repo: String,
+    /// The member repo's name; null when the registry never recorded one (an entry from before
+    /// `repo` was recorded, or an `update-branch` with no `record-branch` before it).
+    #[serde(default, deserialize_with = "opt_text")]
+    pub repo: Option<String>,
     pub branch: String,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub worktree: String,
@@ -384,13 +387,31 @@ impl BranchEntry {
                 serde_json::from_value(e).map_err(|e| format!("branch entry: {e}"))
             })
             .collect::<Result<Vec<BranchEntry>, String>>()?;
-        Ok(Observed::new(items, observed_at))
+        Ok(Observed::new(inherit_repo(items), observed_at))
     }
 
     /// Parked: left open on purpose, waiting on `waiting_on` until `until`.
     pub fn parked(&self) -> bool {
         self.keep_task_open.as_deref() == Some("yes")
     }
+}
+
+/// An entry with no `repo` takes the repo of the task's other entries for the same branch, when
+/// they name exactly one; otherwise it stays unknown. Never a reason to refuse the entry.
+fn inherit_repo(mut items: Vec<BranchEntry>) -> Vec<BranchEntry> {
+    let known: Vec<(String, String)> = items
+        .iter()
+        .filter_map(|e| e.repo.clone().map(|r| (e.branch.clone(), r)))
+        .collect();
+    for e in items.iter_mut().filter(|e| e.repo.is_none()) {
+        let mut repos = known.iter().filter(|(b, _)| *b == e.branch).map(|(_, r)| r);
+        if let Some(r) = repos.next()
+            && repos.all(|x| x == r)
+        {
+            e.repo = Some(r.clone());
+        }
+    }
+    items
 }
 
 /// `context.json` (state.md, "context.json").

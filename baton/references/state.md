@@ -360,7 +360,8 @@ editing it.
 ### `branches`
 
 `items` is what `tracker.sh list-branches <leaf>` returns: every branch entry (`tracker.md`,
-"Branch entry"), oldest first, with the same fields: `repo`, `branch`, `worktree`, `status`
+"Branch entry"), oldest first, with the same fields: `repo` (null when the registry never
+recorded one; see "Refresh"), `branch`, `worktree`, `status`
 (`open` \| `pr-open` \| `merged` \| `no-change` \| `abandoned` \| `reviewed`), `created`,
 `updated`, and the optional `kind`, `pr`, `pr_url`, `ready`, `keep_task_open`, `waiting_on`,
 `until`, `no_pr_needed`, `review_state`, `previous_branches`, `revisions`. Registry values are
@@ -629,6 +630,13 @@ state.sh [--context <file|->] refresh [--context <name>] [--task <id>] [--if-old
 3. `baton-hook state refresh` writes each task file, rewrites `context.json` (`whoami`, the
    active list, the counts) and deletes the task files that stopped being active and have no
    local work. With `--task`, only that task's file is written, and `context.json` is left alone.
+
+**One bad task never stops the rest.** A part that doesn't parse (a list entry, or one task's
+`get`, `decisions`, `branches`, `review` or `changes`) is skipped, so that part keeps what the
+file had; it is reported on stderr with the task id, and the result lists it in `problems`
+(`[{"leaf", "part", "error"}]`, empty when there were none), and everything else is written. A
+branch entry with no `repo` is not bad: it takes the repo of the task's other entries for the same
+branch when they name exactly one, and is otherwise kept with `repo: null`.
 
 A task list that cannot be read stops it before anything is written. A full refresh is
 single-flight per context (the `.refresh.running` lock directory); `--if-older` makes it a no-op
