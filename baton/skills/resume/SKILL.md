@@ -269,7 +269,7 @@ skipped rather than silently dropping them.
 ### Step 5b — Record the resume in the state directory
 
 Also reached from Step 3b (a review), and skipped, like Step 5, when Step 4 routed elsewhere.
-This refreshes the task's title and records the step for readers (`../../references/state.md`);
+This rewrites the task file's `tracker` part from the `tracker.sh get` object already in `$BEAD` (`baton-hook state write --tracker`) and records the step for readers (`../../references/state.md`);
 the session itself is recorded by baton's hooks.
 
 ```bash

@@ -274,9 +274,10 @@ The derived workflow state is written into the state directory's `tasks/<leaf>.j
   `baton:pr`; `inputs.change` holds only its observed state, so the number has one home.
 - **Inputs are snapshots, and dated per source.** Session facts are pushed by hooks within
   seconds. Tracker and forge facts change without baton seeing it (a teammate reviews, CI
-  finishes), so they are **refreshed**: by baton's own skills when they act, by the home
-  session's sweep, and optionally by a small poller (`state.sh refresh`, from launchd or cron,
-  every few minutes for tasks in `in-review`). A reader shows the age of what it shows.
+  finishes), so they are **refreshed** (`state.sh refresh`): by baton's own skills when they act,
+  by every `tracker.sh` write, by the home session's sweep, by a session hook that finds them over
+  15 minutes old, when a frontend asks (`frontend.sh refresh`), and optionally by a small poller
+  (from launchd or cron, every few minutes for tasks in `in-review`). A reader shows the age of what it shows.
 - **`last_activity`** is the newest activity of any kind on the task (a session event, a
   lifecycle step, a tracker or PR change seen on refresh), with what it was. Readers show it as a
   column, and the `stalled` flag is computed from it (`jbh-2t9p`).
@@ -325,8 +326,8 @@ before it deletes the task's files: one tracker write per task in total.
 
 **Volume.** A task changes phase about 5–8 times in its life, and its ball a few times per agent
 turn. Across a busy day that is a few hundred lines of about 150 bytes each, under 100 KB. That is
-small next to what the session hooks write today: fermata rewrites a session's JSON on every tool
-call, and the state directory's writer avoids that by writing only on change.
+small next to what fermata's own session hooks used to write (a session's JSON on every tool
+call); the state directory's writer avoids that by writing only on change.
 
 **Retention.** The log goes with the task's files at cleanup, after the summary note. Keeping an
 `archive/` of finished logs for cross-task metrics is a later, opt-in decision.
@@ -341,8 +342,9 @@ call, and the state directory's writer avoids that by writing only on change.
   run as `baton-hook state derive` behind `scripts/workflow-state.sh`, with its tests in Rust.*
 - **W2: the forge seam.** `references/forge.md`, `forge.sh` + `forge/github.sh`. Move every `gh`
   call behind it, and add a test that no skill calls `gh`. No GitLab yet. *Landed in baton
-  0.36.0 (`jbh-ljp4.5`); fermata reads PRs through it from baton 0.37.2 / fermata 0.3.0
-  (`jbh-ljp4.7`).*
+  0.36.0 (`jbh-ljp4.5`). fermata read PRs through it from baton 0.37.2 / fermata 0.3.0
+  (`jbh-ljp4.7`); since state format 2 it reads none: baton writes each branch's change request
+  into the task file and fermata reads it there.*
 - **W3: integration modes.** The `integration:` config block and schema; `direct` mode in
   `baton:finish`; `none` mode replacing the `no-pr-needed` special cases (the label kept as an
   alias); `merge: auto-when-green` subsuming `autonomous-safe` (the label kept as an alias).

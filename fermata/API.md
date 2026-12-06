@@ -112,7 +112,7 @@ api -i -H 'If-None-Match: "9f3c-41"' "$API/state"
 | `/events` | the event stream |
 
 Only `/server`, `/state`, `/tasks/{context}/{id}` and `/events` are answered from memory. The others
-read files or tmux, and the conversation may ask the tracker.
+read files or tmux.
 
 ### Events
 
@@ -137,7 +137,7 @@ know is refused.
 
 | `POST` | Body | Does |
 |---|---|---|
-| `/refresh` | `force`, or `force` with `context` and `task` | reload everything, or one task; `force` skips caches |
+| `/refresh` | `force`, or `force` with `context` and `task` | reload everything, or one task, and ask baton to read the tracker and the forge again (for one task, only with `force`); `force` also skips the ticket cache |
 | `/tasks/{context}/{id}/answer` | `text`, `decision`, `ask` | send an answer or instruction; `decision` names the decision (its `key` or `id`; without it, input answers a task's only open legacy decision, else none), `ask` sends a question about it instead of an answer |
 | `/tasks/{context}/{id}/pin` | `target`, `pinned` | pin or unpin its `ticket` or `epic`; sets, does not toggle |
 | `/deliveries/{id}/resend` | | send a `resendable` delivery again: the latest of a task's answers that did not arrive |
@@ -180,7 +180,7 @@ worktrees are in the data.
 | 404 | `not_found` | no such route, task, session, delivery or transcript |
 | 409 | `needs_confirm` | ask the user; `confirm` is the token |
 | 409 | `gone` | the decision answered, or of the answer resent, is no longer unresolved: read `/state` again |
-| 502 | `source_failed` | the tracker, tmux or a file failed |
+| 502 | `source_failed` | baton, tmux or a file failed |
 
 ## Documents
 

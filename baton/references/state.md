@@ -214,7 +214,7 @@ active (and so have a task file). Written by the tracker owner.
 | `context` | string | the context name, equal to the directory's |
 | `whoami` | object \| null | observed `tracker.sh whoami`: `user` (the name `claim` assigns tasks to, compared with a task's `assignee` to tell "mine"), `source` (where the tracker got it), `observed_at`. `user` and `source` are null when the tracker was asked and could not say; a reader then shows everyone's tasks and says why |
 | `tasks` | object \| null | the observed task list: `active`, `counts`, `observed_at` |
-| `tasks.active` | list of strings | the leaf ids of the active tasks, in the tracker's order. Each has a `tasks/<leaf>.json` |
+| `tasks.active` | list of strings | the leaf ids of the active tasks, in the tracker's order, then any task active only by its local work. Each has a `tasks/<leaf>.json` |
 | `tasks.counts` | object | `active`, `backlog`, `hidden`, `state_unknown`, each an integer, defined below |
 | `updated_at` | time | |
 
@@ -533,7 +533,7 @@ and the kind's own fields:
 | `worker-start` | `worker_id`, `description`, *optional* `agent_type` | a background or sub-agent is started |
 | `worker-stop` | `worker_id`, *optional* `report` (its final text) | it finishes |
 | `lifecycle` | `step` (`start` \| `resume` \| `pr` \| `finish` \| `cleanup` \| …), `detail` (string) | a baton skill acts on the task |
-| `transition` | `from`, `to` (each `{phase, ball, who?, flags?}`), `cause`, *optional* `occurred_at` | the derived workflow state changes (`workflow-state-model.md`, "Transitions are tracked") |
+| `transition` | `from`, `to` (each `{phase, ball, who?, flags?}`), `cause`, *optional* `occurred_at` | the derived workflow state changes (`docs/workflow-state-model.md`, "Transitions are tracked") |
 
 **Raw hook events are not logged.** A tool call or a status flip changes the session snapshot;
 only the kinds above become lines. That keeps a busy day's log for one task in the tens of
@@ -551,7 +551,7 @@ kilobytes.
   open on purpose, say), the next write of its tracker parts makes a new task file for it, with no local work.
 - **A task that stops being active** (closed, or no longer meeting the rule above) and has no local
   work here has its task file and event log deleted by the tracker owner, when `context.json`'s
-  `active` list is rewritten without it.
+  `tasks.active` list is rewritten without it.
 - **A reader treats a vanished task file as "no longer active"**, never as an error.
 - **Home session files** are pruned by the writer at each home session start: an `ended` or dead
   home session older than **7 days** is deleted.

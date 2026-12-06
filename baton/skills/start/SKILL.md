@@ -237,7 +237,7 @@ the context sets `task_tracking.sync: false`. See "Keeping a tracker in step wit
 `../../references/tracker.md`.
 
 **Then record the task in the state directory** (`../../references/state.md`), the machine-local
-view that readers such as fermata watch:
+view that readers such as fermata read (and only they read it: a frontend never calls the tracker). `--tracker` writes the task file's `tracker` part from the `get` object:
 
 ```bash
 # Locate baton: harness env → locate pointer → install record → newest cached, then the dev clone unless older (references/locating-baton.md)

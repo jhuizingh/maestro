@@ -1,6 +1,6 @@
 # Plan: kiro-cli (and Kiro Crew) as agent options in maestro
 
-Task `jbh-q700`. Written 2026-12-02. Status: **implemented through baton 0.41.0, except 4f** (the kiro decoder),
+Task `jbh-q700`. Written 2026-12-02. Status: **implemented through baton 0.51.0, except 4f** (the kiro decoder),
 2e (moving the work context) and Phase 3; each phase's *Status* paragraph says what landed.
 
 maestro assumes Claude Code everywhere. This plan covers what kiro-cli and Kiro Crew are, where
@@ -285,7 +285,7 @@ agent.
 **The intent, as stated by the maintainer:** baton is the orchestrator. Its hooks write files
 into a **baton data directory** that hold the state of active tasks in a baton-defined format,
 and that format *is* the seam. Tools like fermata watch the directory and populate from its
-contents. They never open an agent's files, and they never call into baton to do it.
+contents. They never open an agent's files, and the only thing they call in baton is `frontend.sh` (4h).
 
 **Proposed: the baton state directory.**
 
@@ -295,7 +295,9 @@ contents. They never open an agent's files, and they never call into baton to do
                     │        <event>                 └─ agent/kiro.sh normalise   agent's payloads)
  baton skills ──────┤   start · resume · pr · finish · cleanup (lifecycle facts)
                     ▼
-   baton/scripts/state.sh write …        ← the one writer: validates, writes atomically
+   baton-hook state write|observe|refresh  ← the one writer: validates, writes atomically
+                                           (proposed as `state.sh write`; landed in the binary, §4.2.
+                                           `state.sh refresh` reads tracker + forge and hands them to it)
                     ▼
    ${XDG_STATE_HOME:-~/.local/state}/baton/contexts/<context>/   ← THE INTERFACE (references/state.md)
      tasks/<leaf>.json          current state of each active task
@@ -303,7 +305,8 @@ contents. They never open an agent's files, and they never call into baton to do
      events/<leaf>.jsonl        append-only history: turns, questions, worker reports
      events/_home.jsonl         the same for home sessions
                     ▼
-   readers: fermata, a statusline, a menu-bar app, anything — watch and render
+   readers: fermata, a statusline, a menu-bar app, anything — read and render, and call
+            baton/scripts/frontend.sh for refresh, replies and resume
 ```
 
 **The format is the contract.** It is documented in
@@ -315,13 +318,16 @@ file and `rename` it, so a watcher never sees a half-written file. The `events/*
 append-only, with one complete line per write.
 
 - **`tasks/<leaf>.json`** is the file a reader mostly wants:
-  - `leaf`, `title`, `driver`, `branch`, `worktree`, `agent`;
+  - `leaf`, `kind`, `agent`, `repo`, `branch`, `worktree` (the local work, if any);
+  - `tracker`, `decisions`, `branches` (each branch with its change request and checks) and
+    `review`: the tracker's and the forge's view of the task, each dated (state format 2, below);
   - `workflow`: the **phase, ball and flags** defined in
     [the workflow state model](./workflow-state-model.md), together with the dated tracker,
     pull/merge request, git and session facts they were derived from;
-  - the `sessions` attached to the task;
-  - `last_prompt`, `last_message`, `last_tool`, `updated_at`;
-  - the PR number once `baton:pr` has opened one.
+  - `last_prompt`, `last_message`, `last_tool`, `last_activity`, `updated_at`.
+
+  The exact fields are `references/state.md`'s. A task's sessions are not listed in its file: a
+  session file names its `leaf`.
 - **`sessions/<session>.json`**: `agent`, `session_id`, `role`, `leaf` (null for home), `pid`,
   `launch_dir`, the tmux target and pane, `status`, and timestamps. This file is what joins a pane
   to a task and lets a reader type into the right place.
@@ -687,6 +693,16 @@ Code queues text typed while it works and takes `C-u`; kiro, and any agent with 
 held until idle and never sent `C-u` (whether `C-u` is safe in kiro is unverified, so it is not
 used). Not verified live: a kiro session's state file waits for the decoder (4f).
 
+**Status (4h, epic `jbh-bae6`, baton 0.51.0, fermata 0.6.0).** Done. State format 2 replaced 1
+with no dual readers (`references/state.md`). `tracker.sh`'s write verbs run `baton-hook state
+observe` after they succeed; `scripts/state.sh refresh` projects the tracker and the forge into
+the task files and `context.json`, including a `review` part (the verdict of `pr-review.sh
+rank`) for a review task; `scripts/frontend.sh` (`references/frontend.md`, interface 1) is the
+only surface a frontend calls. fermata reads only the files (`fermata/src/state.rs`,
+`core.rs`) and acts through `fermata/src/baton.rs`; `test-fermata-frontend.sh` fails on any
+tracker, forge or agent call in its source. The sweep and `agent.sh sessions` read the same
+records.
+
 **The release that requires the binary** switches `hooks.json` to it (4c): 0.37.0, in K4 (planned
 as 1.0.0; see *Versioning* in §4.2). Retiring fermata's hooks (4e) was planned for it too, but
 moved after the deadline (see the K4 status above). 4a and 4b can start right away and need nothing from Phase 1.
@@ -722,9 +738,10 @@ into a baton data directory in a baton-defined format (the seam), and tools like
 Answered 2026-12-02: **transcripts stay out of the interface.** Events carry each turn's prompt
 and final message; a session may carry an opaque `transcript: {format, path}` pointer.
 
-4. **Tracker facts in the directory?** Superseded by the workflow state model: the facts the
-   phase is derived from (tracker status, declared state, PR state) are stored as dated inputs
-   beside it, plus the title for display. Descriptions, notes and decisions stay in the tracker.
+4. **Tracker facts in the directory?** Superseded twice. First by the workflow state model (the
+   facts the phase is derived from are stored as dated inputs beside it), then by state format 2
+   (4h): each active task's whole tracker record, decisions and branches are copied in, dated, so
+   a reader needs no tracker.
 5. **Home and worker on different agents?** Recommended: design for it in Phase 1 (`launch-argv
    --role`), but build Phase 3 only if asked, since the work context is all kiro.
 
