@@ -1,7 +1,7 @@
 {
   "name": "fermata",
   "description": "Retired: fermata now reads its sessions from baton's state directory (baton-hook 0.38.0+), so this plugin has no hooks. Uninstall it with `claude plugins uninstall fermata@maestro`.",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "keywords": ["dashboard", "retired"],
   "author": { "name": "maestro" }
 }

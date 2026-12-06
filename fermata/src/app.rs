@@ -4,7 +4,7 @@ use crate::api::{
     DeliveryState, Entry, EntryKind, Error, Item, Phase, PinTarget, Query, Reply, RouteKind,
     Session, State, Task, TaskRef, Verb,
 };
-use crate::desk::Desk;
+use crate::desk::{Desk, Target};
 use crate::sort::{self, Sort};
 use anyhow::Result;
 use ratatui::crossterm::event::{
@@ -1200,13 +1200,11 @@ impl App {
                 "CI",
             ),
             'w' => {
-                let wt = t.worktrees().last().map(|s| s.to_string());
                 let task = t.task_ref();
                 let (api, desk, tx) = (self.api.clone(), self.desk.clone(), self.tx.clone());
                 self.status = "finding the task's session…".into();
                 std::thread::spawn(move || {
-                    let names = desk.names(wt.as_deref());
-                    let m = desk.open_task(task_pane(&*api, &task), &names, wt.as_deref());
+                    let m = desk.open_task(task_target(&*api, &task));
                     let _ = tx.send(Msg::Status(m));
                 });
                 return true;
@@ -2007,21 +2005,24 @@ impl App {
     }
 }
 
-/// The task's own live pane, or why there is none.
-fn task_pane(api: &dyn Api, t: &TaskRef) -> Result<api::Pane, String> {
-    let none = || "no live session".to_string();
-    let Ok(Answer::Task(d)) = api.query(Query::Task(t.clone())) else {
-        return Err(none());
+/// Where `w` goes: the pane an answer to the task would be delivered to now, read from the
+/// same route delivery uses (`TaskDetail.route`), so the two cannot disagree. Else why not.
+fn task_target(api: &dyn Api, t: &TaskRef) -> Result<Target, String> {
+    let d = match api.query(Query::Task(t.clone())) {
+        Ok(Answer::Task(d)) => d,
+        Ok(_) => return Err("no live session".into()),
+        Err(e) => return Err(format!("task: {e}")),
     };
-    let session = d
-        .route
-        .session_id
-        .filter(|_| d.route.kind == RouteKind::Session)
-        .ok_or_else(none)?;
+    let own = match d.route.kind {
+        RouteKind::Session => true,
+        RouteKind::Orchestrator => false,
+        RouteKind::Note => return Err("no live session and no orchestrator".into()),
+    };
+    let session = d.route.session_id.ok_or("no live session")?;
     match api.query(Query::Pane { session }) {
-        Ok(Answer::Pane(p)) => Ok(p),
-        Ok(_) => Err(none()),
-        Err(e) => Err(e.to_string()),
+        Ok(Answer::Pane(pane)) => Ok(Target { pane, own }),
+        Ok(_) => Err("no live session".into()),
+        Err(e) => Err(format!("pane: {e}")),
     }
 }
 
@@ -2147,6 +2148,8 @@ pub mod tests {
         panes: Mutex<HashMap<String, String>>,
         closed: Mutex<Vec<Session>>,
         transcript: Mutex<api::Transcript>,
+        /// Where an answer to a task would go, by task id.
+        routes: Mutex<HashMap<String, api::Route>>,
     }
 
     impl Api for FakeApi {
@@ -2163,6 +2166,13 @@ pub mod tests {
                 Query::Transcript { .. } => {
                     Answer::Transcript(self.transcript.lock().unwrap().clone())
                 }
+                Query::Task(t) => match self.routes.lock().unwrap().get(&t.id) {
+                    Some(route) => Answer::Task(Box::new(api::TaskDetail {
+                        route: route.clone(),
+                        ..Default::default()
+                    })),
+                    None => return Err(Error::not_found("task")),
+                },
                 Query::Pane { session } => match self.panes.lock().unwrap().get(&session) {
                     Some(id) => Answer::Pane(api::Pane {
                         id: id.clone(),
@@ -2276,7 +2286,7 @@ pub mod tests {
     pub fn fix() -> Fix {
         let (tx, rx) = channel();
         let api = Arc::new(FakeApi::default());
-        let (desk, calls) = crate::desk::tests::fake(&[], true);
+        let (desk, calls) = crate::desk::tests::fake(true);
         Fix {
             app: App::new(api.clone(), Arc::new(desk), tx),
             m: Snapshot::default(),
@@ -3355,5 +3365,66 @@ pub mod tests {
         );
         app.set_scope(Scope::One("beta".into()));
         assert_eq!(app.sessions_sorted().len(), 1);
+    }
+
+    /// `w` follows the route an answer would take: the task's own pane, else the orchestrator's
+    /// (the bug: it opened an empty window there), else nowhere, and it says so.
+    #[test]
+    fn w_goes_where_an_answer_would_be_delivered() {
+        let api = FakeApi::default();
+        let route = |kind, session: Option<&str>| api::Route {
+            kind,
+            session_id: session.map(String::from),
+            ..Default::default()
+        };
+        {
+            let mut r = api.routes.lock().unwrap();
+            r.insert("live".into(), route(RouteKind::Session, Some("s-task")));
+            r.insert(
+                "bare".into(),
+                route(RouteKind::Orchestrator, Some("s-home")),
+            );
+            r.insert("none".into(), route(RouteKind::Note, None));
+            r.insert("gone".into(), route(RouteKind::Session, Some("s-gone")));
+            let mut p = api.panes.lock().unwrap();
+            p.insert("s-task".into(), "%1".into());
+            p.insert("s-home".into(), "%9".into());
+        }
+        let t = |id: &str| TaskRef {
+            context: "c".into(),
+            id: id.into(),
+        };
+        let pane = |id: &str| api::Pane {
+            id: id.into(),
+            label: id.into(),
+        };
+        assert_eq!(
+            task_target(&api, &t("live")),
+            Ok(Target {
+                pane: pane("%1"),
+                own: true
+            })
+        );
+        assert_eq!(
+            task_target(&api, &t("bare")),
+            Ok(Target {
+                pane: pane("%9"),
+                own: false
+            })
+        );
+        assert_eq!(
+            task_target(&api, &t("none")),
+            Err("no live session and no orchestrator".into())
+        );
+        assert!(
+            task_target(&api, &t("gone"))
+                .unwrap_err()
+                .starts_with("pane: ")
+        );
+        assert!(
+            task_target(&api, &t("missing"))
+                .unwrap_err()
+                .starts_with("task: ")
+        );
     }
 }
