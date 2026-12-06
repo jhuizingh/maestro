@@ -22,7 +22,7 @@ PATHS='join\([[:space:]]*"scripts/[^"]+\.sh"\)|join\([[:space:]]*"scripts"\)\.jo
 ALLOWED='join\([[:space:]]*"scripts/frontend\.sh"\)|join\([[:space:]]*"scripts"\)\.join\([[:space:]]*"frontend\.sh"\)'
 
 hits() { # <file|dir>: offending lines, comments dropped
-  grep -rnE "$RUN|$PATHS" "$1" --include='*.rs' 2>/dev/null \
+  grep -rnHE "$RUN|$PATHS" "$1" --include='*.rs' 2>/dev/null \
     | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' \
     | grep -vE "$ALLOWED" || true
 }
