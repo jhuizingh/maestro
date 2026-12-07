@@ -114,19 +114,52 @@ impl Launch {
         }
     }
 
-    /// The file name: `<leaf>_<seat>.json`, `_home_<seat>.json` for a home session. `_` never
-    /// appears in an encoded id, so the two parts can't run together.
+    fn seated(&self) -> bool {
+        self.pane_id().is_some() || self.pid.is_some()
+    }
+
+    /// The file name: `<leaf>.json` for a worker (one record per task, whatever its seat), and
+    /// `_home_<seat>.json` for a home session. `_` never appears in an encoded id.
     fn file_name(&self) -> String {
-        let who = match &self.leaf {
-            Some(l) => paths::encode(l),
-            None => "_home".into(),
-        };
+        if let Some(l) = &self.leaf {
+            return format!("{}.json", paths::encode(l));
+        }
         let seat = match (self.pane_id(), self.pid) {
             (Some(p), _) => paths::encode(p),
             (None, Some(pid)) => format!("pid{pid}"),
             (None, None) => "noseat".into(),
         };
-        format!("{who}_{seat}.json")
+        format!("_home_{seat}.json")
+    }
+
+    /// Fold `self`, an earlier record for the same launch, into `new`: what `new` doesn't know
+    /// (seat, pid, agent, `extra` keys) is kept. `launched_at` is kept too, unless `new` sits in
+    /// a different seat than the one recorded: that is a relaunch.
+    fn fold_into(self, new: &mut Launch) {
+        let relaunch = new.seated()
+            && self.seated()
+            && (match (self.pane_id(), new.pane_id()) {
+                (Some(a), Some(b)) => a != b,
+                _ => false,
+            } || matches!((self.pid, new.pid), (Some(a), Some(b)) if a != b));
+        if new.tmux.is_none() {
+            new.tmux = self.tmux;
+        }
+        if new.pid.is_none() {
+            new.pid = self.pid;
+        }
+        if new.agent.is_empty() {
+            new.agent = self.agent;
+        }
+        if new.launch_dir.is_empty() {
+            new.launch_dir = self.launch_dir;
+        }
+        for (k, v) in self.extra {
+            new.extra.entry(k).or_insert(v);
+        }
+        if !relaunch {
+            new.launched_at = self.launched_at;
+        }
     }
 }
 
@@ -140,19 +173,36 @@ impl Store {
         read::snapshots(&self.launch_dir())
     }
 
-    /// Write a launch record, replacing any other in the same seat (a new launch in a pane
-    /// replaces the old one, as a session does). Returns its path and the records replaced.
+    /// Write a launch record: an upsert, so baton:start (before its launcher, no seat) and the
+    /// launch step in the pane (seat and pid) can both write it, in either order, any number of
+    /// times. A worker's record is the task's own (`<leaf>.json`) and absorbs any earlier record
+    /// for that task; see [`Launch::fold_into`] for what is kept. Any other record in the same
+    /// seat is removed (a pane holds one launch). Returns its path and the records replaced.
     pub fn write_launch(&self, mut l: Launch) -> io::Result<(PathBuf, Vec<PathBuf>)> {
         let dir = self.launch_dir();
         mkdirs(&dir)?;
         let _lock = lock(&dir, LOCK)?;
-        let mut gone = Vec::new();
         let name = l.file_name();
+        let mut earlier: Option<Launch> = None;
+        let mut gone = Vec::new();
         for (p, r) in self.launches() {
-            let same = r.is_ok_and(|o| o.same_seat(l.pane_id(), l.pid));
-            if same && p.file_name().is_some_and(|n| *n != *name) {
+            let here = p.file_name().is_some_and(|n| *n == *name);
+            let Ok(o) = r else { continue };
+            let mine = here || (l.leaf.is_some() && o.leaf == l.leaf);
+            if mine {
+                // The record at this name wins over one under an older name for the same task.
+                if here || earlier.is_none() {
+                    earlier = Some(o);
+                }
+            } else if !(l.seated() && o.same_seat(l.pane_id(), l.pid)) {
+                continue;
+            }
+            if !here {
                 remove_with_lock(&p, &mut gone)?;
             }
+        }
+        if let Some(o) = earlier {
+            o.fold_into(&mut l);
         }
         let at = self.now();
         l.schema = crate::SCHEMA;
@@ -297,28 +347,153 @@ mod tests {
             .write_launch(launch(Some("wk-1"), Some("%3"), Some(10)))
             .unwrap();
         assert!(gone.is_empty());
-        assert!(p.ends_with("launches/wk-1_%253.json"), "{}", p.display());
+        assert!(p.ends_with("launches/wk-1.json"), "{}", p.display());
         s.write_launch(launch(None, Some("%4"), Some(11))).unwrap();
         s.write_launch(launch(Some("wk-2"), None, Some(12)))
             .unwrap();
-        assert_eq!(
-            names(&s),
-            ["_home_%254.json", "wk-1_%253.json", "wk-2_pid12.json"]
-        );
+        assert_eq!(names(&s), ["_home_%254.json", "wk-1.json", "wk-2.json"]);
         // A new launch in pane %3 replaces the old one there, whatever task it was for.
         let (_, gone) = s
             .write_launch(launch(Some("wk-9"), Some("%3"), Some(13)))
             .unwrap();
         assert_eq!(gone.len(), 1);
-        assert_eq!(
-            names(&s),
-            ["_home_%254.json", "wk-2_pid12.json", "wk-9_%253.json"]
-        );
-        let l: Launch = read::snapshot(&s.launch_dir().join("wk-9_%253.json")).unwrap();
+        assert_eq!(names(&s), ["_home_%254.json", "wk-2.json", "wk-9.json"]);
+        let l: Launch = read::snapshot(&s.launch_dir().join("wk-9.json")).unwrap();
         assert_eq!(
             (l.status.as_str(), l.schema, l.pid),
             ("launching", 2, Some(13))
         );
+    }
+
+    fn read_one(s: &Store, name: &str) -> Launch {
+        read::snapshot(&s.launch_dir().join(name)).unwrap()
+    }
+
+    #[test]
+    fn seatless_then_seated_is_one_record_and_keeps_launched_at() {
+        let t = scratch("launch-upsert");
+        let (s, clock) = store(&t.0);
+        let mut first = launch(Some("wk-1"), None, None);
+        first.agent = String::new();
+        first.extra.insert("by".into(), "start".into());
+        s.write_launch(first.clone()).unwrap();
+        let l = read_one(&s, "wk-1.json");
+        assert_eq!((l.pane_id(), l.pid), (None, None));
+        assert_eq!(l.launched_at, "2026-12-03T18:00:00Z");
+
+        // The same call again changes nothing but updated_at.
+        *clock.lock().unwrap() += chrono::Duration::seconds(5);
+        s.write_launch(first).unwrap();
+        assert_eq!(
+            read_one(&s, "wk-1.json").launched_at,
+            "2026-12-03T18:00:00Z"
+        );
+
+        // The launch step in the pane fills in the seat; the record's age carries on.
+        *clock.lock().unwrap() += chrono::Duration::seconds(5);
+        let mut seated = launch(Some("wk-1"), Some("%3"), Some(10));
+        seated.launched_at = "2026-12-03T18:00:10Z".into();
+        let (_, gone) = s.write_launch(seated.clone()).unwrap();
+        assert!(gone.is_empty());
+        assert_eq!(names(&s), ["wk-1.json"]);
+        let l = read_one(&s, "wk-1.json");
+        assert_eq!((l.pane_id(), l.pid), (Some("%3"), Some(10)));
+        assert_eq!(l.launched_at, "2026-12-03T18:00:00Z");
+        assert_eq!(l.agent, "claude-code");
+        assert_eq!(l.extra["by"], "start", "what the new call lacks is kept");
+        assert_eq!(l.updated_at, "2026-12-03T18:00:10Z");
+
+        // A later seatless call (start run again) keeps the seat it doesn't know.
+        s.write_launch(launch(Some("wk-1"), None, None)).unwrap();
+        let l = read_one(&s, "wk-1.json");
+        assert_eq!((l.pane_id(), l.pid), (Some("%3"), Some(10)));
+        assert_eq!(l.launched_at, "2026-12-03T18:00:00Z");
+
+        // Same seat and pid again: idempotent.
+        s.write_launch(seated).unwrap();
+        assert_eq!(
+            read_one(&s, "wk-1.json").launched_at,
+            "2026-12-03T18:00:00Z"
+        );
+    }
+
+    #[test]
+    fn seated_then_seatless_is_one_record() {
+        let t = scratch("launch-upsert-rev");
+        let (s, _) = store(&t.0);
+        s.write_launch(launch(Some("wk-1"), Some("%3"), Some(10)))
+            .unwrap();
+        let mut late = launch(Some("wk-1"), None, None);
+        late.launched_at = "2026-12-03T18:00:30Z".into();
+        s.write_launch(late).unwrap();
+        assert_eq!(names(&s), ["wk-1.json"]);
+        let l = read_one(&s, "wk-1.json");
+        assert_eq!((l.pane_id(), l.pid), (Some("%3"), Some(10)));
+        assert_eq!(l.launched_at, "2026-12-03T18:00:00Z");
+    }
+
+    #[test]
+    fn a_different_seat_is_a_relaunch() {
+        let t = scratch("launch-relaunch");
+        let (s, _) = store(&t.0);
+        s.write_launch(launch(Some("wk-1"), Some("%3"), Some(10)))
+            .unwrap();
+        let mut again = launch(Some("wk-1"), Some("%3"), Some(11));
+        again.launched_at = "2026-12-03T18:05:00Z".into();
+        s.write_launch(again).unwrap();
+        let l = read_one(&s, "wk-1.json");
+        assert_eq!(
+            (l.pid, l.launched_at.as_str()),
+            (Some(11), "2026-12-03T18:05:00Z")
+        );
+        let mut moved = launch(Some("wk-1"), Some("%5"), Some(11));
+        moved.launched_at = "2026-12-03T18:06:00Z".into();
+        s.write_launch(moved).unwrap();
+        let l = read_one(&s, "wk-1.json");
+        assert_eq!(
+            (l.pane_id(), l.launched_at.as_str()),
+            (Some("%5"), "2026-12-03T18:06:00Z")
+        );
+        assert_eq!(names(&s), ["wk-1.json"]);
+    }
+
+    #[test]
+    fn a_seatless_record_clears_no_seat_and_absorbs_an_older_name() {
+        let t = scratch("launch-seatless");
+        let (s, _) = store(&t.0);
+        s.write_launch(launch(Some("wk-2"), Some("%3"), Some(10)))
+            .unwrap();
+        // A record under the older `<leaf>_<seat>.json` name.
+        let mut old = launch(Some("wk-1"), Some("%4"), Some(12));
+        old.schema = crate::SCHEMA;
+        replace(
+            &s.launch_dir(),
+            "wk-1_%254.json",
+            &serde_json::to_vec(&old).unwrap(),
+        )
+        .unwrap();
+        let (_, gone) = s.write_launch(launch(Some("wk-1"), None, None)).unwrap();
+        assert_eq!(gone.len(), 1, "the older name only");
+        assert_eq!(names(&s), ["wk-1.json", "wk-2.json"]);
+        assert_eq!(read_one(&s, "wk-1.json").pane_id(), Some("%4"));
+    }
+
+    #[test]
+    fn take_over_of_a_seatless_record_by_leaf_and_dir() {
+        let t = scratch("launch-take-seatless");
+        let (s, _) = store(&t.0);
+        s.write_launch(launch(Some("wk-1"), None, None)).unwrap();
+        assert!(
+            s.take_launch(Some("%3"), Some(10), Some("wk-1"), "/w/other")
+                .unwrap()
+                .is_empty(),
+            "another launch dir"
+        );
+        let took = s
+            .take_launch(Some("%3"), Some(10), Some("wk-1"), "/w/x")
+            .unwrap();
+        assert_eq!(took.len(), 1);
+        assert!(names(&s).is_empty());
     }
 
     #[test]

@@ -139,6 +139,28 @@ OUT="$(cd "$TMP/ws" && BATON_HOOK_BIN=/usr/bin/false "$SHIM" launch --agent clau
 if [ "$RC:$OUT" = "0:started" ]; then _ok "a failing binary still starts the agent"; else _bad "a failing binary still starts the agent" "rc $RC: $OUT"; fi
 OUT="$(cd "$TMP/ws" && BATON_HOOK_BIN="$TMP/none" PATH=/usr/bin:/bin "$SHIM" launch --agent claude-code --dir "$TMP/ws" --newer x -- echo started 2>&1)"; RC=$?
 if [ "$RC:$OUT" = "0:started" ]; then _ok "so does no binary, and an option it doesn't know"; else _bad "no binary, unknown option" "rc $RC: $OUT"; fi
+echo "baton:start's record (hooks/run launch --record-only), then the launch step: one record"
+git -C "$TMP/ws" worktree add -q "$TMP/ws-worktrees/t-1" -b t-1
+printf 'leaf=t-1\nbranch=t-1\n' >"$(git -C "$TMP/ws-worktrees/t-1" rev-parse --absolute-git-dir)/baton-identity"
+WL="$SD/launches/t-1.json"
+OUT="$(TMUX_PANE=%77 "$SHIM" launch --agent claude-code --dir "$TMP/ws-worktrees/t-1" --record-only 2>&1)"; RC=$?
+if [ "$RC" = 0 ] && [ -z "$OUT" ] && [ "$(jq -r '[.role, .leaf, .pid, .tmux] | map(tostring) | join(" ")' "$WL" 2>/dev/null)" = "worker t-1 null null" ]
+then _ok "--record-only writes the task's record with no seat, even run from a pane"; else _bad "--record-only writes a seatless record" "rc $RC: $OUT $(cat "$WL" 2>&1)"; fi
+AT="$(jq -r .launched_at "$WL" 2>/dev/null)"
+OUT="$(cd "$TMP/ws-worktrees/t-1" && "$SHIM" launch --agent claude-code --dir "$TMP/ws-worktrees/t-1" -- sh -c 'echo "$$"; ls "$1"' _ "$SD/launches" 2>&1)"
+WPID="$(head -1 <<<"$OUT")"
+if [ "$(sed -n '2,$p' <<<"$OUT" | paste -sd, -)" = "t-1.json" ] \
+   && [ "$(jq -r '[.pid, .launched_at] | join(" ")' "$WL")" = "$WPID $AT" ]
+then _ok "the launch step fills in the seat on the same record, keeping its age"; else _bad "the launch step fills in the seat" "$OUT $(cat "$WL" 2>&1)"; fi
+"$SHIM" launch --agent claude-code --dir "$TMP/ws-worktrees/t-1" --record-only >/dev/null 2>&1
+if [ "$(jq -r .pid "$WL")" = "$WPID" ]; then _ok "a later --record-only keeps the seat"; else _bad "a later --record-only keeps the seat" "$(cat "$WL")"; fi
+OUT="$("$SHIM" launch --agent claude-code --dir "$TMP/ws" --record-only 2>&1)"; RC=$?
+if [ "$RC" = 0 ] && [ -z "$(ls "$SD/launches" | grep _home_)" ]; then _ok "--record-only for a home launch writes nothing"
+else _bad "--record-only for a home launch writes nothing" "rc $RC: $(ls "$SD/launches")"; fi
+OUT="$(BATON_HOOK_BIN="$TMP/none" PATH=/usr/bin:/bin "$SHIM" launch --agent claude-code --dir "$TMP/ws" --record-only 2>&1)"; RC=$?
+if [ "$RC:$OUT" = "0:" ]; then _ok "--record-only with no binary: silent, exit 0"; else _bad "--record-only with no binary" "rc $RC: $OUT"; fi
+"$SHIM" launch --agent claude-code --dir "$TMP/ws" --record-only -- echo x >/dev/null 2>&1; RC=$?
+if [ "$RC" = 2 ]; then _ok "--record-only with a command is a usage error"; else _bad "--record-only with a command" "rc $RC"; fi
 "$SHIM" launch --agent claude-code --dir "$TMP/ws" >/dev/null 2>&1; RC=$?
 if [ "$RC" = 2 ]; then _ok "no command after -- is a usage error"; else _bad "no command after --" "rc $RC"; fi
 OUT="$("$SHIM" state write --context one --leaf t-1 --step start --tracker '{"id":"t-1","title":"A task","status":"open"}')"; RC=$?

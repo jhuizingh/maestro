@@ -28,7 +28,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: baton-hook [--baton-root DIR] [--plugin-version V] <claude-code|kiro> <session-start|pre-tool|event>
        baton-hook state <write|remove|prune|derive|sessions|refresh> … (baton-hook state --help)
-       baton-hook [--baton-root DIR] launch --agent A --dir DIR [--pid PID]
+       baton-hook [--baton-root DIR] launch --agent A --dir DIR (--pid PID | --record-only)
        baton-hook --version";
 
 /// Everything a hook needs: who called, where baton's scripts are, and the payload.

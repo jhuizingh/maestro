@@ -109,10 +109,13 @@ echo "launch-argv --dir and --format"
 
 D="$TMP/work tree/it's"
 RUN="$ROOT/hooks/run"
-_eq "--dir puts the launch step and BATON_SESSION_DIR in front of argv, as prefix, not in args" \
+_eq "--dir puts the launch step and BATON_SESSION_DIR in front of argv, as prefix, not in args; record is the step alone" \
     "$("$AGENT" --context - launch-argv --role worker --dir "$D" --unattended <<<"$CTX_CC")" \
     "$(jq -cn --arg d "$D" --arg r "$RUN" '[$r,"launch","--agent","claude-code","--dir",$d,"--","env","BATON_SESSION_DIR="+$d] as $p
-       | {argv:($p+["claude","--dangerously-skip-permissions"]),args:["--dangerously-skip-permissions"],prefix:$p}')"
+       | {argv:($p+["claude","--dangerously-skip-permissions"]),args:["--dangerously-skip-permissions"],prefix:$p,
+          record:[$r,"launch","--agent","claude-code","--dir",$d,"--record-only"]}')"
+_eq "no --dir, no record" \
+    "$("$AGENT" --context - launch-argv --role worker <<<"$CTX_CC" | jq -c 'has("record")')" false
 "$AGENT" --context - launch-argv --role worker --dir rel/path <<<"$CTX_CC" >/dev/null 2>&1
 _eq "a relative --dir → exit 1" "$?" 1
 "$AGENT" --context - launch-argv --role worker --dir "" <<<"$CTX_CC" >/dev/null 2>&1

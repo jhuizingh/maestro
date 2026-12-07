@@ -27,7 +27,7 @@ works whatever tracker, forge and agent produced the state.
           context.json               the context: who you are, counts, the active tasks
           tasks/<leaf>.json          each active task: tracker record, questions, branches, local work
           sessions/<session>.json    each session: home (no leaf) or worker (leaf)
-          launches/<leaf>_<seat>.json  each agent launched whose hook hasn't run yet
+          launches/<leaf>.json       each agent launched whose hook hasn't run yet
           events/<leaf>.jsonl        append-only history of a task
           events/_home.jsonl         append-only history of the home sessions
                                              ▼
@@ -189,7 +189,7 @@ one wrote a field. The owners:
 | **tracker** | the parts copied from the tracker and the forge, and `context.json` | whatever read or wrote the tracker or the forge: `baton-hook state observe` (from `tracker.sh`, after every write verb), `state.sh refresh`, `baton-hook state write --tracker` (from `baton:start` and `baton:resume`), and the `baton-state` library's `Store` for any other baton writer |
 | **hook** | what a session is doing | `baton-hook <agent> event` |
 | **skill** | the lifecycle facts baton's skills observed | `baton-hook state write` |
-| **launch** | the launch records (`launches/`), until the agent's hook takes one over | `baton-hook launch`, run by the launch step; the hook removes it |
+| **launch** | the launch records (`launches/`), until the agent's hook takes one over | `baton-hook launch`, run by `baton:start` before its launcher and by the launch step; the hook removes it |
 | **derive** | the workflow state | the workflow derivation, from either of the last two |
 
 ## `context.json`
@@ -513,17 +513,24 @@ A session whose `tmux.pane_id` is reused by a new session is **replaced**: the w
 older file's `status` to `ended` (with `ended_at`) when the new one starts in the same pane or
 process.
 
-## `launches/<leaf>_<seat>.json`
+## `launches/<leaf>.json`
 
 A **provisional session record**: an agent baton launched whose own hook hasn't run yet. Only the
 agent's session-start hook writes a session file, so without this an agent that never gets that
 far (waiting at a folder-trust prompt, crashed on launch, its binary missing) has a pane and no
 record joining it to its task, and a reader can't tell the task's session from no session at all.
 
-baton's launch step writes it in the pane, just before it `exec`s the agent (`references/agent.md`,
-"`--dir`"), so it exists before the agent starts and its `pid` is the agent's. The agent's
-session-start hook takes it over: it writes the real `sessions/<session_id>.json`, then removes
-the launch record, so afterwards there is exactly one file for that pane.
+Two writers fill in one record, in either order, any number of times:
+
+- **`baton:start`**, just before it runs its launcher or plain tmux (`hooks/run launch
+  --record-only`, the launch object's `record`; `references/agent.md`). It knows the context,
+  task, agent and worktree, but not the pane or the process, so it writes no seat. This is the
+  record a worker gets even when a `handoff.launcher` runs the agent without `{agent_prefix}`.
+- **baton's launch step**, in the pane, just before it `exec`s the agent (`references/agent.md`,
+  "`--dir`"). It adds the seat: the pane, and a `pid` that is the agent's.
+
+The agent's session-start hook takes it over: it writes the real `sessions/<session_id>.json`,
+then removes the launch record, so afterwards there is exactly one file for that launch.
 
 ```json
 {
@@ -549,19 +556,28 @@ the launch record, so afterwards there is exactly one file for that pane.
 | `leaf` | string \| null | the task a worker is launched for (null for home), from the identity carrier |
 | `agent` | string | the `agent.type` launched |
 | `launch_dir` | string | the directory it was launched in (`BATON_SESSION_DIR`) |
-| `tmux` | object \| null | the pane it was launched in, as in a session file. Null outside tmux |
-| `pid` | integer \| null | the launched process, which becomes the agent |
-| `launched_at`, `updated_at` | time | |
+| `tmux` | object \| null | the pane it was launched in, as in a session file. Null outside tmux, and until the launch step has run |
+| `pid` | integer \| null | the launched process, which becomes the agent. Null until the launch step has run |
+| `launched_at`, `updated_at` | time | `launched_at` is the first write of this launch; `updated_at` the latest |
 | `status` | `launching` | always: a record that is no longer launching is gone |
 
 **It has no `session_id`**, since the agent hasn't made one yet, and it lives in its own directory,
-so a reader that only knows `sessions/` never sees it. The file name is
-`encode(leaf)` (`_home` for a home session), `_`, then the seat: `encode(pane_id)`, or `pid<N>`
-outside tmux. Names are not parsed; the content is authoritative.
+so a reader that only knows `sessions/` never sees it. A worker's file is `encode(leaf)`: one per
+task. A home session's is `_home_` then its seat: `encode(pane_id)`, or `pid<N>` outside tmux (a
+home launch is only recorded from its pane). Names are not parsed; the content is authoritative.
+baton 0.56 named a worker's file `<leaf>_<seat>.json`; the next write for that task absorbs it.
 
-**One per seat.** A launch in a pane replaces any earlier record in that pane, in every context,
-as a new session replaces an old one in the same pane. All launch-record writes in a context take
-one lock, `launches/.launches.lock`, and each record is written whole, by rename.
+**A write is an upsert.** Each one merges into the task's record: what it knows (seat, pid,
+agent, launch directory) overwrites, and what it lacks is kept. So `baton:start`'s seatless write
+and the launch step's seated one end as one record whichever comes first, and the same write twice
+is the same record. `launched_at` is kept, except on a **relaunch**: a write whose seat differs
+from the recorded one (another pane, or another pid). Filling a seat into a seatless record is not
+a relaunch.
+
+**One per seat.** A launch in a pane also removes any other record in that pane, in every context,
+as a new session replaces an old one in the same pane. A seatless write removes nothing. All
+launch-record writes in a context take one lock, `launches/.launches.lock`, and each record is
+written whole, by rename.
 
 **Take-over.** At session start (for kiro, the prompt that opens the session) the hook, after
 writing its session file, removes the records in its seat: the same `pane_id`, else, outside tmux,
@@ -575,6 +591,11 @@ the same `pid`, in every context. If none is in its seat, it removes the record 
 | `starting` | under 90 s since `launched_at`, `pid` alive | starting… |
 | `not-started` | older, `pid` alive | the agent didn't start (a trust prompt? a hang?), with the pane to open |
 | `failed` | `pid` set and not alive, or the pane is gone | the launch failed |
+
+A **seatless** record (only `baton:start` wrote it: the launcher ran the agent without
+`{agent_prefix}`) can be `starting` or `not-started`, never `failed`: with no pid or pane there is
+nothing to see die. A launcher that puts `{agent_prefix}` in front of the agent upgrades it to a
+seated record, and the reader can then say the launch failed.
 
 A live session for the task (or in the same pane) wins over a launch record. A reader **never types
 into a pane whose record is launching**: an agent at a trust prompt takes the keys, and Enter
@@ -773,7 +794,11 @@ D --pid $$`, which works out the context and task from `D` as a session's hook w
 (`resolve-context.sh` and the identity carrier; nothing for a directory outside every context),
 reads the pane from `$TMUX_PANE`, and writes the launch record; then the shim `exec`s the command,
 so the agent keeps the pid. Whatever `baton-hook` does (missing, too old to know `launch`, failing),
-the command runs.
+the command runs. `hooks/run launch --agent A --dir D --record-only` is the same write with no
+command and no pid, which `baton:start` runs before its launcher: it runs `baton-hook launch …
+--record-only`, which reads no pane either (the caller is not in the agent's pane) and skips a
+home launch. A `baton-hook` too old to know `--record-only` refuses it and writes nothing.
+It always exits 0.
 
 **Lifecycle skills.** Each calls `hooks/run state …`, which skips silently when the binary is
 missing, and treats a failure as non-fatal:

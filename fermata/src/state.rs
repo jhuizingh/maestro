@@ -832,7 +832,7 @@ pub mod tests {
         assert_eq!((h.role.as_str(), h.open_pane()), ("home", Some("%5")));
         assert_eq!(a.tmux_target.as_deref(), Some("b:1.3"));
         // Panes that cannot be seen are none gone; a bad file keeps its last good copy.
-        let file = t.0.join("alpha/launches/a-2_%254.json");
+        let file = t.0.join("alpha/launches/a-2.json");
         assert!(file.is_file());
         std::fs::write(&file, "{").unwrap();
         let v = launches_at(&t.0, |_| true, || None);

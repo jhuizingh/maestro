@@ -1036,6 +1036,24 @@ mod tests {
     }
 
     #[test]
+    fn a_kiro_first_prompt_takes_over_a_seatless_record() {
+        let w = world("launch-kiro");
+        let mut l = baton_state::Launch::new("jbh", "2026-12-03T17:59:50Z");
+        l.leaf = Some("jbh-1".into());
+        l.launch_dir = "/wt/jbh-1".into();
+        l.agent = "kiro".into();
+        w.store("jbh").write_launch(l).unwrap();
+        let who = worker();
+        w.fire_as(
+            Agent::Kiro,
+            &who,
+            json!({"session_id": "sess_k", "hook_event_name": "UserPromptSubmit",
+                   "cwd": "/wt/jbh-1", "prompt": "run baton-resume"}),
+        );
+        assert!(w.store("jbh").launches().is_empty());
+    }
+
+    #[test]
     fn a_worker_turn_end_to_end() {
         let w = world("turn");
         let who = worker();
