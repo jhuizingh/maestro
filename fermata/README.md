@@ -128,7 +128,9 @@ baton's own, `${XDG_STATE_HOME:-~/.local/state}/baton/contexts`), `FERMATA_SESSI
 session `fermata goto` starts fermata in; default `fermata`), `FERMATA_RELAUNCH` (how reopen and
 snapshot restore start a session whose tmux session is gone: a command line with `{session}`,
 `{worktree}` and `{session_id}`, run through `sh -c`; default a new detached tmux session running
-the agent's resume command, from baton's `frontend.sh resume-argv`), `FERMATA_CACHE_DIR`,
+the agent's resume command, from baton's `frontend.sh resume-argv`, which also writes baton's
+launch record so an agent that never starts shows as such; a custom command skips that unless it
+runs the agent through baton's launch step too), `FERMATA_CACHE_DIR`,
 `FERMATA_LOG`.
 
 Every view shows how old its data is. `r` and `R` ask baton for fresher state
