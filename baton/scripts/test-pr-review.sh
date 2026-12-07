@@ -249,6 +249,21 @@ _eq "a caller-reported error → unknown with its reason" "$(_v unreadable)" "un
 _eq "  and the other tasks rank as before"          "$(_v requested) / $(_v submitted)" \
     "yes review requested / no review submitted (APPROVED)"
 _eq "an unsubmitted (PENDING) review does not count; URL from notes" "$(_v draft-only)" "yes no review submitted yet"
+# The facts read: our latest review, whether the author pushed since it, the author.
+LF='[{"id":"f","labels":["pr-review"],"status":"in_progress","description":"'$U'/26"}]'
+_facts() { bash "$PRR" rank --login me --pr-data <(jq -c --arg u "$U/26" '{($u): .}' <<<"$1") <<<"$LF" \
+  | jq -c '.[0] | [.review_pending, .review_why, .review_state, .review_pushed_since, .review_author]'; }
+PRF='{"state":"open","author":"pat","head":{"sha":"h1"},"review_requests":[],
+      "latest_reviews":[{"login":"me","state":"changes_requested","bot":false}],
+      "reviews":[{"login":"me","state":"commented","commit_id":"h0"},{"login":"me","state":"changes_requested","commit_id":"h1"}]}'
+_eq "our review at the head → not pushed since, the author named" "$(_facts "$PRF")" \
+    '["no","review submitted (CHANGES_REQUESTED)","CHANGES_REQUESTED","no","pat"]'
+_eq "the head moved past it → waiting on you again" "$(_facts "$(jq -c '.head.sha = "h2"' <<<"$PRF")")" \
+    '["yes","pushed since your review (CHANGES_REQUESTED)","CHANGES_REQUESTED","yes","pat"]'
+_eq "the review commits unread → unknown, and not waiting" "$(_facts "$(jq -c 'del(.reviews) | .head.sha = "h2"' <<<"$PRF")")" \
+    '["no","review submitted (CHANGES_REQUESTED)","CHANGES_REQUESTED","unknown","pat"]'
+_eq "no review of ours → NONE, nothing pushed past" "$(_facts "$(jq -c '.latest_reviews = [] | .reviews = []' <<<"$PRF")")" \
+    '["yes","no review submitted yet","NONE","no","pat"]'
 _eq "empty list → empty"                           "$(bash "$PRR" rank --login me --pr-data "$TMP/prdata.json" <<<'[]')" "[]"
 bash "$PRR" rank <<<'{}' >/dev/null 2>&1; _eq "not an array → usage error" "$?" "1"
 

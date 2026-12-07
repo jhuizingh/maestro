@@ -706,11 +706,12 @@ part ([state.md](./state.md), "`review`"), which the frontend sorts on. A baton 
 
 It re-emits the same array with the waiting reviews first, then the reviews whose state is
 unknown, then everything else (the input order is kept within each), and adds `review_pending`
-(`yes`/`unknown`/`no`) to every task and `review_why` to each `pr-review` one.
-Waiting means: the leaf is open, its PR is open, and either the user is in the PR's
-`reviewRequests` or has submitted no review on it yet. Once the review is submitted, the PR
-merges or closes, or the leaf is closed, the task drops back into the normal order — until a
-re-request puts the user back in `reviewRequests`. A PR that cannot be read (gh missing, offline,
+(`yes`/`unknown`/`no`) to every task and `review_why` to each `pr-review` one, with the facts it
+read when the PR could be read: `review_state`, `review_pushed_since` and `review_author`.
+Waiting means: the leaf is open, its PR is open, and the user is in the PR's `reviewRequests`,
+has submitted no review on it yet, or reviewed a commit that is no longer the PR's head (the
+author pushed since). Once the review is submitted, the PR merges or closes, or the leaf is
+closed, the task drops back into the normal order — until a re-request or a push puts it back. A PR that cannot be read (gh missing, offline,
 timed out, deleted) is `unknown`, with the reason in `review_why`: it may still be waiting, so it
 never reads as `no`, and a listing shows it as "review status unknown" beside the waiting ones.
 Each PR read has its own timeout and only a few run at once, so one hanging PR makes only its own

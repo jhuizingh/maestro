@@ -22,13 +22,15 @@
 //!  "list": [task, …],
 //!  "tasks": [{"leaf": "…", "get": task | null, "decisions": [decision, …] | null,
 //!             "branches": [entry, …] | null,
-//!             "review": {"pending": "yes"|"no"|"unknown", "why": "…"|null} | null,
+//!             "review": {"pending": "yes"|"no"|"unknown", "why": "…"|null,
+//!                        "state": "…", "pushed_since": "yes"|"no"|"unknown", "author": "…"} | null,
 //!             "changes": [{"repo": "…", "branch": "…", "change": change | null}]}]}
 //! ```
 //!
 //! A part that is `null` or missing was not read (the read failed, or was not asked for), and
 //! keeps what the file had. `review` is `pr-review.sh rank`'s verdict for a `pr-review` task,
-//! written whole as the task's `review` part. In `changes`, `"change": null` means the forge was asked and has no
+//! written whole as the task's `review` part. Every task written then has its `workflow`
+//! derived again from its file and its sessions. In `changes`, `"change": null` means the forge was asked and has no
 //! change request on that branch; a branch not listed keeps the change it had. `whoami: null`
 //! means the tracker was asked and could not say; a missing `whoami` keeps the file's.
 //!
@@ -38,7 +40,7 @@
 //! task files that stopped being active and have no local work are deleted.
 
 use baton_state::{
-    BranchEntry, Counts, Decision, ObservedChange, Review, Store, Summary, Task, TaskList,
+    BranchEntry, Counts, Decision, ObservedChange, Review, Session, Store, Summary, Task, TaskList,
     TrackerTask, Whoami, read,
 };
 use serde_json::{Value, json};
@@ -97,6 +99,11 @@ pub fn apply(store: &Store, input: &Value, only: Option<&str>) -> Result<Value, 
             }
         }
     }
+    let sessions: Vec<Session> = store
+        .sessions()
+        .into_iter()
+        .filter_map(|(_, s)| s.ok())
+        .collect();
     let mut written = 0;
     for t in &tasks {
         let Some(leaf) = t
@@ -193,6 +200,9 @@ pub fn apply(store: &Store, input: &Value, only: Option<&str>) -> Result<Value, 
             Ok(w) if w.wrote() => written += 1,
             Ok(_) => {}
             Err(e) => problem(&mut problems, leaf, "write", e.to_string()),
+        }
+        if let Err(e) = rederive(store, leaf, &sessions) {
+            problem(&mut problems, leaf, "workflow", e);
         }
     }
     if only.is_some() {
@@ -312,6 +322,26 @@ pub fn apply(store: &Store, input: &Value, only: Option<&str>) -> Result<Value, 
     }))
 }
 
+/// Derive a task's workflow state from its file as now written, and store it when its position
+/// or inputs changed.
+fn rederive(store: &Store, leaf: &str, sessions: &[Session]) -> Result<(), String> {
+    let Ok(task) = read::snapshot::<Task>(&store.task_path(leaf)) else {
+        return Ok(());
+    };
+    let now = baton_state::parse_time(&store.now()).ok_or("the clock gave no time")?;
+    let wf = baton_state::workflow::derive_task(&task, sessions, baton_state::pid_alive, now);
+    let same = task
+        .workflow
+        .as_ref()
+        .is_some_and(|o| o.position() == wf.position() && o.inputs == wf.inputs);
+    if !same {
+        store
+            .set_workflow(leaf, wf, "refresh", "refresh", None)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// Report one task's bad part: on stderr, and in the result's `problems`.
 fn problem(problems: &mut Vec<Value>, leaf: &str, part: &str, e: String) {
     eprintln!("baton-hook state refresh: {leaf}: {part}: {e}");
@@ -375,9 +405,27 @@ fn review(v: &Value, now: &str) -> Result<Review, String> {
         Some(Value::String(s)) => Some(s.clone()),
         Some(_) => return Err("review.why is a string".into()),
     };
+    let fact = |k: &str| -> Result<Option<String>, String> {
+        match v.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) if !s.is_empty() => Ok(Some(s.clone())),
+            Some(Value::String(_)) => Ok(None),
+            Some(_) => Err(format!("review.{k} is a string")),
+        }
+    };
+    let pushed_since = fact("pushed_since")?;
+    if pushed_since
+        .as_deref()
+        .is_some_and(|p| !matches!(p, "yes" | "no" | "unknown"))
+    {
+        return Err("review.pushed_since is yes, no or unknown".into());
+    }
     Ok(Review {
         pending: pending.into(),
         why,
+        state: fact("state")?.map(|s| s.to_ascii_uppercase()),
+        pushed_since,
+        author: fact("author")?,
         observed_at: now.into(),
         extra: Default::default(),
     })
@@ -566,6 +614,55 @@ mod tests {
                 .change
                 .is_none()
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_review_blocked_on_its_author_derives_the_blocked_group() {
+        let (s, dir) = store("review-blocked");
+        s.update_session("sess", true, |x| {
+            x.leaf = Some("wk-1".into());
+            x.role = "worker".into();
+            x.status = "needs_input".into();
+        })
+        .unwrap();
+        let get = |state: Value| {
+            json!({"id": "wk-1", "title": "R", "status": "in_progress",
+                   "labels": ["pr-review"], "state": state})
+        };
+        let bundle = |state: Value, review: Value| json!({"tasks": [{"leaf": "wk-1", "get": get(state), "review": review}]});
+        let reviewed = json!({"pending": "no", "why": "review submitted (CHANGES_REQUESTED)",
+                              "state": "changes_requested", "pushed_since": "no", "author": "pat"});
+        // Nothing declared: waiting on the author, grouped with blocked.
+        apply(&s, &bundle(Value::Null, reviewed.clone()), Some("wk-1")).unwrap();
+        let t = task(&s, "wk-1").unwrap();
+        assert_eq!(
+            t.review.unwrap().state.as_deref(),
+            Some("CHANGES_REQUESTED")
+        );
+        let w = t.workflow.unwrap();
+        assert_eq!((w.phase.as_str(), w.ball.as_str()), ("reviewed", "author"));
+        assert_eq!(w.who, ["pat"]);
+        // Declared blocked, with a session attached and waiting at its prompt.
+        let blocked = json!({"state": "blocked", "on": "pat: the must-fix"});
+        apply(&s, &bundle(blocked.clone(), reviewed.clone()), Some("wk-1")).unwrap();
+        let w = task(&s, "wk-1").unwrap().workflow.unwrap();
+        assert_eq!(w.ball, "external");
+        assert_eq!(w.who, ["pat: the must-fix"]);
+        assert!(w.flags.is_empty());
+        // The author pushed: back to us, the declaration stale.
+        let mut pushed = reviewed.clone();
+        pushed["pending"] = json!("yes");
+        pushed["pushed_since"] = json!("yes");
+        apply(&s, &bundle(blocked, pushed), Some("wk-1")).unwrap();
+        let w = task(&s, "wk-1").unwrap().workflow.unwrap();
+        assert_eq!((w.phase.as_str(), w.ball.as_str()), ("reviewing", "me"));
+        assert_eq!(w.flags, ["declared-stale"]);
+        // A bad fact is reported and the part kept.
+        let mut bad = reviewed;
+        bad["pushed_since"] = json!("maybe");
+        let out = apply(&s, &bundle(Value::Null, bad), Some("wk-1")).unwrap();
+        assert_eq!(out["problems"][0]["part"], "review");
         let _ = std::fs::remove_dir_all(dir);
     }
 

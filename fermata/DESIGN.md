@@ -778,10 +778,16 @@ Refinements made while building M1–M4. These are the current behaviour.
   when. A declared value fermata cannot read is shown as `state ?`, never as no state.
 - **Badges** (first match): needs you (an open decision, your pending question
   included, though not an answered one; the live session is `needs_input` /
-  `needs_permission`; or declared `waiting-on-me` or `waiting-on-action`) → **review requested** (see
+  `needs_permission`; or declared `waiting-on-me` or `waiting-on-action`. While the ball is held
+  elsewhere (below), a session `needs_input` with no dialog open in its pane is only idle at its
+  prompt and does not count; a dialog or a permission prompt still does) → **review requested** (see
   "Review waiting") → **review ?** (its state could not be read) → **overdue** (kept open and
   past its registry `until` date, see "Parked tasks"; or a declared `blocked` / `waiting-until`
-  whose `until` has passed) → **CI failing** (open PR with a failing check) → **state stale**
+  whose `until` has passed) → **CI failing** (open PR with a failing check) → **blocked**, when
+  the ball is held elsewhere: the task file's `workflow` (baton's derivation, written by every
+  refresh) has ball `external` (a declared `blocked`), `author` (a review whose author must act)
+  or `dependency`, without `declared-stale`. It outranks an attached session, so a review waiting
+  on its author reads `blocked · <on>`, or `waiting on <author>` with nothing declared → **state stale**
   (declared `waiting-on-review`, but its PR has merged, closed or been approved) → **stalled**
   (declared `working`, but no unfinished worker, no live session, and no change for 4 h) → ready
   to merge (open, not draft, APPROVED, no failing or pending checks) → waiting on CI (open with

@@ -174,7 +174,7 @@ pub fn task(t: &JoinedTask, ctx: Option<&Context>, me: Option<&str>, rank: usize
         labels: t.task.labels.clone(),
         parent: t.task.parent.clone(),
         badge: badge(t.badge),
-        badge_text: t.badge.label().into(),
+        badge_text: t.badge_text(),
         rank,
         pin_rank: t.pin_rank,
         pins: pins(t, ctx),

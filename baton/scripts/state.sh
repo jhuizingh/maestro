@@ -182,7 +182,7 @@ _changes() {
 }
 
 # _review <leaf> <get json>: the verdict of `pr-review.sh rank` for a task labelled pr-review, as
-# {pending, why}; nothing for any other task, and nothing when rank fails (the part keeps what it
+# {pending, why, state, pushed_since, author}; nothing for any other task, and nothing when rank fails (the part keeps what it
 # had). The list's own object may lack the description the PR link lives in, so the task is read
 # in full first. rank reads the forge itself, through the same context file.
 _review() {
@@ -193,7 +193,8 @@ _review() {
   ranked="$("$HERE/pr-review.sh" rank --context "$CTXF" 2>/dev/null <<<"[$full]")" || return 0
   jq -ce 'select(type == "array" and length == 1) | .[0]
     | select(.review_pending | IN("yes", "no", "unknown"))
-    | {pending: .review_pending, why: (.review_why // null)}' <<<"$ranked" 2>/dev/null
+    | {pending: .review_pending, why: (.review_why // null), state: (.review_state // null),
+       pushed_since: (.review_pushed_since // null), author: (.review_author // null)}' <<<"$ranked" 2>/dev/null
 }
 
 # _task <leaf> [<get json>]: one bundle entry. A part whose read failed is null.

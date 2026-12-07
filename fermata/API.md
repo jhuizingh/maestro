@@ -232,7 +232,7 @@ worktrees are in the data.
 |---|---|
 | `context`, `id`, `title` | |
 | `assignee`?, `priority`?, `labels`, `parent`? | from the tracker |
-| `badge`, `badge_text` | its state, as a value (below) and in words |
+| `badge`, `badge_text` | its state, as a value (below) and in words. A `blocked` badge whose holder baton named reads `blocked · <who>`, or `waiting on <author>` for a review waiting on its author |
 | `rank` | its place in the order within its context, from 0 |
 | `pin_rank`? | its place in the context's pins, from 0 |
 | `pins` | `ticket`, `epic`: which of its links are pinned |

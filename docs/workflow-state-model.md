@@ -100,8 +100,8 @@ without the model needing a blocked phase:
 | group | balls | reads as |
 |---|---|---|
 | moving | `agent`, `ci` | nothing to do, it's progressing |
-| needs a person | `me`, `reviewer`, `author` | someone named has to act |
-| blocked | `dependency`, `external` | can't move until something else happens |
+| needs a person | `me`, `reviewer` | someone named has to act |
+| blocked | `author`, `dependency`, `external` | can't move until something else happens |
 | parked | `date`, `nobody` | deliberately not moving |
 
 `unknown` stands outside the groups and is always shown.

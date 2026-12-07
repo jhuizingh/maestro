@@ -652,6 +652,12 @@ impl Loader {
             last_change,
             review_waiting,
             review_unknown,
+            workflow: f.workflow.as_ref().map(|w| crate::model::Workflow {
+                phase: w.phase.clone(),
+                ball: w.ball.clone(),
+                who: w.who.clone(),
+                flags: w.flags.clone(),
+            }),
             observed: observed_of(f),
         };
         crate::prompts::apply(&mut j);
@@ -709,8 +715,14 @@ pub fn badge_at(
 ) -> Badge {
     let open_pr = j.pr.as_ref().filter(|p| p.state == "OPEN");
     let declared = j.task.state.as_ref().map(|s| s.state.as_str());
+    let held = j.workflow.as_ref().is_some_and(|w| w.held_elsewhere());
+    // While somebody else holds the ball, a session idle at its prompt asks nothing: only a
+    // dialog open in the pane, or a permission prompt, does.
+    let asks = |s: &Session| {
+        s.needs_input() && (!held || s.prompt_open.is_some() || s.status == "needs_permission")
+    };
     if j.open_decisions().next().is_some()
-        || j.session.as_ref().is_some_and(|s| s.needs_input())
+        || j.session.as_ref().is_some_and(asks)
         || matches!(declared, Some("waiting-on-me" | "waiting-on-action"))
     {
         Badge::NeedsYou
@@ -722,6 +734,8 @@ pub fn badge_at(
         Badge::Overdue
     } else if open_pr.is_some_and(|p| p.checks.fail > 0) {
         Badge::CiFailing
+    } else if held {
+        Badge::Blocked
     } else if declared == Some("waiting-on-review") && review_state_stale(j) {
         Badge::StateStale
     } else if declared == Some("working") && stalled(j, now) {
@@ -833,6 +847,7 @@ pub mod tests {
             last_change: None,
             review_waiting: None,
             review_unknown: None,
+            workflow: None,
             observed: Default::default(),
         }
     }
@@ -993,6 +1008,63 @@ pub mod tests {
         assert_eq!(badge_on(&k, today), Badge::Unknown);
         k.task.labels = vec!["keep-task-open".into()];
         assert_eq!(badge_on(&k, today), Badge::Overdue);
+    }
+
+    #[test]
+    fn a_review_held_by_its_author_is_blocked_not_needs_you() {
+        let today = chrono::NaiveDate::parse_from_str("2026-12-02", "%Y-%m-%d").unwrap();
+        let wf = |ball: &str, who: &str, flags: &[&str]| crate::model::Workflow {
+            phase: "reviewed".into(),
+            ball: ball.into(),
+            who: vec![who.into()],
+            flags: flags.iter().map(|f| f.to_string()).collect(),
+        };
+        let mut j = jt("r");
+        j.task.labels = vec!["pr-review".into()];
+        declared(&mut j, "blocked", None);
+        j.task.state.as_mut().unwrap().on = Some("pat: the must-fix".into());
+        j.workflow = Some(wf("external", "pat: the must-fix", &[]));
+        // A session attached, idle at its prompt after a turn that ended on a question.
+        j.session = Some(Session {
+            status: "needs_input".into(),
+            status_message: Some("Claude is waiting for your input".into()),
+            ..Default::default()
+        });
+        let shown = |j: &mut JoinedTask| {
+            j.badge = badge_on(j, today);
+            (j.badge, j.badge_text())
+        };
+        assert_eq!(
+            shown(&mut j),
+            (Badge::Blocked, "blocked · pat: the must-fix".into())
+        );
+        j.session.as_mut().unwrap().status = "idle".into();
+        assert_eq!(shown(&mut j).0, Badge::Blocked);
+        // Nothing declared: waiting on the author, grouped with blocked.
+        j.task.state = None;
+        j.workflow = Some(wf("author", "pat", &[]));
+        assert_eq!(shown(&mut j), (Badge::Blocked, "waiting on pat".into()));
+        // A dialog open in the pane, a permission prompt, or a decision still needs you.
+        let s = j.session.as_mut().unwrap();
+        s.status = "needs_input".into();
+        s.prompt_open = Some("AskUserQuestion".into());
+        assert_eq!(shown(&mut j).0, Badge::NeedsYou);
+        let s = j.session.as_mut().unwrap();
+        s.prompt_open = None;
+        s.status = "needs_permission".into();
+        assert_eq!(shown(&mut j).0, Badge::NeedsYou);
+        j.session.as_mut().unwrap().status = "idle".into();
+        j.decisions = vec![Default::default()];
+        assert_eq!(shown(&mut j).0, Badge::NeedsYou);
+        j.decisions.clear();
+        // The author pushed: baton's verdict says waiting on you, and the declaration is stale.
+        j.workflow = Some(wf("me", "", &["declared-stale"]));
+        j.review_waiting = Some("pushed since your review (CHANGES_REQUESTED)".into());
+        assert_eq!(shown(&mut j).0, Badge::ReviewRequested);
+        // Stale and still external is not held either.
+        j.review_waiting = None;
+        j.workflow = Some(wf("external", "pat", &["declared-stale"]));
+        assert_eq!(shown(&mut j).0, Badge::Interactive);
     }
 
     fn declared(j: &mut JoinedTask, state: &str, until: Option<&str>) {
