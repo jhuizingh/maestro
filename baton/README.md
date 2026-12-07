@@ -664,10 +664,10 @@ tracker and the forge after a tracker pull, on each sweep, when a session's hook
 passing it off as now, and keeps working with the tracker unreachable and no network.
 
 The `baton-hook` binary writes the files, through the `baton-state` library that Rust readers use
-too: `baton-hook claude-code event` on every session hook, and `baton-hook state …` from
-`baton:start`, `resume`, `pr`, `finish`, `cleanup-worktrees`, the write-through and the refresh.
-Snapshots are rewritten atomically and only when something changed, and a task's `last_activity`
-at most once a minute. kiro sessions write nothing until their decoder lands (phase 4f).
+too: `baton-hook <agent> event` on every session hook (`claude-code` or `kiro`), and
+`baton-hook state …` from `baton:start`, `resume`, `pr`, `finish`, `cleanup-worktrees`, the
+write-through and the refresh. Snapshots are rewritten atomically and only when something changed,
+and a task's `last_activity` at most once a minute.
 
 ### The frontend command
 A frontend (fermata, a statusline, a menu-bar app) reads the state directory and calls one baton

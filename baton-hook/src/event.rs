@@ -210,7 +210,19 @@ pub fn apply(
     let mut activity: Option<String> = None;
     let mut task_edit: Box<dyn FnOnce(&mut baton_state::Task)> = Box::new(|_| {});
 
-    let start = matches!(d.ev, Ev::SessionStart { .. });
+    // For an agent whose prompt opens a session (kiro), a prompt to a new session, or to one that
+    // ended or whose process is gone (a resume), is the session's start; its later SessionStart
+    // then changes nothing.
+    let opens = agent.prompt_opens_session();
+    let previous: Option<Session> = (!fresh)
+        .then(|| read::snapshot(&store.session_path(sid)).ok())
+        .flatten();
+    let reopened = previous
+        .as_ref()
+        .is_some_and(|s| s.status == "ended" || s.pid.is_some_and(|p| !probe.alive(p)));
+    let opening = opens && matches!(d.ev, Ev::Prompt { .. }) && (fresh || reopened);
+    let late_start = opens && matches!(d.ev, Ev::SessionStart { .. }) && !fresh;
+    let start = (matches!(d.ev, Ev::SessionStart { .. }) && !late_start) || opening;
     let (tmux, pid, branch) = if start || fresh {
         let dir = d.cwd.clone().unwrap_or_else(|| who.launch_dir.clone());
         (probe.tmux(), probe.agent_pid(), probe.branch(&dir))
@@ -223,6 +235,9 @@ pub fn apply(
 
     let mut edit_session: Box<dyn FnOnce(&mut Session) + '_> = Box::new(|_| {});
     match &d.ev {
+        Ev::SessionStart { .. } if late_start => {
+            // kiro: the prompt before it already opened the session and set what it is doing.
+        }
         Ev::SessionStart { source: how } => {
             edit_session = Box::new(|s| {
                 s.status = "idle".into();
@@ -247,10 +262,20 @@ pub fn apply(
                 s.status = "working".into();
                 s.waiting = None;
                 s.idle_since = None;
+                if opening {
+                    s.ended_at = None;
+                }
                 if person {
                     s.set_last_prompt(Some(&t2));
                 }
             });
+            if opening {
+                events.push(Body::SessionStart {
+                    role: who.role.clone(),
+                    agent: agent.name().into(),
+                    resumed: reopened.then_some(true),
+                });
+            }
             if person {
                 let t3 = text.clone();
                 task_edit = Box::new(move |t| t.set_last_prompt(Some(&t3)));
@@ -867,15 +892,11 @@ mod tests {
             *self.clock.lock().unwrap() += chrono::Duration::seconds(secs);
         }
         fn fire(&self, who: &Who, payload: Value) {
-            let d = Agent::ClaudeCode.decode(&payload).expect("decodes");
-            apply(
-                &self.store(&who.context),
-                Agent::ClaudeCode,
-                who,
-                &d,
-                &self.fake,
-            )
-            .unwrap();
+            self.fire_as(Agent::ClaudeCode, who, payload);
+        }
+        fn fire_as(&self, agent: Agent, who: &Who, payload: Value) {
+            let d = agent.decode(&payload).expect("decodes");
+            apply(&self.store(&who.context), agent, who, &d, &self.fake).unwrap();
         }
         fn session(&self, ctx: &str, id: &str) -> Session {
             read::snapshot(&self.store(ctx).session_path(id)).unwrap()
@@ -1319,5 +1340,105 @@ mod tests {
         assert!(within("2026-12-03T18:00:00Z", "2026-12-03T18:00:01Z", 2));
         assert!(!within("2026-12-03T18:00:00Z", "2026-12-03T18:00:02Z", 2));
         assert!(injected("  [SYSTEM NOTIFICATION x"));
+    }
+
+    #[test]
+    fn a_kiro_prompt_opens_the_session_and_its_late_start_changes_nothing() {
+        let mut w = world("kiro");
+        let who = worker();
+        let kev = |name: &str, extra: Value| {
+            let mut v =
+                json!({"session_id": "sess_k", "hook_event_name": name, "cwd": "/wt/jbh-1"});
+            v.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            v
+        };
+        // A new launch: kiro fires the first prompt before SessionStart.
+        w.fire_as(
+            Agent::Kiro,
+            &who,
+            kev("UserPromptSubmit", json!({"prompt": "run baton-resume"})),
+        );
+        let s = w.session("jbh", "sess_k");
+        assert_eq!((s.status.as_str(), s.agent.as_str()), ("working", "kiro"));
+        assert_eq!(
+            (s.pid, s.tmux.as_ref().unwrap().pane_id.as_str()),
+            (Some(100), "%3")
+        );
+        assert!(s.transcript.is_none());
+        w.tick(1);
+        w.fire_as(Agent::Kiro, &who, kev("SessionStart", json!({})));
+        assert_eq!(
+            w.session("jbh", "sess_k").status,
+            "working",
+            "the late start keeps the turn"
+        );
+        let kinds: Vec<_> = w
+            .events("jbh", Some("jbh-1"))
+            .iter()
+            .map(|e| e.kind.clone())
+            .collect();
+        assert_eq!(
+            kinds,
+            ["session-start", "prompt"],
+            "one start, before the prompt"
+        );
+
+        w.fire_as(
+            Agent::Kiro,
+            &who,
+            kev(
+                "PreToolUse",
+                json!({"tool_name": "execute_bash",
+                                                                 "tool_input": {"command": "ls"}}),
+            ),
+        );
+        w.fire_as(Agent::Kiro, &who, kev("Stop", json!({})));
+        let s = w.session("jbh", "sess_k");
+        assert_eq!(
+            (s.status.as_str(), s.last_tool.as_deref()),
+            ("idle", Some("execute_bash"))
+        );
+        w.fire_as(Agent::Kiro, &who, kev("SessionEnd", json!({})));
+        assert_eq!(w.session("jbh", "sess_k").status, "ended");
+
+        // --resume-id: no SessionStart, a new process; the prompt reopens the session.
+        w.tick(60);
+        w.fake.pid = 200;
+        w.fake.alive = vec![200];
+        w.fire_as(
+            Agent::Kiro,
+            &who,
+            kev("UserPromptSubmit", json!({"prompt": "carry on"})),
+        );
+        let s = w.session("jbh", "sess_k");
+        assert_eq!(
+            (s.status.as_str(), s.pid, s.ended_at.as_deref()),
+            ("working", Some(200), None)
+        );
+        let starts: Vec<_> = w
+            .events("jbh", Some("jbh-1"))
+            .into_iter()
+            .filter_map(|e| match e.body()? {
+                Body::SessionStart { resumed, .. } => Some(resumed),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(starts, [None, Some(true)]);
+
+        // A later prompt to the live session is only a prompt.
+        w.fire_as(Agent::Kiro, &who, kev("Stop", json!({})));
+        w.fire_as(
+            Agent::Kiro,
+            &who,
+            kev("UserPromptSubmit", json!({"prompt": "next"})),
+        );
+        let n = w
+            .events("jbh", Some("jbh-1"))
+            .iter()
+            .filter(|e| matches!(e.body(), Some(Body::SessionStart { .. })))
+            .count();
+        assert_eq!(n, 2);
     }
 }

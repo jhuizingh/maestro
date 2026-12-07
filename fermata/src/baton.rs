@@ -10,6 +10,18 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 const FRONTEND_TIMEOUT: Duration = Duration::from_secs(20);
+/// The verbs that write the tracker get longer: on a loaded machine a reply's write and its
+/// state write-through can pass 20 s (seen on 2026-12-07, jbh-o6ao), and a write killed then has
+/// usually landed already, so the person is told it failed when it did not.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long `frontend.sh <verb>` may take.
+fn timeout_for(verb: &str) -> Duration {
+    match verb {
+        "reply" | "note" | "decide" | "resolve" => WRITE_TIMEOUT,
+        _ => FRONTEND_TIMEOUT,
+    }
+}
 
 /// The interface number (`frontend.sh version`'s `frontend`) this fermata is written for.
 pub const FRONTEND: u64 = 1;
@@ -122,7 +134,7 @@ fn raw_call(baton: &Path, context: Option<&str>, args: &[&str]) -> Result<CmdOut
         Some(&std::env::temp_dir()),
         &[],
         None,
-        FRONTEND_TIMEOUT,
+        timeout_for(args.first().copied().unwrap_or("")),
     )?;
     // The verb and its id: what follows may be text the user typed.
     let what = args[..args.len().min(2)].join(" ");
@@ -311,6 +323,16 @@ impl Frontend for ShellFrontend {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tracker_writes_get_longer_than_reads() {
+        for v in ["reply", "note", "decide", "resolve"] {
+            assert_eq!(super::timeout_for(v), super::WRITE_TIMEOUT, "{v}");
+        }
+        for v in ["version", "refresh", "resume-argv", "session-names", ""] {
+            assert_eq!(super::timeout_for(v), super::FRONTEND_TIMEOUT, "{v}");
+        }
+    }
+
     use super::*;
 
     #[test]
