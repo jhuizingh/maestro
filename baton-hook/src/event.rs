@@ -243,10 +243,13 @@ pub fn apply(
             let person = !injected(text);
             let text = text.clone();
             let t2 = text.clone();
+            let n = now.clone();
             edit_session = Box::new(move |s| {
                 s.status = "working".into();
                 s.waiting = None;
                 s.idle_since = None;
+                s.turn_started_at = Some(n);
+                s.declared_state = None;
                 if person {
                     s.set_last_prompt(Some(&t2));
                 }
@@ -407,9 +410,16 @@ pub fn apply(
                 return Ok(());
             }
             let (m, n) = (message.clone(), now.clone());
+            // A worker's task: was its declared state written in this turn? A fact, read from the
+            // task file the tracker writes through to; nothing here reads the message.
+            let declared = who.leaf.as_deref().map(|leaf| declared_at(store, leaf));
             edit_session = Box::new(move |s| {
                 s.status = "idle".into();
                 s.waiting = None;
+                s.declared_state = declared.map(|d| {
+                    let since = s.turn_started_at.as_deref().unwrap_or(&s.started_at);
+                    declared_marker(d.as_deref(), since).to_string()
+                });
                 s.idle_since = Some(n);
                 s.set_last_message(Some(&m));
             });
@@ -517,6 +527,26 @@ pub fn apply(
         store.prune(|p| probe.alive(p))?;
     }
     Ok(())
+}
+
+/// When the task's declared state was set: `None` when none is declared (or the task file can't
+/// be read), `Some("")` when one is declared with no readable time.
+fn declared_at(store: &Store, leaf: &str) -> Option<String> {
+    let task: baton_state::Task = read::snapshot(&store.task_path(leaf)).ok()?;
+    let tracker = task.tracker?;
+    tracker.declared()?;
+    let at = tracker.state.as_ref()?.get("at").and_then(Value::as_str);
+    Some(at.unwrap_or_default().to_string())
+}
+
+/// `current` when the declared state was set at or after `since` (the turn's start), `stale` when
+/// before it (or its time can't be read), `none` when nothing is declared (state.md, sessions).
+fn declared_marker(at: Option<&str>, since: &str) -> &'static str {
+    let Some(at) = at else { return "none" };
+    match (baton_state::parse_time(at), baton_state::parse_time(since)) {
+        (Some(a), Some(b)) if a >= b => "current",
+        _ => "stale",
+    }
 }
 
 /// End older sessions in the seat this one now occupies, in every context: the same agent process
@@ -1024,6 +1054,72 @@ mod tests {
                 .all(|e| e.source == "hook:claude-code" && e.session_id.as_deref() == Some("s1"))
         );
         assert!(w.events("jbh", None).is_empty(), "nothing in the home log");
+    }
+
+    #[test]
+    fn a_turn_end_marks_whether_the_declared_state_was_written_in_the_turn() {
+        let w = world("declared");
+        let who = worker();
+        let declare = |at: &str| {
+            let get = json!({"id": "jbh-1", "title": "t", "status": "in_progress",
+                             "state": {"state": "waiting-on-review", "on": "PR #1", "at": at}});
+            w.store("jbh")
+                .update_task("jbh-1", true, |t| {
+                    t.tracker = Some(baton_state::TrackerTask::from_get(&get, at).unwrap());
+                })
+                .unwrap();
+        };
+        let turn = |prompt: &str| {
+            w.fire(&who, ev("UserPromptSubmit", json!({"prompt": prompt})));
+            w.tick(30);
+        };
+        let stop = || {
+            w.fire(&who, ev("Stop", json!({"last_assistant_message": "ok"})));
+            w.session("jbh", "s1")
+        };
+        w.fire(&who, ev("SessionStart", json!({"source": "startup"})));
+        w.tick(5);
+
+        // Nothing declared at all.
+        turn("go");
+        assert_eq!(stop().declared_state.as_deref(), Some("none"));
+
+        // Declared in this turn (after its prompt): current.
+        w.tick(5);
+        turn("open the PR");
+        declare(&w.store("jbh").now());
+        w.tick(5);
+        let s = stop();
+        assert_eq!(s.declared_state.as_deref(), Some("current"));
+        assert_eq!(s.turn_started_at.as_deref(), Some("2026-12-03T18:00:40Z"));
+
+        // A new turn clears it while it runs, and ends stale when it declares nothing.
+        w.tick(60);
+        w.fire(&who, ev("UserPromptSubmit", json!({"prompt": "merge it"})));
+        let s = w.session("jbh", "s1");
+        assert_eq!(
+            (s.declared_state, s.turn_started_at.as_deref()),
+            (None, Some("2026-12-03T18:02:15Z"))
+        );
+        w.tick(30);
+        assert_eq!(stop().declared_state.as_deref(), Some("stale"));
+
+        // A declared state with no readable time can't be shown current.
+        turn("again");
+        declare("not a time");
+        assert_eq!(stop().declared_state.as_deref(), Some("stale"));
+
+        // A home session has no task, so no marker.
+        let h = home();
+        let hev = |name: &str, extra: Value| {
+            let mut v = ev(name, extra);
+            v["session_id"] = json!("h1");
+            v
+        };
+        w.fire(&h, hev("SessionStart", json!({"source": "startup"})));
+        w.fire(&h, hev("UserPromptSubmit", json!({"prompt": "sweep"})));
+        w.fire(&h, hev("Stop", json!({"last_assistant_message": "done"})));
+        assert_eq!(w.session("jbh", "h1").declared_state, None);
     }
 
     #[test]

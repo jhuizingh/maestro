@@ -55,6 +55,27 @@ answer without visiting the pane. Do it in the same turn as the text, before you
 - A backend without the decision verbs (`capabilities.decisions` is not `true`, exit 4) gets the
   plain-text question alone.
 
+Declare the task `waiting-on-me` in the same turn, so its declared state says what the pane says
+([declared-state.md](./declared-state.md), "Keeping it current"):
+
+```bash
+"$TRK" state <task-id> waiting-on-me --why "Merge #12 now?" --by session
+```
+
+## Asking the user to do something
+
+When the session stops because the user has to **do** something before it can go on (trigger
+the job whose logs it needs, restart a device, try a preview), that is not a question: there
+are no options and no decision. Say what to do in plain text, and declare it in the same turn:
+
+```bash
+"$TRK" state <task-id> waiting-on-action --on "run the nightly import once, then I check its logs" --by session
+```
+
+`--on` is the action as the user should read it; a reader shows it verbatim ("waiting on you: …").
+When the user says it's done, declare `working` and carry on. A question that comes with the
+action ("which room?") is still posed as a decision, as above.
+
 ## Reading the answer
 
 Accept any of these as the answer:
@@ -80,6 +101,9 @@ Once you have acted on the answer, close the decision:
 ```bash
 "$TRK" resolve <task-id> <decision-id> --outcome "<what you did>"
 ```
+
+and move the declared state on (`working`, or whatever the task now waits on): leaving
+`waiting-on-me` behind after the answer is in tells every reader the user still owes something.
 
 If the answer came in the pane rather than through fermata, record it first, so the task carries
 it: `"$TRK" reply <task-id> <decision-id> --kind answer --by user --text "<the answer>"`.

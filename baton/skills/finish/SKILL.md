@@ -88,6 +88,20 @@ session). If any are unmet, list them and ask how to proceed — do not silently
 applies even when `AUTONOMOUS=yes`, since unmet acceptance criteria are a real blocker, not a
 confirmation gate.
 
+**A criterion that waits on the user doing something** — a post-deploy check they have to
+trigger (trigger the job so its logs show the change, restart the device, try the change on a phone) —
+is unmet for now, not deferred. Before you stop, declare it, so every reader shows what you are
+waiting for and the merged PR's `waiting-on-review` is not left behind
+([declared-state.md](../../references/declared-state.md), "Keeping it current"):
+
+```bash
+"$TRK" state "$LEAF" waiting-on-action --on "<the action, worded for the user>" --by session
+```
+
+Tell the user the same action in plain text and end the turn. When they say it's done, declare
+`working`, verify the criterion, and carry on from this step. A write that fails is reported and
+does not stop the skill; a backend without the verb (exit 4) is skipped silently.
+
 One valid answer to "how to proceed" is that this worktree's work is genuinely done and merged,
 but one or more criteria are *deliberately deferred* rather than blocked — e.g. a criterion that
 can't be verified until more time/data has elapsed. In that case the bead should stay open for

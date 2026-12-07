@@ -70,6 +70,15 @@ only in the transcript:
 
 An `answer` is acted on and then resolved (`tracker.md`, "Decisions").
 
+## Declared state
+
+Keep each task's declared state current as it moves, from the home session and from workers
+alike: `waiting-on-me` with a question, `waiting-on-action --on "<what to do>"` when the user has
+to do something, `working` once they have, and the right state after a merge rather than the
+`waiting-on-review` the PR left. The table is in [declared-state.md](./declared-state.md),
+"Keeping it current". A worker's session hook records at each turn end whether the turn declared
+anything, so a stale state shows as such instead of being read from the message.
+
 ## Writing to a task
 
 A turn that writes to a task (a note, its state, a decision, a message to its worker) should say

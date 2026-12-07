@@ -801,6 +801,13 @@ SD="$(_t decide st-1 --question "Which layout?")"
 _t state st-1 working --on "worker session" >/dev/null
 _eq "…and never while a decision with an id is open" "$(_t label-list st-1 | jq -r 'index("needs-decision") != null')" "true"
 _t resolve st-1 "$SD" >/dev/null
+_eq "waiting-on-action needs --on (the action)" "$(_t state st-1 waiting-on-action >/dev/null 2>&1; echo $?)" "1"
+OUT="$(_t state st-1 waiting-on-action --on "run the import once, then I check its logs")"
+_eq "waiting-on-action carries the action verbatim" "$(_t get st-1 | jq -r '"\(.state.state)|\(.state.on)"')" \
+  "waiting-on-action|run the import once, then I check its logs"
+_mkissue st-4 open
+_t state st-4 waiting-on-action --on "restart the router" >/dev/null
+_eq "waiting-on-action claims an open task"  "$(_t get st-4 | jq -r .status)" "in_progress"
 _eq "clear prints null"                      "$(_t state st-1 clear)" "null"
 _eq "…and removes the state"                 "$(_t get st-1 | jq -c .state)" "null"
 _eq "clear takes no options"                 "$(_t state st-1 clear --why x >/dev/null 2>&1; echo $?)" "1"

@@ -711,7 +711,7 @@ pub fn badge_at(
     let declared = j.task.state.as_ref().map(|s| s.state.as_str());
     if j.open_decisions().next().is_some()
         || j.session.as_ref().is_some_and(|s| s.needs_input())
-        || declared == Some("waiting-on-me")
+        || matches!(declared, Some("waiting-on-me" | "waiting-on-action"))
     {
         Badge::NeedsYou
     } else if j.review_waiting.is_some() {
@@ -1019,6 +1019,7 @@ pub mod tests {
         j.last_change = Some("2026-12-02T11:00:00Z".into());
         for (st, b) in [
             ("waiting-on-me", Badge::NeedsYou),
+            ("waiting-on-action", Badge::NeedsYou),
             ("working", Badge::Working),
             ("waiting-on-review", Badge::InReview),
             ("paused", Badge::Paused),

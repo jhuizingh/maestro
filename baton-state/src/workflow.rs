@@ -413,6 +413,8 @@ pub fn derive(i: &Inputs, now: DateTime<Utc>) -> Derived {
                 d.until.clone(),
             )),
             "paused" => Some((Ball::Nobody, vec![], None)),
+            // The user has something to do in the world: theirs in any open phase.
+            "waiting-on-action" => Some((Ball::Me, f.driver(), None)),
             "waiting-until" => Some((Ball::Date, vec![], d.until.clone())),
             _ => None,
         };
@@ -621,7 +623,9 @@ fn task_position(f: &Facts, notes: &mut Vec<String>) -> Position {
                     flags,
                 );
             }
-            "waiting-on-me" => return (phase, Ball::Me, f.driver(), None, flags),
+            "waiting-on-me" | "waiting-on-action" => {
+                return (phase, Ball::Me, f.driver(), None, flags);
+            }
             "waiting-on-review" => return (phase, Ball::Reviewer, vec![], None, flags),
             _ => {}
         }

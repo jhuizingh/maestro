@@ -607,6 +607,13 @@ fn declared_state_sets_the_ball() {
         "date"
     );
     assert_eq!(pos(dec(json!({"state": "waiting-on-me"}))).1, "me");
+    assert_eq!(
+        pos(dec(
+            json!({"state": "waiting-on-action", "on": "run the import once"})
+        ))
+        .1,
+        "me"
+    );
     assert_eq!(pos(dec(json!({"state": "working"}))).1, "agent");
     // a declared parking state holds in review too (a release freeze)
     let frozen = with(
@@ -619,6 +626,17 @@ fn declared_state_sets_the_ball() {
         json!({"state": "blocked", "on": "release freeze"}),
     );
     assert_eq!(pos(frozen), ("in-review".into(), "external".into()));
+    // so does an action the user has to take (check the preview deploy), over pending checks
+    let act = with(
+        with(
+            pr(t("not-ready", "in_progress", "no", "yes", "no"), "open"),
+            &["change", "checks"],
+            json!({"pending": ["v"]}),
+        ),
+        &["tracker", "declared"],
+        json!({"state": "waiting-on-action", "on": "check the preview deploy"}),
+    );
+    assert_eq!(pos(act), ("in-review".into(), "me".into()));
 }
 
 #[test]

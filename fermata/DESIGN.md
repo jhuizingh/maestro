@@ -44,7 +44,7 @@ clients, with an optional HTTP server on loopback, 2026-11-24. Local to this mac
 |---|---|---|
 | Context | A baton context: tracker, member repos, workspace repo | `~/.config/baton/registry.yaml` → each workspace's `context.yaml` |
 | Task | A tracker leaf: id, title, status, assignee, labels, notes, declared state | its task file in baton's state directory (`tasks/<leaf>.json`, its `tracker` part; baton `references/state.md`) |
-| Declared state | Where a not-closed task stands, from baton's closed vocabulary (`waiting-on-me`, `working`, `waiting-on-review`, `blocked`, `paused`, `waiting-until`, `done-pending-cleanup`), with its `on`/`until`/`why`/`next`, who set it and when | the task file's `tracker.state` (baton `references/declared-state.md`) |
+| Declared state | Where a not-closed task stands, from baton's closed vocabulary (`waiting-on-me`, `waiting-on-action`, `working`, `waiting-on-review`, `blocked`, `paused`, `waiting-until`, `done-pending-cleanup`), with its `on`/`until`/`why`/`next`, who set it and when | the task file's `tracker.state` (baton `references/declared-state.md`) |
 | You | The name `claim` assigns tasks to, per context | the context's `context.json` (`whoami.user`) |
 | Links | Ticket, epic, PR, plus any extra URLs | ticket/epic: context adapter; worktree, branches and PR: the task file (`worktree`, `branches.items[]` with each one's `change`) |
 | Progress | One-line status, done, next, checklist count | context adapter (files), latest worker report |
@@ -773,12 +773,12 @@ Refinements made while building M1–M4. These are the current behaviour.
 - **Declared state** (the task's `state`, written by `tracker.sh state`) is what a task says it
   is doing; the badges below are what fermata sees. The row shows both: the badge column holds
   the first match of the ladder, and when the task declared a state the title cell ends with it
-  (`— waiting-on-review PR #12`, `— blocked on Security sign-off until 2026-12-01`,
+  (`— waiting-on-review PR #12`, `— waiting on you: restart the router`, `— blocked on Security sign-off until 2026-12-01`,
   `— paused: user stopped the CI wait`). The detail view has a `state` line with who set it and
   when. A declared value fermata cannot read is shown as `state ?`, never as no state.
 - **Badges** (first match): needs you (an open decision, your pending question
   included, though not an answered one; the live session is `needs_input` /
-  `needs_permission`; or declared `waiting-on-me`) → **review requested** (see
+  `needs_permission`; or declared `waiting-on-me` or `waiting-on-action`) → **review requested** (see
   "Review waiting") → **review ?** (its state could not be read) → **overdue** (kept open and
   past its registry `until` date, see "Parked tasks"; or a declared `blocked` / `waiting-until`
   whose `until` has passed) → **CI failing** (open PR with a failing check) → **state stale**

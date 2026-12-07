@@ -135,7 +135,7 @@ argument after the verb.
 | `label-add <id> <label>` / `label-remove <id> <label>` | one label per call. |
 | `link <from> <to> --type <blocks\|parent-child\|relates-to\|discovered-from>` | records a dependency edge. |
 | `note <id> <text>` | appends to the task's long-form notes. |
-| `state <id> <state> [--on <t>] [--until YYYY-MM-DD] [--why <t>] [--next <t>] [--by <who>]` / `state <id> clear` | sets (or clears) the task's **declared state** from a closed vocabulary, stamped with when and by whom; prints the stored object. `waiting-on-me` claims an open task, and leaving `waiting-on-me` removes `needs-decision`. Refused on a closed task. The vocabulary, required fields and bookkeeping are in [declared-state.md](./declared-state.md). |
+| `state <id> <state> [--on <t>] [--until YYYY-MM-DD] [--why <t>] [--next <t>] [--by <who>]` / `state <id> clear` | sets (or clears) the task's **declared state** from a closed vocabulary, stamped with when and by whom; prints the stored object. `waiting-on-me` and `waiting-on-action` claim an open task, and leaving `waiting-on-me` removes `needs-decision`. Refused on a closed task. The vocabulary, required fields and bookkeeping are in [declared-state.md](./declared-state.md). |
 
 **`--priority` is a number, and `0` is the highest.** A backend maps it onto its own scale (beads
 is `0`–`4` already, and passes it through).
@@ -775,10 +775,10 @@ older baton (or a hand inspection with `bd label list`) working.
 | caller | verbs |
 |---|---|
 | `baton:start` | `get`, `children`, `create`, `ready`, `list`, `claim`, `deps`, **`record-branch`**, `state` (`working`); for `--review` also `link` (re-review) and **`update-branch`** (`kind`, `pr`, `pr_url`); `label-add` + `note` only for a user-directed `autonomous-safe` grant; then `tracker-sync.sh push` |
-| `baton:resume` | `get`; `label-add` + `note` only for a user-directed `autonomous-safe` grant, then `tracker-sync.sh push` |
+| `baton:resume` | `get`, `state` (`working`, unless the declared state still holds); `label-add` + `note` only for a user-directed `autonomous-safe` grant, then `tracker-sync.sh push` |
 | `baton:status` | `get`, `deps`, **`list-branches`** (read-only: never `claim`, `sync`, or any write) — read through `scripts/branch-readiness.sh` |
 | `baton:pr` | `get`, **`update-branch`** (`status=pr-open`, `pr=<n>`), `state` (`waiting-on-review`); `label-add` + `note` only for a user-directed `autonomous-safe` grant; then `tracker-sync.sh push` |
-| `baton:finish` | `get`, `close`, `label-add`, `state` (`done-pending-cleanup` when the leaf stays open), `note` (a user-directed `autonomous-safe` grant only), **`update-branch`** (`status=merged\|no-change\|reviewed`, `ready=yes`, `review_state`, …), **`list-branches`** (a review's `pr_url`); then `tracker-sync.sh push` |
+| `baton:finish` | `get`, `close`, `label-add`, `state` (`waiting-until` or `done-pending-cleanup` when the leaf stays open, `waiting-on-action` when a criterion waits on the user), `note` (a user-directed `autonomous-safe` grant only), **`update-branch`** (`status=merged\|no-change\|reviewed`, `ready=yes`, `review_state`, …), **`list-branches`** (a review's `pr_url`); then `tracker-sync.sh push` |
 | `baton:cleanup-worktrees` | `get`, **`list-branches`** — read through `scripts/branch-readiness.sh` |
 | `baton:split` | `get`, `create`, `link`, `update`, `label-add`, `note`; then `tracker-sync.sh push` |
 | `baton:task-add` | `create`, `note` (the `autonomous-safe` provenance note); then `tracker-sync.sh push` |

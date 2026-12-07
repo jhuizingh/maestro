@@ -19,7 +19,7 @@ they relate:
 | vocabulary | values | source | weakness |
 |---|---|---|---|
 | tracker `status` | `open`, `in_progress`, `blocked`, `closed` | the tracker | coarse; says nothing about the code |
-| declared state ([`declared-state.md`](../baton/references/declared-state.md)) | `waiting-on-me`, `working`, `waiting-on-review`, `blocked`, `paused`, `waiting-until`, `done-pending-cleanup` | written by skills and sessions | a claim, which goes stale |
+| declared state ([`declared-state.md`](../baton/references/declared-state.md)) | `waiting-on-me`, `waiting-on-action`, `working`, `waiting-on-review`, `blocked`, `paused`, `waiting-until`, `done-pending-cleanup` | written by skills and sessions | a claim, which goes stale |
 | derived task state ([`task-state.sh`](../baton/scripts/task-state.sh)) | `unstarted`, `blocked`, `in-progress`, `waiting-on-ci`, `waiting-on-human`, `merged-needs-finish`, `done-awaiting-delete`, `done-followups-elsewhere`, `reviewing`, `unknown` | computed for one worktree by `baton:status` | mixes *where* the task is with *who must act*; GitHub-only; never stored |
 | session status | `working`, `idle`, `waiting`, `dead` | baton's state directory ([`state.md`](../baton/references/state.md)), written by `baton-hook` for each agent | the agent, not the task |
 
@@ -164,7 +164,7 @@ Ladder order (first match wins; the precedence is the design, as in `task-state.
 
 The declared state stays, since it is the only way to say `paused`, `blocked on X` or
 `waiting until`. In this model it **only ever sets the ball, never the phase**: `waiting-on-me`
-→ `me`, `working` → `agent` or a named person, `waiting-on-review` → `reviewer`,
+and `waiting-on-action` → `me`, `working` → `agent` or a named person, `waiting-on-review` → `reviewer`,
 `blocked` → `external`, `paused` → `nobody`, `waiting-until` → `date`. `done-pending-cleanup` is
 redundant with phase `landed`/`done`, and is kept only as an alias. When facts contradict the
 declared value (declared `waiting-on-review` but the PR merged), the facts win the ball, and the

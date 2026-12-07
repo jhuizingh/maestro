@@ -467,10 +467,12 @@ case "$VERB" in
         || _die "could not set the state of $ID (this bd may predate --set-metadata)"
       echo "$OBJ"
     fi
-    # Bookkeeping. waiting-on-me claims an open task, so it is in somebody's list; leaving
+    # Bookkeeping. waiting-on-me and waiting-on-action claim an open task, so it is in somebody's
+    # list; leaving
     # waiting-on-me settles the decision, so needs-decision goes with it, unless a decision with
     # an id is still unresolved: only `resolve` settles one of those.
-    if [ "$NEW" = waiting-on-me ] && [ "$(jq -r .status <<<"$CUR")" = open ]; then
+    if { [ "$NEW" = waiting-on-me ] || [ "$NEW" = waiting-on-action ]; } \
+       && [ "$(jq -r .status <<<"$CUR")" = open ]; then
       _bd update "$ID" --claim >/dev/null 2>&1 || _die "state set, but could not claim $ID"
     fi
     if [ "$PREV" = waiting-on-me ] && [ "$NEW" != waiting-on-me ] \

@@ -101,10 +101,11 @@ First match wins; the order is the design. For a normal task:
    label could not be checked (cleanup's verdict missing); `me` for a change closed unmerged; `agent`
    for a working session; `me` for a session waiting on input or permission, or an open decision;
    `dependency` for an open blocker; then the declared state (`working` → `agent`, `waiting-on-me`
-   → `me`, `waiting-on-review` → `reviewer`); then `me` when git was read, else `unknown`.
+   and `waiting-on-action` → `me`, `waiting-on-review` → `reviewer`); then `me` when git was read, else `unknown`.
 
 Then, for every open phase, a **declared parking state** sets the ball: `blocked` → `external`
-(`who`: its `on`, `until`), `paused` → `nobody`, `waiting-until` → `date` (`until`). A fact
+(`who`: its `on`, `until`), `paused` → `nobody`, `waiting-until` → `date` (`until`), `waiting-on-action` → `me` (the
+user has something to do, whatever else is in flight). A fact
 outranks it: a working session keeps `agent` and raises `declared-stale`, an open blocker keeps
 `dependency`, and `unknown` stays `unknown`.
 

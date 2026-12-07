@@ -141,6 +141,7 @@ pub(crate) fn is_home(cwd: &Path, ctx: &Value) -> bool {
 fn home_message(name: &str, baton: &Path) -> String {
     let refs = baton.join("references/orchestrator-replies.md");
     let ask = baton.join("references/asking-questions.md");
+    let decl = baton.join("references/declared-state.md");
     format!(
         "This is the home (orchestrator) session of baton context {name}. \
          Head each part of a reply that is about a task with a line `### <task-id>`, unless the turn \
@@ -153,14 +154,18 @@ fn home_message(name: &str, baton: &Path) -> String {
          When you answer a `[fermata <task-id> <decision-id> question]` message, also record it with \
          `tracker.sh reply <task-id> <decision-id> --kind response`. \
          When you write to a task (note, state, decision, message to its worker), say so in its \
-         section. Details: {refs}",
+         section. Keep each task's declared state current as it moves (`tracker.sh state <task-id> \
+         waiting-on-me|waiting-on-action --on \"<what the user must do>\"|working|…`; a merged PR \
+         never leaves `waiting-on-review` behind; table: {decl}). Details: {refs}",
         ask = ask.display(),
         refs = refs.display(),
+        decl = decl.display(),
     )
 }
 
 fn worker_message(agent: Agent, ctx: &str, leaf: &str, br: &str, baton: &Path) -> String {
     let ask = baton.join("references/asking-questions.md");
+    let decl = baton.join("references/declared-state.md");
     format!(
         "This session is in a baton worktree (context: {ctx}) for bead {leaf} on branch {br}. \
          Run the {resume} skill to load the task and continue where it left off. \
@@ -172,8 +177,14 @@ fn worker_message(agent: Agent, ctx: &str, leaf: &str, br: &str, baton: &Path) -
          (fermata has already recorded it): act on it, then `tracker.sh resolve` it. \
          One ending `question]` is a question about the decision: answer it, record your answer with \
          `tracker.sh reply <task-id> <decision-id> --kind response`, and leave the decision open. \
-         Details: {}",
-        ask.display(),
+         Before ending a turn that waits on the user, declare it in that turn: \
+         `tracker.sh state {leaf} waiting-on-me --why …` with a question, \
+         `tracker.sh state {leaf} waiting-on-action --on \"<what the user must do>\"` when they have \
+         to do something, `working` once you carry on; after a merge, never leave \
+         `waiting-on-review` behind. The turn-end hook records whether you did ({decl}). \
+         Details: {ask}",
+        ask = ask.display(),
+        decl = decl.display(),
         resume = agent.skill_ref("resume"),
     )
 }
@@ -190,5 +201,8 @@ mod tests {
         assert!(cc.contains("Run the baton:resume skill"));
         assert!(kiro.contains("Run the baton-resume skill"));
         assert!(!kiro.contains("baton:resume"));
+        assert!(cc.contains("tracker.sh state x-1 waiting-on-action --on"));
+        assert!(cc.contains("/b/references/declared-state.md"));
+        assert!(home_message("c", b).contains("waiting-on-action"));
     }
 }
