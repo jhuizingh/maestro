@@ -197,6 +197,7 @@ _JQ_DEFS='
            or ((.login // "") | lc | (endswith("[bot]") or IN("github-actions", "copilot")));
   def review: {login: (.author.login // .user.login // ""), state: ((.state // "") | lc),
                submitted_at: (.submittedAt // .submitted_at // null),
+               commit_id: ((.commit_id // .commit.oid // "") | if . == "" then null else . end),
                bot: ((.author // .user // {}) | bot)};
   # Each check'"'"'s latest run, oldest first. A check is a workflow job (workflow + name) or a
   # commit status (its context); a re-run or a concurrency-cancelled duplicate supersedes the
@@ -219,7 +220,7 @@ _JQ_DEFS='
       | . + {i: $i} | if (.key | test("[:/]$")) then .key += "#\($i)" else . end ]
     | group_by(.key) | map(sort_by(.at, -.i) | last) | sort_by(.at, .i);
   def change($forge; $repo; $with):
-    {forge: $forge, repo: $repo, number, url, title: (.title // ""),
+    {forge: $forge, repo: $repo, number, url, title: (.title // ""), author: (.author.login // null),
      state: ((.state // "") | lc), draft: (.isDraft == true), merged_at: (.mergedAt // null),
      head: {ref: (.headRefName // null), sha: (.headRefOid // null),
             owner: (.headRepositoryOwner.login // null), cross_repo: (.isCrossRepository == true)},
@@ -251,14 +252,14 @@ _change_get() {
   for p in $(jq -r '.[]' <<<"$with"); do
     case "$p" in checks|reviews|edits) ;; *) _die "change-get: unknown --with group '$p' (checks, reviews, edits)" ;; esac
   done
-  fields=number,url,title,state,isDraft,mergedAt,headRefName,headRefOid,headRepositoryOwner,isCrossRepository,baseRefName,mergeable
+  fields=number,url,title,author,state,isDraft,mergedAt,headRefName,headRefOid,headRepositoryOwner,isCrossRepository,baseRefName,mergeable
   jq -e 'any(.[]; . == "checks")'  >/dev/null <<<"$with" && fields="$fields,statusCheckRollup"
   jq -e 'any(.[]; . == "reviews")' >/dev/null <<<"$with" && fields="$fields,reviewDecision,reviewRequests,latestReviews"
   if jq -e 'any(.[]; . == "edits")' >/dev/null <<<"$with"; then
     # `gh pr view --json` has no lastEditedAt: GraphQL, which needs a number and an OWNER/REPO.
     _number; _need_repo; _split_repo "$REPO"
     case "$_api_repo" in */*/*) _die "change-get: '$REPO' is not OWNER/REPO" ;; esac
-    q='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){number url title state isDraft mergedAt headRefName headRefOid headRepositoryOwner{login} isCrossRepository baseRefName mergeable lastEditedAt editor{login}}}}'
+    q='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){number url title author{login} state isDraft mergedAt headRefName headRefOid headRepositoryOwner{login} isCrossRepository baseRefName mergeable lastEditedAt editor{login}}}}'
     _gh api graphql -f query="$q" -F owner="${_api_repo%/*}" -F name="${_api_repo#*/}" -F number="$NUM" \
         ${_api_host[@]+"${_api_host[@]}"} || _gh_failed "PR #$NUM in $REPO"
     OUT="$(jq -c '.data.repository.pullRequest // empty' <<<"$OUT" 2>/dev/null)" \
@@ -339,7 +340,7 @@ case "$VERB" in
     _need_gh
     case "$STATE" in open|merged|closed|all) ;; *) _die "change-list: --state must be open, merged, closed or all" ;; esac
     [ -n "$REPO" ] || REPO="$(_repo_resolve | jq -r .repo)"
-    la=(--state "$STATE" --json number,url,title,state,isDraft,mergedAt,headRefName,headRefOid,headRepositoryOwner,isCrossRepository,baseRefName,mergeable)
+    la=(--state "$STATE" --json number,url,title,author,state,isDraft,mergedAt,headRefName,headRefOid,headRepositoryOwner,isCrossRepository,baseRefName,mergeable)
     [ -n "$REPO" ] && la+=(--repo "$REPO")
     [ -n "$REVIEW_ME" ] && la+=(--search "review-requested:@me")
     _gh pr list "${la[@]}" || _gh_failed "PRs in ${REPO:-$DIR}"

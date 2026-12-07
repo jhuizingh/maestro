@@ -189,6 +189,8 @@ pub struct Review {
     pub state: String,
     /// The author pushed since our latest review.
     pub pushed_since: Tri,
+    /// The change's author: `who` while the ball is theirs.
+    pub author: Option<String>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -252,8 +254,8 @@ impl Ball {
     pub fn group(self) -> Group {
         match self {
             Ball::Agent | Ball::Ci => Group::Moving,
-            Ball::Me | Ball::Reviewer | Ball::Author => Group::NeedsAPerson,
-            Ball::Dependency | Ball::External => Group::Blocked,
+            Ball::Me | Ball::Reviewer => Group::NeedsAPerson,
+            Ball::Author | Ball::Dependency | Ball::External => Group::Blocked,
             Ball::Date | Ball::Nobody => Group::Parked,
             Ball::Unknown => Group::Unknown,
         }
@@ -420,6 +422,13 @@ pub fn derive(i: &Inputs, now: DateTime<Utc>) -> Derived {
         };
         if let Some((b, w, u)) = parked {
             match ball {
+                _ if f.review && b != Ball::Me && author_acted(&f) => {
+                    flags.push(Flag::DeclaredStale);
+                    notes.push(format!(
+                        "declared {} but the author has acted since our review",
+                        d.state
+                    ));
+                }
                 Ball::Agent => {
                     flags.push(Flag::DeclaredStale);
                     notes.push(format!(
@@ -667,11 +676,25 @@ fn review_position(f: &Facts) -> Position {
         return (Phase::Reviewing, Ball::Me, f.driver(), None, vec![]);
     }
     match ours.as_str() {
-        "CHANGES_REQUESTED" => (Phase::Reviewed, Ball::Author, vec![], None, vec![]),
+        "CHANGES_REQUESTED" => {
+            let who = i
+                .review
+                .author
+                .iter()
+                .filter(|a| !a.is_empty())
+                .cloned()
+                .collect();
+            (Phase::Reviewed, Ball::Author, who, None, vec![])
+        }
         "APPROVED" | "COMMENTED" => (Phase::Reviewed, Ball::Nobody, vec![], None, vec![]),
         "NONE" | "DISMISSED" => (Phase::Reviewing, Ball::Me, f.driver(), None, vec![]),
         _ => (Phase::Reviewing, Ball::Unknown, vec![], None, vec![]),
     }
+}
+
+/// On a review task: the author pushed since our review, or their change merged or closed.
+fn author_acted(f: &Facts) -> bool {
+    f.i.review.pushed_since == Tri::Yes || matches!(f.change_state, "merged" | "closed")
 }
 
 /// The declared state contradicts the facts: the facts win the ball, and this flag says so.
@@ -1006,6 +1029,120 @@ fn compat(f: &Facts) -> Legacy {
         reason,
         next,
         notes,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Inputs from the state directory
+
+/// The derivation's inputs, as far as a task file and its sessions show them, with when each
+/// source was read. Git and cleanup's verdict are not in the file and stay unknown.
+pub fn inputs_of(
+    task: &crate::Task,
+    sessions: &[crate::Session],
+    alive: impl Fn(i64) -> bool,
+) -> (serde_json::Value, serde_json::Value) {
+    use serde_json::{Map, Value, json};
+    let mut inputs = Map::new();
+    let mut seen = Map::new();
+    let review = task.kind == "review"
+        || task
+            .tracker
+            .as_ref()
+            .is_some_and(|t| t.has_label("pr-review"));
+    inputs.insert(
+        "kind".into(),
+        json!(if review { "review" } else { task.kind.as_str() }),
+    );
+    if let Some(tr) = &task.tracker {
+        let open = task
+            .decisions
+            .as_ref()
+            .map(|d| d.items.iter().filter(|x| x.is_open()).count())
+            .unwrap_or(0);
+        let declared = tr
+            .state
+            .as_ref()
+            .filter(|v| v.get("state").and_then(Value::as_str).is_some())
+            .cloned()
+            .unwrap_or(Value::Null);
+        inputs.insert(
+            "tracker".into(),
+            json!({"status": tr.status, "labels": tr.labels, "assignee": tr.assignee,
+                   "declared": declared, "open_decisions": open}),
+        );
+        seen.insert("tracker".into(), json!(tr.observed_at));
+    }
+    let entries = task.branches.as_ref().map(|b| &b.items[..]).unwrap_or(&[]);
+    let change = entries
+        .iter()
+        .filter_map(|e| e.change.as_ref())
+        .max_by_key(|c| c.is_open());
+    if let Some(c) = change {
+        let checks = c.checks.as_ref();
+        inputs.insert(
+            "change".into(),
+            json!({"state": c.state, "number": c.number, "draft": c.draft,
+                   "merged_at": c.merged_at, "mergeable": c.mergeable,
+                   "checks": {"failing": checks.map(|k| &k.failing[..]).unwrap_or(&[]),
+                              "pending": checks.map(|k| &k.pending[..]).unwrap_or(&[])},
+                   "review_decision": c.review_decision, "review_requests": c.review_requests}),
+        );
+        seen.insert("change".into(), json!(c.observed_at));
+    }
+    let branch = if task.worktree.is_some() || !entries.is_empty() {
+        "yes"
+    } else {
+        "unknown"
+    };
+    inputs.insert("git".into(), json!({"branch": branch}));
+    let mine: Vec<Value> = sessions
+        .iter()
+        .filter(|s| s.leaf.as_deref() == Some(task.leaf.as_str()) && s.status != "ended")
+        .map(|s| {
+            let st = if s.dead(&alive) {
+                "dead"
+            } else {
+                s.status.as_str()
+            };
+            json!({"status": st})
+        })
+        .collect();
+    inputs.insert("sessions".into(), Value::Array(mine));
+    if let Some(r) = &task.review {
+        inputs.insert(
+            "review".into(),
+            json!({"state": r.state.as_deref().unwrap_or("unknown"),
+                   "pushed_since": r.pushed_since.as_deref().unwrap_or("unknown"),
+                   "author": r.author}),
+        );
+        seen.insert("review".into(), json!(r.observed_at));
+    }
+    inputs.insert("last_activity".into(), json!(task.last_activity.at));
+    (Value::Object(inputs), Value::Object(seen))
+}
+
+/// Derive a task file's workflow state from what it and its sessions show, as the envelope the
+/// file stores.
+pub fn derive_task(
+    task: &crate::Task,
+    sessions: &[crate::Session],
+    alive: impl Fn(i64) -> bool,
+    now: DateTime<Utc>,
+) -> crate::Workflow {
+    let (inputs, observed_at) = inputs_of(task, sessions, alive);
+    let i: Inputs = serde_json::from_value(inputs.clone()).unwrap_or_default();
+    let d = derive(&i, now);
+    crate::Workflow {
+        phase: token(d.phase),
+        ball: token(d.ball),
+        who: d.who,
+        until: d.until,
+        flags: d.flags.into_iter().map(token).collect(),
+        inputs,
+        observed_at,
+        derived_at: now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        extra: Default::default(),
     }
 }
 

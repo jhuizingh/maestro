@@ -590,6 +590,24 @@ pub struct Worker {
     pub report: Option<String>,
 }
 
+/// The part of baton's derived workflow state fermata reads: the ball, who holds it, the flags.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct Workflow {
+    pub phase: String,
+    pub ball: String,
+    pub who: Vec<String>,
+    pub flags: Vec<String>,
+}
+
+impl Workflow {
+    /// The ball is with somebody else: an outside party, the author of a change under review, or
+    /// another task. Not when baton found the declared state stale.
+    pub fn held_elsewhere(&self) -> bool {
+        matches!(self.ball.as_str(), "external" | "author" | "dependency")
+            && !self.flags.iter().any(|f| f == "declared-stale")
+    }
+}
+
 /// A task joined with everything fermata knows about it.
 #[derive(Debug, Clone, Serialize)]
 pub struct JoinedTask {
@@ -617,6 +635,8 @@ pub struct JoinedTask {
     pub review_waiting: Option<String>,
     /// Why a review's state could not be read; it may be waiting, so it sorts with the waiting.
     pub review_unknown: Option<String>,
+    /// Who or what holds the task up, as baton derived it (the task file's `workflow`).
+    pub workflow: Option<Workflow>,
     /// When baton last read each part shown.
     pub observed: Observed,
 }
@@ -637,6 +657,20 @@ impl JoinedTask {
 
     pub fn needs_you(&self) -> bool {
         self.badge == Badge::NeedsYou
+    }
+
+    /// The badge's words: "blocked · <who>" when the ball is held elsewhere and baton named who.
+    pub fn badge_text(&self) -> String {
+        let who = self
+            .workflow
+            .as_ref()
+            .filter(|w| self.badge == Badge::Blocked && w.held_elsewhere() && !w.who.is_empty())
+            .map(|w| (w.ball.as_str(), w.who.join(", ")));
+        match who {
+            Some(("author", who)) => format!("waiting on {who}"),
+            Some((_, who)) => format!("blocked · {who}"),
+            None => self.badge.label().into(),
+        }
     }
 
     /// Shown under "mine": assigned to `me`, unassigned, or waiting on you whoever holds it.

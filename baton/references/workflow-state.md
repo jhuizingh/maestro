@@ -58,7 +58,7 @@ stateDiagram-v2
 | `ci` | checks are running | moving |
 | `me` | the driver must act (`who` names the driver when known) | needs a person |
 | `reviewer` | the people in `who` must review | needs a person |
-| `author` | the author of someone else's change must act (review tasks) | needs a person |
+| `author` | the author of someone else's change must act (review tasks; `who`: the author when known) | blocked |
 | `dependency` | the tasks in `who` must finish first | blocked |
 | `external` | something outside the system (`who`), optionally `until` a date | blocked |
 | `date` | nothing until `until` | parked |
@@ -103,16 +103,21 @@ First match wins; the order is the design. For a normal task:
    `dependency` for an open blocker; then the declared state (`working` → `agent`, `waiting-on-me`
    and `waiting-on-action` → `me`, `waiting-on-review` → `reviewer`); then `me` when git was read, else `unknown`.
 
-Then, for every open phase, a **declared parking state** sets the ball: `blocked` → `external`
-(`who`: its `on`, `until`), `paused` → `nobody`, `waiting-until` → `date` (`until`), `waiting-on-action` → `me` (the
-user has something to do, whatever else is in flight). A fact
-outranks it: a working session keeps `agent` and raises `declared-stale`, an open blocker keeps
-`dependency`, and `unknown` stays `unknown`.
+Then, for every open phase, review tasks included, a **declared parking state** sets the ball:
+`blocked` → `external` (`who`: its `on`, `until`), `paused` → `nobody`, `waiting-until` → `date`
+(`until`), `waiting-on-action` → `me` (the user has something to do, whatever else is in flight).
+A fact outranks it: a working session keeps `agent` and raises `declared-stale`, an open blocker
+keeps `dependency`, and `unknown` stays `unknown`. On a review task the author acting outranks
+`blocked`, `paused` and `waiting-until` too: when the author pushed since our review, or their
+change merged or closed, the ball stays `me` and `declared-stale` is raised. A session that is
+idle or waiting at its prompt is not a fact against a declaration: only a working one is, and a
+review task's ball is never `agent`.
 
 For a review task: closed or `confirmed-ready` → `done` · `nobody`; the label unreadable →
 `reviewing` · `unknown`; the author's change merged or closed → `reviewed` (if our review
 stands) or `reviewing`, ball `me` (close the review); the author pushed since our review →
-`reviewing` · `me`; our review `CHANGES_REQUESTED` → `reviewed` · `author`; `APPROVED` or
+`reviewing` · `me`; our review `CHANGES_REQUESTED` → `reviewed` · `author` (`who`: the
+author), shown as waiting on them and grouped with blocked; `APPROVED` or
 `COMMENTED` → `reviewed` · `nobody`; `NONE` or `DISMISSED` → `reviewing` · `me`; unreadable →
 `reviewing` · `unknown`. The author's commits and merge are never ours: no `landed`, no
 `needs-finish`.
@@ -142,7 +147,7 @@ Yes/no facts take `"yes"`, `"no"`, `"unknown"` or a boolean.
   "git": {"branch": "yes", "merged": "no", "has_work": "yes", "dirty": "no", "unpushed": "no"},
   "sessions": [{"status": "working"}],
   "verdict": {"verdict": "not-ready", "reason": ""},
-  "review": {"state": "NONE", "pushed_since": "no"},
+  "review": {"state": "NONE", "pushed_since": "no", "author": "pat"},
   "last_activity": "2026-12-04T11:58:00Z"
 }
 ```
@@ -154,7 +159,17 @@ Yes/no facts take `"yes"`, `"no"`, `"unknown"` or a boolean.
 | `git` | `merge-state.sh` (`merged`, `has_work`), `git status` (`dirty`), `review-state.sh` or `@{u}` (`unpushed`); `branch` is yes for a worktree |
 | `sessions` | the state directory's `sessions/` for the task, `dead` when the pid is gone. Leave it out when not read: an empty list means "none exist" and makes a declared `working` stalled |
 | `verdict` | `cleanup-verdict.sh`, which owns "is this finished", so status and cleanup never disagree |
-| `review` | `review-state.sh` (`state`); review tasks only |
+| `review` | `review-state.sh` or `pr-review.sh rank` (`state`, `pushed_since`, `author`); review tasks only |
+
+### From the state directory
+
+`state refresh` derives every task it writes from the task file and its sessions
+(`baton_state::workflow::derive_task`) and stores the result as the file's `workflow`. The file
+gives `kind` (or the `pr-review` label), the tracker part (status, labels, assignee, the declared
+state, the open decisions), the newest branch entry's change (an open one first), the review
+part, the task's sessions, and `last_activity`. Git and cleanup's verdict are not in the file and
+stay unknown, so a task with nothing positive known has ball `unknown` there; `baton:status`,
+which reads git, can say more.
 
 ## Output
 

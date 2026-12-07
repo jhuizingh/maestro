@@ -62,6 +62,8 @@ printf '%s\n' "\$*" >>"\$F/calls"
 [ -f "\$F/down" ] && exit 5
 case "\$1" in
   change-get) f="\$F/changes/\$(printf '%s' "\$2" | tr '/:' '__').json"; [ -f "\$f" ] || exit 3; cat "\$f" ;;
+  change-reviews) f="\$F/reviews/\$(printf '%s' "\$2" | tr '/:' '__').json"; [ -f "\$f" ] || exit 3; cat "\$f" ;;
+  whoami) [ -f "\$F/login" ] || exit 4; jq -cn --arg l "\$(cat "\$F/login")" '{login: \$l}' ;;
   repo-resolve) shift; while [ \$# -gt 0 ]; do case "\$1" in --owner) o="\$2";; --name) n="\$2";; esac; shift 2; done
                 jq -cn --arg r "\$o/\$n" '{repo: \$r}' ;;
   *) exit 4 ;;
@@ -69,7 +71,7 @@ esac
 EOF2
 chmod +x "$S/tracker/memo.sh" "$S/forge/fake.sh"
 
-DB="$TMP/tracker"; mkdir -p "$DB" "$TMP/forge/changes"
+DB="$TMP/tracker"; mkdir -p "$DB" "$TMP/forge/changes" "$TMP/forge/reviews"
 CTXF="$TMP/ctx.json"
 jq -n --arg d "$DB" '{name: "t", task_tracking: {type: "memo", dir: $d},
   integration: {forge: "fake"}, github: {owner: "acme"}}' >"$CTXF"
@@ -220,6 +222,34 @@ rm -f "$TMP/forge/changes/https___example.test_acme_widgets_pull_9.json"
 echo '{"state":"merged","review_requests":[],"latest_reviews":[]}' >"$TMP/forge/changes/https___example.test_acme_widgets_pull_9.json"
 REFRESH --task t-6 >/dev/null
 _eq "--task rewrites it from the PR" "$(jq -c '[.review.pending, .review.why]' "$SD/tasks/t-6.json")" '["no","PR merged"]'
+
+echo "== a review waiting on its author"
+K=https___example.test_acme_widgets_pull_9
+echo sam >"$TMP/forge/login"
+jq -n '{state: "open", author: "pat", head: {sha: "h1"}, review_requests: [],
+        latest_reviews: [{login: "sam", state: "changes_requested"}]}' >"$TMP/forge/changes/$K.json"
+echo '[{"login":"sam","state":"changes_requested","commit_id":"h1"}]' >"$TMP/forge/reviews/$K.json"
+jq '(.[] | select(.id == "t-6") | .state) = null' "$DB/tasks.json" >"$DB/x" && mv "$DB/x" "$DB/tasks.json"
+REFRESH --task t-6 >/dev/null
+_eq "the review's facts are kept" "$(jq -c '.review | [.pending, .state, .pushed_since, .author]' "$SD/tasks/t-6.json")" \
+  '["no","CHANGES_REQUESTED","no","pat"]'
+_eq "nothing declared: the ball is the author's" "$(jq -c '.workflow | [.phase, .ball, .who]' "$SD/tasks/t-6.json")" \
+  '["reviewed","author",["pat"]]'
+jq '(.[] | select(.id == "t-6") | .state) = {state: "blocked", on: "pat: the must-fix", by: "Sam"}' "$DB/tasks.json" >"$DB/x" \
+  && mv "$DB/x" "$DB/tasks.json"
+REFRESH --task t-6 >/dev/null
+_eq "declared blocked: blocked on its on" "$(jq -c '.workflow | [.ball, .who, .flags]' "$SD/tasks/t-6.json")" \
+  '["external",["pat: the must-fix"],[]]'
+jq '.head.sha = "h2"' "$TMP/forge/changes/$K.json" >"$TMP/x" && mv "$TMP/x" "$TMP/forge/changes/$K.json"
+REFRESH --task t-6 >/dev/null
+_eq "the author pushed: waiting on you again" "$(jq -c '.review | [.pending, .why, .pushed_since]' "$SD/tasks/t-6.json")" \
+  '["yes","pushed since your review (CHANGES_REQUESTED)","yes"]'
+_eq "…over the declaration, which is stale" "$(jq -c '.workflow | [.phase, .ball, .flags]' "$SD/tasks/t-6.json")" \
+  '["reviewing","me",["declared-stale"]]'
+rm -f "$TMP/forge/reviews/$K.json"
+REFRESH --task t-6 >/dev/null
+_eq "the reviews unreadable: whether it was pushed is unknown" "$(jq -r '.review.pushed_since' "$SD/tasks/t-6.json")" unknown
+rm -f "$TMP/forge/login"
 
 echo "== skipped"
 _eq "BATON_STATE_REFRESH=off" "$(BATON_STATE_REFRESH=off REFRESH | jq -r .result)" skipped

@@ -230,12 +230,22 @@ pub struct Run {
 }
 
 /// Whether a review task is waiting on you (state.md, the task file's `review`): `pending` is
-/// `yes`, `no` or `unknown`, as `pr-review.sh rank` answers, with its reason.
+/// `yes`, `no` or `unknown`, as `pr-review.sh rank` answers, with its reason, and the facts it
+/// read: our latest review, whether the author pushed since it, and who the author is.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Review {
     pub pending: String,
     #[serde(default)]
     pub why: Option<String>,
+    /// Our latest submitted review's state, upper case, or `NONE`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// `yes`, `no` or `unknown`: the change's head moved past our latest review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pushed_since: Option<String>,
+    /// The change's author.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
     pub observed_at: String,
     #[serde(flatten)]
     pub extra: Map<String, Value>,

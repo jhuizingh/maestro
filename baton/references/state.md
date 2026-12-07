@@ -316,7 +316,7 @@ with local work here, whichever writer gets to it first.
 | `last_message` | string \| null | hook | the end of the last turn's final message |
 | `last_tool` | string \| null | hook | the agent's name for the last tool called |
 | `last_activity` | object | hook, skill | the newest local activity of any kind: `at`, `what` (short text), `source` (as in events) |
-| `workflow` | object \| null | derive | phase, ball, flags and their dated inputs; null until the derivation writes it. Below |
+| `workflow` | object \| null | derive | phase, ball, flags and their dated inputs; null until the derivation writes it. Every `state refresh` writes it for each task it writes. Below |
 | `created_at`, `updated_at` | time | | when this file was created, and last rewritten |
 
 **Sessions are not listed in the task file.** A session file names its `leaf`, and that is the
@@ -391,14 +391,17 @@ separately from the tracker):
 
 ### `review`
 
-`{pending, why, observed_at}` on a task labelled `pr-review`; null on every other task and until
+`{pending, why, state, pushed_since, author, observed_at}` on a task labelled `pr-review`; null on every other task and until
 the first refresh reads it. It is the verdict of `scripts/pr-review.sh rank`, the one place the
 "review waiting on you" rule lives, so a reader never re-derives it:
 
 | field | type | meaning |
 |---|---|---|
 | `pending` | string | `yes` (waiting on you), `no`, or `unknown` (the PR could not be read) |
-| `why` | string \| null | the reason, e.g. `review requested`, `no review submitted yet`, `PR merged`, `leaf closed` |
+| `why` | string \| null | the reason, e.g. `review requested`, `no review submitted yet`, `pushed since your review (CHANGES_REQUESTED)`, `PR merged`, `leaf closed` |
+| `state` | string, *optional* | our latest submitted review, upper case (`CHANGES_REQUESTED`, `APPROVED`, …), or `NONE`; `unknown` when who you are could not be read. Absent when the PR was not read |
+| `pushed_since` | string, *optional* | `yes` when the PR's head is no longer the commit our latest review was made on, `no`, or `unknown` |
+| `author` | string, *optional* | the PR's author |
 | `observed_at` | time | when the verdict was computed |
 
 It is written whole by a refresh; a refresh that could not rank (`--no-forge`, or `rank` failed)

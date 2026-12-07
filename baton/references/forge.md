@@ -147,7 +147,7 @@ contract (merge-state.sh's `PR_STATE=MERGED`) maps back at its own edge.
 ```json
 {
   "forge": "github", "repo": "jhuizingh/maestro", "number": 412,
-  "url": "https://github.com/jhuizingh/maestro/pull/412", "title": "…",
+  "url": "https://github.com/jhuizingh/maestro/pull/412", "title": "…", "author": "pat",
   "state": "open", "draft": false, "merged_at": null,
   "head": {"ref": "jbh-1-x", "sha": "<40 hex>", "owner": "jhuizingh", "cross_repo": false},
   "base": {"ref": "main"},
@@ -167,6 +167,7 @@ contract (merge-state.sh's `PR_STATE=MERGED`) maps back at its own edge.
 | field | values |
 |---|---|
 | `state` | `open` \| `merged` \| `closed` (closed without merging). GitLab `opened` maps to `open`. |
+| `author` | the login that opened it, or `null` when the forge does not say |
 | `draft` | boolean. A draft is still `open`. |
 | `mergeable` | `yes` \| `no` (conflicts with its base) \| `unknown` (the forge has not worked it out yet) |
 | `head.cross_repo` | true when the head lives in another repository (a fork) |
@@ -193,8 +194,12 @@ by whom (`null` if never).
 ### Review
 
 ```json
-{"login": "pat", "state": "approved", "submitted_at": "2026-12-03T18:08:41Z", "bot": false}
+{"login": "pat", "state": "approved", "submitted_at": "2026-12-03T18:08:41Z",
+ "commit_id": "<40 hex>", "bot": false}
 ```
+
+`commit_id` is the head the review was made on, or `null` when the forge did not say (on GitHub,
+`change-reviews` gives it and `latest_reviews` does not).
 
 `state` is `approved` \| `changes_requested` \| `commented` \| `dismissed`. `bot` is true for the
 forge's bot accounts (on GitHub: a `Bot` user, a login ending in `[bot]`, `github-actions`,
@@ -216,7 +221,7 @@ diff (`line`, and `start_line` for a range). Anything else in the object is igno
 |---|---|
 | `merge-state.sh` | `repo-resolve`, `change-get [--with checks]` |
 | `review-state.sh` | `url-parse`, `change-reviews`, `whoami` |
-| `pr-review.sh` | `url-parse`, `repo-resolve`, `change-get [--with reviews\|edits]`, `head-ref`, `change-activity`, `change-files`, `whoami`, `review-post` |
+| `pr-review.sh` | `url-parse`, `repo-resolve`, `change-get [--with reviews\|edits]`, `change-reviews`, `head-ref`, `change-activity`, `change-files`, `whoami`, `review-post` |
 | `home-requests.sh` | `change-get --with checks`, `change-merge --match-head` |
 | `rename-branch.sh` | through `merge-state.sh` |
 | `baton:pr` | `change-get`, `change-create` |

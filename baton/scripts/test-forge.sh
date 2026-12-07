@@ -74,7 +74,7 @@ chmod +x "$STUBBIN/gh"
 export PATH="$STUBBIN:$PATH" GH_LOG="$TMP/gh.log" GH_FIX="$TMP/fix"; mkdir -p "$GH_FIX"; : >"$GH_LOG"
 
 cat >"$GH_FIX/view.json" <<'EOF'
-{"number":7,"url":"https://github.com/o/r/pull/7","title":"T","state":"OPEN","isDraft":true,
+{"number":7,"url":"https://github.com/o/r/pull/7","title":"T","author":{"login":"pat"},"state":"OPEN","isDraft":true,
  "mergedAt":null,"headRefName":"feat","headRefOid":"abc123","headRepositoryOwner":{"login":"o"},
  "isCrossRepository":false,"baseRefName":"main","mergeable":"CONFLICTING",
  "statusCheckRollup":[{"name":"lint","status":"COMPLETED","conclusion":"SUCCESS"},
@@ -88,7 +88,7 @@ cat >"$GH_FIX/graphql.json" <<'EOF'
  "headRefOid":"abc123","lastEditedAt":"2026-01-03T00:00:00Z","editor":{"login":"o"}}}}}
 EOF
 cat >"$GH_FIX/reviews.json" <<'EOF'
-[{"user":{"login":"x"},"state":"APPROVED","submitted_at":"2026-01-02T00:00:00Z"},
+[{"user":{"login":"x"},"state":"APPROVED","submitted_at":"2026-01-02T00:00:00Z","commit_id":"abc123"},
  {"user":{"login":"renovate[bot]","type":"Bot"},"state":"COMMENTED","submitted_at":"2026-01-01T00:00:00Z"},
  {"user":{"login":"y"},"state":"PENDING"}]
 EOF
@@ -147,7 +147,8 @@ _eq "checks: each run, with its url" "$(jq -c '[.checks.runs[] | [.name, .state,
 _eq "review decision"              "$(jq -r .review_decision <<<"$C")" "changes_requested"
 _eq "review requests, team too"    "$(jq -c .review_requests <<<"$C")" '["sam","core"]'
 _eq "latest reviews"               "$(jq -c .latest_reviews <<<"$C")" \
-    '[{"login":"pat","state":"changes_requested","submitted_at":"2026-01-02T00:00:00Z","bot":false}]'
+    '[{"login":"pat","state":"changes_requested","submitted_at":"2026-01-02T00:00:00Z","commit_id":null,"bot":false}]'
+_eq "author"                       "$(jq -r .author <<<"$C")" "pat"
 _eq "no GitHub field leaks"        "$(jq -r '[paths | map(tostring) | join(".")] | map(select(test("Ref|Rollup|Requests|Reviews|isDraft|mergedAt"))) | length' <<<"$C")" "0"
 _eq "groups only when asked"       "$(_F change-get feat --repo o/r | jq -c '[has("checks"), has("review_decision")]')" "[false,false]"
 # Superseded runs (a re-run, a concurrency-cancelled duplicate) don't count; only each check's
@@ -214,6 +215,8 @@ echo "reviews, activity, files"
 R="$(_F change-reviews 7 --repo o/r)"
 _eq "reviews: oldest first, pending left out, lowercase, bots marked" \
     "$(jq -c 'map([.login, .state, .bot])' <<<"$R")" '[["renovate[bot]","commented",true],["x","approved",false]]'
+_eq "reviews: the commit each was made on, null when not given" \
+    "$(jq -c 'map(.commit_id)' <<<"$R")" '[null,"abc123"]'
 A="$(_F change-activity 7 --repo o/r --since 2026-01-01T12:00:00Z)"
 _eq "activity after --since, by kind" "$(jq -c 'map([.kind, .login])' <<<"$A")" \
     '[["review","x"],["comment","pat"],["inline-comment","pat"]]'

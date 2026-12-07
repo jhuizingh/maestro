@@ -761,6 +761,76 @@ fn review_task_machine() {
     assert!(!x.flags.contains(&Flag::NeedsFinish));
 }
 
+fn changes_requested_review() -> Value {
+    let v = with(
+        with(
+            pr(t("not-ready", "in_progress", "no", "no", "no"), "open"),
+            &["kind"],
+            json!("review"),
+        ),
+        &["review"],
+        json!({"state": "CHANGES_REQUESTED", "pushed_since": "no", "author": "pat"}),
+    );
+    with(v, &["tracker", "labels"], json!(["pr-review"]))
+}
+
+#[test]
+fn a_review_waiting_on_the_author_is_blocked_on_them() {
+    let x = d(changes_requested_review());
+    assert_eq!((x.phase, x.ball), (Phase::Reviewed, Ball::Author));
+    assert_eq!(x.group, Group::Blocked);
+    assert_eq!(x.who, vec!["pat"]);
+    assert_eq!(x.headline, "reviewed · author (pat)");
+}
+
+#[test]
+fn a_declared_blocked_review_is_blocked_on_its_on() {
+    let blocked = json!({"state": "blocked", "on": "pat: fix the migration"});
+    let v = with(
+        changes_requested_review(),
+        &["tracker", "declared"],
+        blocked,
+    );
+    let x = d(v.clone());
+    assert_eq!((x.ball, x.group), (Ball::External, Group::Blocked));
+    assert_eq!(x.who, vec!["pat: fix the migration"]);
+    assert!(x.flags.is_empty(), "{:?}", x.flags);
+    // A session attached and idle, or waiting at its prompt, changes nothing.
+    for s in ["idle", "needs_input", "working"] {
+        let x = d(with(v.clone(), &["sessions"], json!([{"status": s}])));
+        assert_eq!((x.ball, x.group), (Ball::External, Group::Blocked), "{s}");
+        assert!(!x.flags.contains(&Flag::DeclaredStale), "{s}");
+    }
+    // Before our review too: the declaration holds over reviewing · me.
+    let none = with(v.clone(), &["review", "state"], json!("NONE"));
+    assert_eq!(d(none).ball, Ball::External);
+}
+
+#[test]
+fn the_author_acting_outranks_a_declared_blocked_review() {
+    let blocked = json!({"state": "blocked", "on": "pat"});
+    let v = with(
+        changes_requested_review(),
+        &["tracker", "declared"],
+        blocked,
+    );
+    let pushed = d(with(v.clone(), &["review", "pushed_since"], json!("yes")));
+    assert_eq!((pushed.phase, pushed.ball), (Phase::Reviewing, Ball::Me));
+    assert_eq!(pushed.group, Group::NeedsAPerson);
+    assert!(pushed.flags.contains(&Flag::DeclaredStale));
+    for st in ["merged", "closed"] {
+        let x = d(with(v.clone(), &["change", "state"], json!(st)));
+        assert_eq!(x.ball, Ball::Me, "{st}");
+        assert!(x.flags.contains(&Flag::DeclaredStale), "{st}");
+    }
+    // An action of the user's is theirs whatever the author did: not stale.
+    let action = json!({"state": "waiting-on-action", "on": "rerun the tests locally"});
+    let v = with(changes_requested_review(), &["tracker", "declared"], action);
+    let x = d(with(v, &["review", "pushed_since"], json!("yes")));
+    assert_eq!(x.ball, Ball::Me);
+    assert!(!x.flags.contains(&Flag::DeclaredStale));
+}
+
 #[test]
 fn groups() {
     assert_eq!(Ball::Agent.group(), Group::Moving);
@@ -768,6 +838,7 @@ fn groups() {
     assert_eq!(Ball::Reviewer.group(), Group::NeedsAPerson);
     assert_eq!(Ball::Dependency.group(), Group::Blocked);
     assert_eq!(Ball::External.group(), Group::Blocked);
+    assert_eq!(Ball::Author.group(), Group::Blocked);
     assert_eq!(Ball::Date.group(), Group::Parked);
     assert_eq!(Ball::Nobody.group(), Group::Parked);
 }

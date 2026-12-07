@@ -26,9 +26,14 @@
 #       Read a tracker task array on stdin and re-emit it with the review tasks that are waiting
 #       on the user first, then those whose state is unknown, then the rest (stable within each),
 #       every task carrying review_pending yes|unknown|no and each pr-review task a review_why.
+#       A pr-review task whose PR was read also carries the facts read: review_state (our latest
+#       submitted review, upper case, or NONE; unknown without a login), review_pushed_since
+#       yes|no|unknown (the head moved past the commit our latest review was made on; unknown
+#       when either commit could not be read) and review_author (the PR's author, or null).
 #       The ONE place the "review waiting on you" rule lives: every listing that ranks tasks
 #       (fermata, baton:task-list, session-start's status) asks it.
-#       --pr-data is an object {<PR url>: <forge.sh change-get --with reviews>} standing in for the
+#       --pr-data is an object {<PR url>: <forge.sh change-get --with reviews>, plus `reviews`:
+#       <forge.sh change-reviews>, when read} standing in for the
 #       forge (tests, or a caller that already has it, as fermata does). An entry {"error": "<why>"}
 #       says the caller could not read that PR. Without --pr-data each open review leaf's PR is
 #       read through forge.sh: --timeout seconds per PR (default 10), at most --jobs at once (default 4).
@@ -105,6 +110,8 @@
 #   the PR cannot be read                          → unknown ("PR unreadable (<why>)")
 #   the PR is not OPEN (merged or closed)          → no  ("PR merged" / "PR closed")
 #   the user is in the PR's reviewRequests         → yes ("review requested")
+#   the user has a submitted review, and the PR's head is no longer the commit it was made on
+#                                                  → yes ("pushed since your review (<STATE>)")
 #   the user has a submitted review on the PR      → no  ("review submitted (<STATE>)")
 #   otherwise                                      → yes ("no review submitted yet")
 #   An open leaf the user started is itself the instruction to review, so a missing URL counts as
@@ -387,7 +394,18 @@ _timed() {
 # Read one PR into $2.json, or say why not in $2.why.
 _rank_fetch() { # $1 = url, $2 = path prefix
   if _timed "$TIMEOUT" "$2.to" _forge change-get "$1" --with reviews >"$2.json" 2>"$2.err" \
-     && jq -e 'type == "object"' >/dev/null 2>&1 <"$2.json"; then return 0; fi
+     && jq -e 'type == "object"' >/dev/null 2>&1 <"$2.json"; then
+    # Which commit each review was made on, read only when we reviewed: without it, whether the
+    # author pushed since is unknown.
+    if [ -n "$LOGIN" ] && jq -e --arg me "$LOGIN" 'any(.latest_reviews[]?;
+         ((.login // "") | ascii_downcase) == ($me | ascii_downcase)
+         and ((.state // "") | ascii_downcase) != "pending")' >/dev/null 2>&1 <"$2.json" \
+       && _timed "$TIMEOUT" "$2.rto" _forge change-reviews "$1" >"$2.rv" 2>/dev/null \
+       && jq -e 'type == "array"' >/dev/null 2>&1 <"$2.rv"; then
+      jq -c --slurpfile r "$2.rv" '. + {reviews: $r[0]}' "$2.json" >"$2.j2" && mv "$2.j2" "$2.json"
+    fi
+    return 0
+  fi
   if [ -e "$2.to" ]; then echo "timed out after ${TIMEOUT}s" >"$2.why"
   elif [ -s "$2.err" ]; then _why "$2.err" >"$2.why"
   else echo "the forge returned no PR" >"$2.why"; fi
@@ -409,6 +427,9 @@ _rank() {
       | unique | .[]' <<<"$tasks")
     data='{}'
     if [ "${#urls[@]}" -gt 0 ]; then
+      if [ -z "$LOGIN" ]; then
+        LOGIN="$(_timed "$TIMEOUT" /dev/null _forge whoami 2>/dev/null | jq -r '.login // empty' 2>/dev/null || true)"
+      fi
       dir="$(mktemp -d)" || _die "cannot make a temporary directory"
       # In batches of --jobs: `wait -n` is not in the bash 3.2 macOS ships.
       for i in "${!urls[@]}"; do
@@ -424,9 +445,6 @@ _rank() {
         fi
       done
       rm -rf "$dir"
-      if [ -z "$LOGIN" ] && jq -e 'any(.[]; has("error") | not)' >/dev/null <<<"$data"; then
-        LOGIN="$(_timed "$TIMEOUT" /dev/null _forge whoami 2>/dev/null | jq -r '.login // empty' 2>/dev/null || true)"
-      fi
     fi
   fi
   jq -c --argjson data "$data" --arg me "$LOGIN" "$_JQ_PR_URL"'
@@ -434,6 +452,18 @@ _rank() {
     # A PR as forge.sh change-get --with reviews gives it.
     def requested: [ .review_requests[]? ] | map(select(. != null));
     def reviews: [ .latest_reviews[]? | {login: (.login // ""), state: (.state // "" | ascii_upcase)} ];
+    def mine: [ reviews[] | select($me != "" and (.login | lc) == ($me | lc) and .state != "PENDING") ];
+    # Our latest review, whether the head moved past the commit it was made on, and the author.
+    def facts:
+      (mine | last | .state // "NONE") as $state
+      | ([ .reviews[]? | select($me != "" and ((.login // "") | lc) == ($me | lc))
+           | select((.state // "" | ascii_upcase) != "PENDING") ] | last | .commit_id // null) as $c
+      | (.head.sha // null) as $h
+      | {review_state: (if $me == "" then "unknown" else $state end),
+         review_pushed_since: (if $me == "" then "unknown" elif $state == "NONE" then "no"
+                               elif $c == null or $h == null then "unknown"
+                               elif $c == $h then "no" else "yes" end),
+         review_author: (.author // null)};
     def verdict:
       if ((.labels // []) | index("pr-review")) == null then null
       elif .status == "closed" then ["no", "leaf closed"]
@@ -444,17 +474,18 @@ _rank() {
             elif ($p | has("error")) then ["unknown", "PR unreadable (\($p.error))"]
             elif ($p.state // "" | lc) != "open" then ["no", "PR \(($p.state // "unknown") | lc)"]
             elif $me != "" and any($p | requested[]; lc == ($me | lc))
-              then ["yes", "review requested"]
-            elif $me != "" and any($p | reviews[]; (.login | lc) == ($me | lc) and .state != "PENDING")
-              then ["no", "review submitted (\([ $p | reviews[]
-                     | select((.login | lc) == ($me | lc)) | .state ] | last))"]
-            else ["yes", "no review submitted yet"]
+              then ["yes", "review requested", ($p | facts)]
+            elif ($p | mine | length) > 0 and ($p | facts | .review_pushed_since) == "yes"
+              then ["yes", "pushed since your review (\($p | mine | last | .state))", ($p | facts)]
+            elif ($p | mine | length) > 0
+              then ["no", "review submitted (\($p | mine | last | .state))", ($p | facts)]
+            else ["yes", "no review submitted yet", ($p | facts)]
             end
           end
       end;
     map(verdict as $v
         | if $v == null then . + {review_pending: "no"}
-          else . + {review_pending: $v[0], review_why: $v[1]} end)
+          else . + {review_pending: $v[0], review_why: $v[1]} + ($v[2] // {}) end)
     | sort_by({yes: 0, unknown: 1}[.review_pending] // 2)' <<<"$tasks"
 }
 
