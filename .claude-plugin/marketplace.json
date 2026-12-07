@@ -7,13 +7,13 @@
       "name": "baton",
       "source": "./baton",
       "description": "Context-aware, beads-backed git-worktree workflow orchestrator. Auto-detects which context (project set) you're in, dispatches tasks to isolated worker sessions, and cleans up on your say-so.",
-      "version": "0.52.1"
+      "version": "0.53.0"
     },
     {
       "name": "fermata",
       "source": "./fermata",
       "description": "Retired: fermata now reads its sessions from baton's state directory (baton-hook 0.38.0+), so this plugin has no hooks. Uninstall it with `claude plugins uninstall fermata@maestro`.",
-      "version": "0.6.2"
+      "version": "0.6.3"
     }
   ]
 }

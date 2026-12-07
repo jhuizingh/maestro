@@ -189,13 +189,20 @@ pub struct Decoded {
 
 impl Agent {
     /// Decode a hook payload into a neutral event. `None` for an event baton doesn't record, or a
-    /// payload it can't read. kiro's decoder is phase 4f (docs/kiro-agent-plan.md §7): until then
-    /// a kiro session writes no state.
+    /// payload it can't read.
     pub fn decode(self, payload: &Value) -> Option<Decoded> {
         match self {
             Agent::ClaudeCode => decode_claude(payload),
-            Agent::Kiro => None,
+            Agent::Kiro => decode_kiro(payload),
         }
+    }
+
+    /// Whether a prompt is what opens a session. kiro fires `UserPromptSubmit` before
+    /// `SessionStart` on a new session, and no `SessionStart` at all on `--resume-id`
+    /// (docs/kiro-agent-plan.md, Appendix A), so its first prompt, or a prompt to a session that
+    /// ended, is the start; its `SessionStart` then changes nothing a prompt already set.
+    pub fn prompt_opens_session(self) -> bool {
+        matches!(self, Agent::Kiro)
     }
 
     /// Tools that put a dialog in front of the person.
@@ -290,6 +297,51 @@ fn decode_claude(p: &Value) -> Option<Decoded> {
     })
 }
 
+/// kiro's hook payloads (docs/kiro-agent-plan.md, Appendix A): every one carries `session_id`
+/// (`sess_…`, also in `$KIRO_SESSION_ID`), `hook_event_name` and `cwd`. There is no tool call id,
+/// no last message on `Stop`, and no sub-agent events. `SessionEnd` has a `reason` (`shutdown`).
+///
+/// `PermissionRequest` is not recorded: kiro fires it under `--trust-all-tools` too, where nothing
+/// waits on the person, and the payload does not say which case it is.
+fn decode_kiro(p: &Value) -> Option<Decoded> {
+    let s = |k: &str| str_at(p, &[k]).unwrap_or("").to_string();
+    let session_id = Agent::Kiro.session_id(p)?;
+    let ev = match str_at(p, &["hook_event_name"])? {
+        // Fired only by a new launch, never by --resume-id.
+        "SessionStart" => Ev::SessionStart {
+            source: "startup".into(),
+        },
+        "UserPromptSubmit" => Ev::Prompt { text: s("prompt") },
+        "PreToolUse" => Ev::PreTool {
+            tool: s("tool_name"),
+            call: String::new(),
+            input: p.get("tool_input").cloned().unwrap_or(Value::Null),
+        },
+        "PostToolUse" => Ev::PostTool {
+            tool: s("tool_name"),
+            call: String::new(),
+            failed: false,
+            response: p.get("tool_response").cloned().unwrap_or(Value::Null),
+        },
+        "Stop" => Ev::Stop {
+            message: String::new(),
+        },
+        "SessionEnd" => Ev::SessionEnd {
+            reason: s("reason"),
+        },
+        _ => return None,
+    };
+    Some(Decoded {
+        ev,
+        session_id,
+        cwd: str_at(p, &["cwd"])
+            .filter(|c| !c.is_empty())
+            .map(str::to_string),
+        transcript: None,
+        subagent: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,11 +394,6 @@ mod tests {
         ] {
             assert!(Agent::ClaudeCode.decode(&p).is_none(), "{p}");
         }
-        assert!(
-            Agent::Kiro
-                .decode(&json!({"session_id":"s","hook_event_name":"Stop"}))
-                .is_none()
-        );
     }
 
     #[test]
@@ -373,6 +420,66 @@ mod tests {
         let p = json!({"tool_name":"execute_bash","cwd":"/s","tool_input":{"command":"ls"}});
         assert_eq!(Agent::Kiro.shell_call(&p).unwrap().cwd, "/s");
         assert!(Agent::ClaudeCode.shell_call(&p).is_none());
+    }
+
+    #[test]
+    fn decodes_kiro_events() {
+        let k = |e: &str, extra: Value| {
+            let mut v = json!({"session_id":"sess_1","hook_event_name":e,"cwd":"/w"});
+            v.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            Agent::Kiro.decode(&v)
+        };
+        let d = k("UserPromptSubmit", json!({"prompt":"run baton-resume"})).unwrap();
+        assert_eq!(
+            d.ev,
+            Ev::Prompt {
+                text: "run baton-resume".into()
+            }
+        );
+        assert_eq!(
+            (d.session_id.as_str(), d.cwd.as_deref()),
+            ("sess_1", Some("/w"))
+        );
+        assert!(d.transcript.is_none() && d.subagent.is_none());
+        assert_eq!(
+            k("SessionStart", json!({})).unwrap().ev,
+            Ev::SessionStart {
+                source: "startup".into()
+            }
+        );
+        let d = k(
+            "PreToolUse",
+            json!({"tool_name":"execute_bash","tool_input":{"command":"ls"}}),
+        );
+        assert!(matches!(d.unwrap().ev, Ev::PreTool { tool, .. } if tool == "execute_bash"));
+        let d = k(
+            "PostToolUse",
+            json!({"tool_name":"fs_read","tool_response":"Output:\nx"}),
+        );
+        assert!(matches!(d.unwrap().ev, Ev::PostTool { failed: false, .. }));
+        assert_eq!(
+            k("Stop", json!({})).unwrap().ev,
+            Ev::Stop {
+                message: String::new()
+            }
+        );
+        assert_eq!(
+            k("SessionEnd", json!({"reason": "shutdown"})).unwrap().ev,
+            Ev::SessionEnd {
+                reason: "shutdown".into()
+            }
+        );
+        // Fired under --trust-all-tools too, with nothing waiting on the person.
+        assert!(
+            k(
+                "PermissionRequest",
+                json!({"permission":{"capability":"skill"}})
+            )
+            .is_none()
+        );
+        assert!(Agent::Kiro.prompt_opens_session() && !Agent::ClaudeCode.prompt_opens_session());
     }
 
     #[test]

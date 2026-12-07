@@ -114,9 +114,9 @@ start of what it asked. Without the `baton-hook` binary nothing is written, so t
 `baton:doctor` installs it. A session started before the binary was installed has no file and is
 not seen.
 
-`kiro` adds kiro's own lease files to that, until kiro's hooks write the state directory (plan
-§4f): a live lease the directory doesn't know is listed with status `unknown`, and either source
-alone is enough to answer. `claude-code` (`claude agents --json`) remains only as an override.
+`kiro` adds kiro's own lease files to that, for a session the state directory doesn't know (one
+started before kiro's `event` hooks were installed): a live lease the directory doesn't know is
+listed with status `unknown`, and either source alone is enough to answer. `claude-code` (`claude agents --json`) remains only as an override.
 
 ## The `sweep` startup task
 
