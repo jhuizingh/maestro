@@ -78,7 +78,7 @@ impl TaskState {
     /// The badge a declared state shows when no world fact outranks it.
     pub fn badge(&self) -> Badge {
         match self.state.as_str() {
-            "waiting-on-me" => Badge::NeedsYou,
+            "waiting-on-me" | "waiting-on-action" => Badge::NeedsYou,
             "working" => Badge::Working,
             "waiting-on-review" => Badge::InReview,
             "blocked" => Badge::Blocked,
@@ -96,6 +96,14 @@ impl TaskState {
 
     /// One line for a row: "blocked on X until D", "paused: why", "waiting-on-review PR #1".
     pub fn text(&self) -> String {
+        // The action the user has to take, verbatim: "waiting on you: restart the router".
+        if self.state == "waiting-on-action" {
+            let mut s = format!("waiting on you: {}", self.on.as_deref().unwrap_or("?"));
+            if let Some(w) = &self.why {
+                s.push_str(&format!(" ({w})"));
+            }
+            return s;
+        }
         let name = match self.badge() {
             Badge::Unknown => "state ?",
             _ => self.state.as_str(),
@@ -766,6 +774,15 @@ mod tests {
         let t: Task = serde_json::from_str(r#"{"id":"x","state":{"state":"unknown"}}"#).unwrap();
         assert_eq!(t.state.as_ref().unwrap().badge(), Badge::Unknown);
         assert_eq!(t.state.unwrap().text(), "state ?");
+        let act: TaskState = serde_json::from_value(serde_json::json!(
+            {"state": "waiting-on-action", "on": "run the import once, then I check its logs"}
+        ))
+        .unwrap();
+        assert_eq!(act.badge(), Badge::NeedsYou);
+        assert_eq!(
+            act.text(),
+            "waiting on you: run the import once, then I check its logs"
+        );
     }
 
     #[test]

@@ -39,6 +39,7 @@ The set is closed. A name outside it is refused on write and reads back as `unkn
 | state | means | fields |
 |---|---|---|
 | `waiting-on-me` | the user has to answer or decide something before this moves | `why` (the question, briefly) |
+| `waiting-on-action` | the user has to **do** something before this moves: trigger a job, restart a device, try the preview | **`on`** (the action, as the user should read it) |
 | `working` | someone or something is actively on it | `on` (who: a session, a worker, a person), optional |
 | `waiting-on-review` | the work is out for somebody else's review | `on` (the PR), optional |
 | `blocked` | it cannot move until something outside it happens | **`on`** (what blocks it), optional `until` (when to look again) |
@@ -47,6 +48,12 @@ The set is closed. A name outside it is refused on write and reads back as `unkn
 | `done-pending-cleanup` | the work is finished; only cleanup or a follow-up keeps it open | none |
 
 Bold fields are required for that state. Any state may also carry `why` and `next`.
+
+`waiting-on-me` and `waiting-on-action` differ in what the user owes. A question has options and
+an answer, so it is posed with `decide` (`tracker.md`, "Decisions") and the task waits on the
+answer. An action has neither: the session has asked the user to go and do something in the world
+and will carry on once it is done, so its `on` is that action, worded for the user, and a reader
+shows it verbatim ("waiting on you: run the nightly import once, then I check its logs").
 
 `unknown` is not something you set. It is what a reader sees when a stored value cannot be
 parsed or names a state outside the set, so a broken or newer write fails toward visible rather
@@ -71,8 +78,8 @@ non-ISO `until`, a closed task), 3 for an unknown id, 4 for a backend without th
 
 Setting a state does the tracker housekeeping that used to be a guidance rule:
 
-- **`waiting-on-me` claims an open task**, so a question cannot sit on an unassigned `open` task
-  nobody is listing.
+- **`waiting-on-me` and `waiting-on-action` claim an open task**, so a question or an action
+  cannot sit on an unassigned `open` task nobody is listing.
 - **Leaving `waiting-on-me` removes `needs-decision`.** Moving to any other state (or `clear`)
   means the question was settled; the label must not linger and keep the task in "needs you".
   The exception is a decision with an id (`decide`, see `tracker.md`) that is still unresolved:
@@ -80,6 +87,48 @@ Setting a state does the tracker housekeeping that used to be a guidance rule:
 
 The state is written first. If a bookkeeping step then fails, the verb exits 1 saying which step,
 and the state stays set.
+
+## Keeping it current
+
+A declared state is only worth reading if it moves when the task does. Whoever drives the task
+writes the new state **at the step that changes it**, not later:
+
+| when | declare |
+|---|---|
+| the session stops for the user to do something | `waiting-on-action --on "<the action>"` |
+| the session asks the user a question | `waiting-on-me --why "<the question>"`, with the `decide` |
+| the user did the action, or answered and the session carries on | `working` |
+| a PR opens | `waiting-on-review --on <PR>` (`baton:pr`) |
+| the PR merged and the task is not closing in the same turn (a post-deploy check, a follow-up) | the state that is true now: `waiting-on-action` for a check the user must trigger, `working` for one the session runs, `waiting-until` for a dated one |
+| the work is done but the task stays open | `waiting-until` or `done-pending-cleanup` (`baton:finish`) |
+
+**A merged PR must not leave `waiting-on-review` behind.** The reader's cross-check catches it
+(`state stale`, below), but the session that merged knows first and says so.
+
+### The turn-end marker
+
+What a session declared is a claim; whether it declared anything *this turn* is a fact baton can
+record without reading a word of the conversation. At every turn end the session hook compares the
+task's declared state (the task file's `tracker.state.at`) with when the turn began (the session's
+`turn_started_at`, its last prompt) and writes the session file's `declared_state`
+([state.md](./state.md), sessions):
+
+| `declared_state` | means |
+|---|---|
+| `current` | a state was declared during this turn |
+| `stale` | the declared state is older than this turn (or its time can't be read) |
+| `none` | the task has no declared state |
+
+It is null while a turn runs and for a home session. The hook does no text classification: a turn
+that ends with a question in its last message and no declared state reads `stale` or `none`, and
+a reader shows that plainly ("idle, state not declared this turn") beside the declared state,
+rather than guessing from the message what the session is waiting on. A session that ends a turn
+waiting on the user (an answer, an action, a review) should therefore declare that state in the
+turn, even when it is unchanged.
+
+The marker only records; it never blocks a turn or prompts the session. A hook that goes further
+and has the session declare why it stopped would write through the same `tracker.sh state` verb,
+so the marker reads `current` for it with no change here.
 
 ## On every task object
 
@@ -101,6 +150,7 @@ the mismatch beside it rather than replace it:
 
 | shown as | when |
 |---|---|
+| **not declared this turn** | an idle worker session's `declared_state` is `stale` or `none` (the turn-end marker above) |
 | **stalled** | declared `working`, but no live worker or session and no change on the task for a few hours |
 | **state stale** | declared `waiting-on-review`, but the PR has merged, closed or been approved |
 | **overdue** | an `until` (on `blocked` or `waiting-until`) has passed |
@@ -121,9 +171,10 @@ World facts may outrank the declared state for display (a failing CI run on a
 | caller | sets |
 |---|---|
 | `baton:start` | `working` when it hands off a leaf |
+| `baton:resume` | `working` when it picks the task up, unless the declared state still holds (an open PR's `waiting-on-review`, `blocked`, `waiting-until`, or something the user still owes) |
 | `baton:pr` | `waiting-on-review --on <PR>` once the PR exists |
-| `baton:finish` | when the leaf is left open on purpose: `waiting-until --until <date>` if it waits on a date, else `done-pending-cleanup` |
-| an orchestrator or worker session | anything else, as the task moves (`waiting-on-me` when it asks the user, `paused`, `blocked`, `waiting-until`) |
+| `baton:finish` | `waiting-on-action --on <action>` when a criterion waits on the user doing something; when the leaf is left open on purpose: `waiting-until --until <date>` if it waits on a date, else `done-pending-cleanup` |
+| an orchestrator or worker session | anything else, as the task moves ("Keeping it current" above: `waiting-on-me` when it asks the user, `waiting-on-action` when it needs the user to do something, `working` when it carries on, `paused`, `blocked`, `waiting-until`) |
 
 Each skill write is best-effort: a failed write is reported and the skill carries on, because a
 missing state degrades to `unknown` in the reader, which is visible. A backend without the verb

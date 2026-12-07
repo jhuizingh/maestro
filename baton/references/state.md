@@ -456,6 +456,8 @@ what joins a pane to a task, and lets a reader type into the right place.
   "started_at": "2026-12-03T18:10:04Z",
   "idle_since": null,
   "ended_at": null,
+  "turn_started_at": "2026-12-03T20:02:11Z",
+  "declared_state": null,
   "updated_at": "2026-12-03T20:10:00Z"
 }
 ```
@@ -483,6 +485,8 @@ All fields are owned by the hooks.
 | `started_at`, `updated_at` | time | |
 | `idle_since` | time \| null | when it last went `idle` |
 | `ended_at` | time \| null | set with `status: ended` |
+| `turn_started_at` | time \| null | *optional*: when the running (or last) turn began, at its prompt |
+| `declared_state` | string \| null | *optional*, a worker's, set at each turn end: `current` when its task's declared state was written during that turn, `stale` when it is older than the turn, `none` when the task has none ([declared-state.md](./declared-state.md), "The turn-end marker"). Null while a turn runs, for a home session, and before the first turn end |
 
 ### Session status
 
@@ -668,13 +672,13 @@ the rest is shared:
 | neutral event | session | task (worker) | event line |
 |---|---|---|---|
 | session start | seat (`pid`, `tmux`, `branch`), `idle`; older sessions in the same seat ended | created if missing, from the identity carrier | `session-start` (not on compaction) |
-| prompt | `working`, `last_prompt` | `last_prompt` | `prompt`; `from: agent` for prompts the agent injected itself |
+| prompt | `working`, `last_prompt`, `turn_started_at`; `declared_state` null | `last_prompt` | `prompt`; `from: agent` for prompts the agent injected itself |
 | tool call | `last_tool`, `tool_calls`; `working`, unless a sub-agent made the call or a dialog opened under 2 s ago is still up | `last_tool` | — |
 | dialog tool (`AskUserQuestion`, `ExitPlanMode`) | `needs_input`, `waiting` | | `question`, one per question |
 | dialog answered / dismissed | `working` / `idle` | | `answer` when answered |
 | permission request | `needs_permission`, `waiting` | | `permission` |
 | notification | `needs_permission`/`needs_input`, keeping an open `waiting` | | — |
-| turn end | `idle`, `last_message` | `last_message` | `turn-end` |
+| turn end | `idle`, `last_message`; a worker's `declared_state`, from the task file's `tracker.state.at` against `turn_started_at` | `last_message` | `turn-end` |
 | sub-agent start / stop | | | `worker-start` / `worker-stop`, `worker_id` the agent's id |
 | session end | `ended` | | `session-end` |
 

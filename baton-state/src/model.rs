@@ -207,6 +207,14 @@ pub struct Session {
     pub started_at: String,
     pub idle_since: Option<String>,
     pub ended_at: Option<String>,
+    /// When the running (or last) turn began: its prompt. *Optional*.
+    #[serde(default)]
+    pub turn_started_at: Option<String>,
+    /// A worker's, at a turn end: whether its task's declared state was written during that turn
+    /// (`current`), only before it (`stale`), or never (`none`). Null while a turn runs and for a
+    /// home session. *Optional*.
+    #[serde(default)]
+    pub declared_state: Option<String>,
     pub updated_at: String,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -236,6 +244,8 @@ impl Session {
             started_at: at.into(),
             idle_since: Some(at.into()),
             ended_at: None,
+            turn_started_at: None,
+            declared_state: None,
             updated_at: at.into(),
             extra: Map::new(),
         }
@@ -459,11 +469,19 @@ mod tests {
           "last_prompt": "p", "last_message": "m", "last_tool": "Bash", "tool_calls": 57,
           "transcript": {"format": "claude-code-jsonl", "path": "/t.jsonl"},
           "started_at": "2026-12-03T18:10:04Z", "idle_since": null, "ended_at": null,
+          "turn_started_at": "2026-12-03T20:02:11Z", "declared_state": null,
           "updated_at": "2026-12-03T20:10:00Z"
         });
         let s: Session = serde_json::from_value(v.clone()).unwrap();
         assert_eq!(s.tmux.as_ref().unwrap().pane_id, "%17");
         assert_eq!(serde_json::to_value(&s).unwrap(), v);
+        // A file from before the turn fields reads with them null.
+        let mut old = v.clone();
+        let m = old.as_object_mut().unwrap();
+        m.remove("turn_started_at");
+        m.remove("declared_state");
+        let o: Session = serde_json::from_value(old).unwrap();
+        assert_eq!((o.turn_started_at, o.declared_state), (None, None));
         assert!(s.dead(|_| false));
         assert!(!s.dead(|_| true));
     }

@@ -298,6 +298,19 @@ Print a short summary (bead title, description, acceptance criteria, current sta
 working through the acceptance criteria, beginning with the first unmet one. If the bead is
 already claimed by someone else or closed, flag it and confirm before continuing.
 
+Include the declared state in the summary (`jq -c .state <<<"$BEAD"`), and bring it up to date
+before working ([declared-state.md](../../references/declared-state.md), "Keeping it current"). A
+resumed session that starts working declares `working`, unless the state still holds on its own:
+`waiting-on-review` with the PR still open, or a `blocked` or `waiting-until` nobody has lifted.
+`waiting-on-me` or `waiting-on-action` from an earlier session is still owed by the user: say what
+it asks and wait, unless the user's prompt already answered it.
+
+```bash
+SERR="$("$TRK" state "$LEAF" working --on "$PWD" 2>&1 >/dev/null)"; SRC=$?
+[ "$SRC" -eq 0 ] || [ "$SRC" -eq 4 ] || { [ -n "$SERR" ] && printf '%s\n' "$SERR" >&2
+  echo "baton:resume: could not set the declared state of $LEAF (carrying on)"; }
+```
+
 Check `$LEAF`'s labels (`jq -r '.labels[]' <<<"$BEAD"`, already fetched in Step 3) for
 `autonomous-safe`. If present, say so and note the implication for the rest of this session: once
 the acceptance criteria are met, run `baton:pr` and then `baton:finish` straight through —

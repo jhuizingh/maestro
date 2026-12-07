@@ -12,7 +12,7 @@
 # Requires: jq.
 
 # The closed vocabulary. `clear` is not a state: it removes the declared one.
-STATE_VALUES="waiting-on-me working waiting-on-review blocked paused waiting-until done-pending-cleanup"
+STATE_VALUES="waiting-on-me waiting-on-action working waiting-on-review blocked paused waiting-until done-pending-cleanup"
 
 _state_die() { echo "tracker[${BATON_TRACKER_TYPE:-?}]: $*" >&2; exit 1; }
 
@@ -44,6 +44,7 @@ _state_build() {
     || _state_die "--until must be an ISO date (YYYY-MM-DD), got '$until'"
   case "$st" in
     blocked)       [ -n "$on" ]    || _state_die "blocked needs --on (what it is blocked on)" ;;
+    waiting-on-action) [ -n "$on" ] || _state_die "waiting-on-action needs --on (what the user has to do)" ;;
     paused)        [ -n "$why" ]   || _state_die "paused needs --why (why it was stopped)" ;;
     waiting-until) [ -n "$until" ] || _state_die "waiting-until needs --until YYYY-MM-DD" ;;
   esac
@@ -65,7 +66,7 @@ _STATE_NORM_DEF='
     | if $v == null then null
       elif ($v | type) != "object" then {state:"unknown"}
       else
-        ( ["waiting-on-me","working","waiting-on-review","blocked","paused","waiting-until",
+        ( ["waiting-on-me","waiting-on-action","working","waiting-on-review","blocked","paused","waiting-until",
            "done-pending-cleanup"] | index($v.state // "") ) as $k
         | { state: (if $k == null then "unknown" else $v.state end),
             on: ($v.on // null), until: ($v.until // null), why: ($v.why // null),

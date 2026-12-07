@@ -330,10 +330,12 @@ Two things fall out of having a seam at all:
 
 ### Every task can declare where it stands
 `tracker.sh state <id> <state>` records one **declared state** per task from a closed vocabulary:
-`waiting-on-me`, `working`, `waiting-on-review`, `blocked`, `paused`, `waiting-until`,
-`done-pending-cleanup`. It records who set it and when, and it comes back as a `state` object on
+`waiting-on-me`, `waiting-on-action`, `working`, `waiting-on-review`, `blocked`, `paused`,
+`waiting-until`, `done-pending-cleanup`. It records who set it and when, and it comes back as a `state` object on
 every `get` and `list`. `baton:start`, `baton:pr` and `baton:finish` set it as a task moves, and
-a session sets the rest. A reader such as fermata then shows the declared state instead of
+a session sets the rest, including `waiting-on-action --on "<what to do>"` when it stops for the
+user to do something. At each turn end the session hook records whether the turn declared it, so
+a reader can show "state not declared" instead of guessing from the pane. A reader such as fermata then shows the declared state instead of
 guessing it, and flags it when the world disagrees (a "working" task nobody has touched for
 hours). The vocabulary, the bookkeeping the verb does, and the cross-checks are in
 [`references/declared-state.md`](./references/declared-state.md).
