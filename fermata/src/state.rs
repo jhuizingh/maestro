@@ -3,10 +3,10 @@
 //! are read incrementally into an in-memory index. See "Sessions: the baton state directory" in
 //! DESIGN.md. fermata never writes here.
 use crate::log;
-use crate::model::{Prompt, Session};
+use crate::model::{Launch, Prompt, Session};
 use baton_state::model::Body;
 use baton_state::read::{self, Context, Cursor, ReadError};
-use baton_state::{Event, Session as StateSession};
+use baton_state::{Event, Launch as StateLaunch, Session as StateSession};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -65,6 +65,90 @@ pub fn state_sessions(root: &Path) -> Vec<StateSession> {
         }
     }
     out
+}
+
+/// The last good copy of each launch record, for a file that stops parsing.
+static LAST_GOOD_LAUNCH: LazyLock<Mutex<HashMap<PathBuf, StateLaunch>>> =
+    LazyLock::new(Default::default);
+
+/// Every launch record under `root` (`launches/`), in every context, as baton wrote it.
+pub fn state_launches(root: &Path) -> Vec<StateLaunch> {
+    let mut good = LAST_GOOD_LAUNCH
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let mut out = vec![];
+    for name in read::contexts(root) {
+        for (path, r) in Context::new(root, &name).launches() {
+            match r {
+                Ok(l) => {
+                    good.insert(path, l.clone());
+                    out.push(l);
+                }
+                Err(e) => {
+                    report(&path, &e);
+                    out.extend(good.get(&path).cloned());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// fermata's `Launch` for a launch record. `alive` says whether a pid runs; `panes` are the
+/// tmux pane ids that exist, `None` when panes cannot be seen (no pane is then taken as gone).
+pub fn convert_launch(
+    l: &StateLaunch,
+    alive: impl Fn(i64) -> bool,
+    panes: Option<&HashSet<String>>,
+) -> Launch {
+    let pane_id = l.pane_id().map(str::to_string);
+    Launch {
+        context: l.context.clone(),
+        role: l.role.clone(),
+        leaf: l.leaf.clone(),
+        agent: l.agent.clone(),
+        launch_dir: l.launch_dir.clone(),
+        tmux_target: l
+            .tmux
+            .as_ref()
+            .map(|t| format!("{}:{}.{}", t.session, t.window, t.pane)),
+        pid: l.pid,
+        launched_at: l.launched_at.clone(),
+        pid_dead: l.pid.is_some_and(|p| !alive(p)),
+        pane_gone: match (&pane_id, panes) {
+            (Some(id), Some(ps)) => !ps.contains(id),
+            _ => false,
+        },
+        pane_id,
+    }
+}
+
+/// Every launch record under `root`, converted. `panes` is asked only when a record names one.
+pub fn launches_at(
+    root: &Path,
+    alive: impl Fn(i64) -> bool,
+    panes: impl FnOnce() -> Option<HashSet<String>>,
+) -> Vec<Launch> {
+    let raw = state_launches(root);
+    let ids = raw
+        .iter()
+        .any(|l| l.pane_id().is_some())
+        .then(panes)
+        .flatten();
+    raw.iter()
+        .map(|l| convert_launch(l, &alive, ids.as_ref()))
+        .collect()
+}
+
+/// Every launch record on this machine, its process and pane checked now.
+pub fn all_launches() -> Vec<Launch> {
+    let Some(root) = root() else {
+        return vec![];
+    };
+    launches_at(&root, baton_state::pid_alive, || {
+        let t = crate::panes::real_table(crate::panes::CACHE_TTL).ok()?;
+        Some(t.panes.into_iter().map(|p| p.id).collect())
+    })
 }
 
 /// Where a session's file is; `None` for a context name that is no directory name.
@@ -523,7 +607,7 @@ fn one_line(s: &str) -> String {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use baton_state::{Store, Tmux, Waiting};
+    use baton_state::{Store, Tmux, Waiting, parse_time};
     use serde_json::json;
 
     pub struct Tmp(pub PathBuf);
@@ -702,6 +786,90 @@ pub mod tests {
         assert_eq!((id.as_str(), *end), (file_id(&meta).as_str(), meta.len()));
         let text = log_text(&idx.of_session("h"));
         assert!(text.contains("WORKER_START: jbh-1: build") && text.contains("WORKER_STOP: w1"));
+    }
+
+    /// Write a launch record as baton's launch step would.
+    pub fn put_launch(root: &Path, ctx: &str, leaf: Option<&str>, pane: &str, pid: i64, at: &str) {
+        let st = Store::new(root, ctx).unwrap();
+        let mut l = StateLaunch::new(ctx, at);
+        l.leaf = leaf.map(str::to_string);
+        l.role = if leaf.is_some() { "worker" } else { "home" }.into();
+        l.agent = "claude-code".into();
+        l.launch_dir = "/wt/b".into();
+        l.pid = Some(pid);
+        l.tmux = Some(Tmux {
+            session: "b".into(),
+            window: "1".into(),
+            pane: "3".into(),
+            pane_id: pane.into(),
+            extra: Default::default(),
+        });
+        st.write_launch(l).unwrap();
+    }
+
+    #[test]
+    fn launches_are_read_with_their_process_and_pane_checked() {
+        let t = scratch("launches");
+        put_launch(&t.0, "alpha", Some("a-1"), "%3", 31, "2026-12-04T10:00:00Z");
+        put_launch(&t.0, "alpha", Some("a-2"), "%4", 41, "2026-12-04T10:00:00Z");
+        put_launch(&t.0, "work", None, "%5", 51, "2026-12-04T10:00:00Z");
+        let panes: HashSet<String> = ["%3".into(), "%5".into()].into();
+        let asked = std::cell::Cell::new(0);
+        let v = launches_at(
+            &t.0,
+            |p| p != 31,
+            || {
+                asked.set(asked.get() + 1);
+                Some(panes.clone())
+            },
+        );
+        assert_eq!((v.len(), asked.get()), (3, 1), "the pane table read once");
+        let by = |leaf: Option<&str>| v.iter().find(|l| l.leaf.as_deref() == leaf).unwrap();
+        let (a, b, h) = (by(Some("a-1")), by(Some("a-2")), by(None));
+        assert!(a.pid_dead && !a.pane_gone, "pid 31 is gone");
+        assert!(!b.pid_dead && b.pane_gone, "pane %4 is gone");
+        assert_eq!(b.open_pane(), None, "nothing to open");
+        assert_eq!((h.role.as_str(), h.open_pane()), ("home", Some("%5")));
+        assert_eq!(a.tmux_target.as_deref(), Some("b:1.3"));
+        // Panes that cannot be seen are none gone; a bad file keeps its last good copy.
+        let file = t.0.join("alpha/launches/a-2_%254.json");
+        assert!(file.is_file());
+        std::fs::write(&file, "{").unwrap();
+        let v = launches_at(&t.0, |_| true, || None);
+        assert_eq!(v.len(), 3);
+        assert!(v.iter().all(|l| !l.pane_gone && !l.pid_dead));
+    }
+
+    #[test]
+    fn a_launch_state_by_age_process_and_pane() {
+        use crate::model::LaunchState as S;
+        let mut l = convert_launch(
+            &{
+                let mut x = StateLaunch::new("alpha", "2026-12-04T10:00:00Z");
+                x.pid = Some(1);
+                x
+            },
+            |_| true,
+            None,
+        );
+        let at =
+            |s: i64| parse_time("2026-12-04T10:00:00Z").unwrap() + chrono::Duration::seconds(s);
+        let edge = baton_state::launch::STARTING_SECS;
+        assert_eq!(l.state(at(edge - 1)), S::Starting);
+        assert_eq!(l.state(at(edge)), S::NotStarted, "turns with time alone");
+        l.pane_gone = true;
+        assert_eq!(l.state(at(5)), S::Failed, "its pane vanished");
+        l.pane_gone = false;
+        l.pid_dead = true;
+        assert_eq!(l.state(at(5)), S::Failed, "its process is gone");
+        assert_eq!(
+            [S::Starting, S::NotStarted, S::Failed].map(S::text),
+            [
+                "starting…",
+                "agent didn't start (trust prompt? crash?)",
+                "launch failed"
+            ]
+        );
     }
 
     #[test]

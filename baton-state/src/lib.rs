@@ -9,10 +9,13 @@
 //!   the context summary (`context.json`).
 //! - [`Store`]: the writer for one context. Snapshots are rewritten under a lock, atomically, and
 //!   only when something a reader shows changed; events are appended one line per write.
+//! - [`launch`]: provisional session records, written at launch and taken over by the agent's
+//!   session-start hook.
 //! - [`read`]: the reader: snapshots, and event logs read incrementally from an offset.
 //! - [`workflow`]: the workflow state model's derivation (`baton/references/workflow-state.md`):
 //!   phase, ball and flags from the facts a caller gathered.
 
+pub mod launch;
 pub mod model;
 pub mod observed;
 pub mod paths;
@@ -21,6 +24,7 @@ mod store;
 pub mod text;
 pub mod workflow;
 
+pub use launch::{Launch, LaunchState};
 pub use model::{Activity, Event, Session, Task, Tmux, Waiting, Workflow};
 pub use observed::{
     BranchEntry, Checks, Counts, Decision, Observed, ObservedChange, Review, Run, Summary,

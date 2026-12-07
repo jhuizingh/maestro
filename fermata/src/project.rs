@@ -35,7 +35,8 @@ pub fn state(p: &Parts) -> api::State {
             .map(|t| {
                 let rank = next.entry(&t.context).or_default();
                 let ctx = s.contexts.iter().find(|c| c.name == t.context);
-                let out = task(t, ctx, s.me.get(&t.context).map(String::as_str), *rank);
+                let me = s.me.get(&t.context).map(String::as_str);
+                let out = task(t, ctx, me, *rank, p.now);
                 *rank += 1;
                 out
             })
@@ -164,7 +165,14 @@ fn pins(t: &JoinedTask, ctx: Option<&Context>) -> api::Pins {
     }
 }
 
-pub fn task(t: &JoinedTask, ctx: Option<&Context>, me: Option<&str>, rank: usize) -> api::Task {
+/// `now` places a launch: "starting" turns "not started" with time alone.
+pub fn task(
+    t: &JoinedTask,
+    ctx: Option<&Context>,
+    me: Option<&str>,
+    rank: usize,
+    now: DateTime<Utc>,
+) -> api::Task {
     api::Task {
         context: t.context.clone(),
         id: t.task.id.clone(),
@@ -195,6 +203,7 @@ pub fn task(t: &JoinedTask, ctx: Option<&Context>, me: Option<&str>, rank: usize
         waiting: t.waiting_text(),
         decisions: t.decisions.iter().map(decision).collect(),
         session_id: t.session.as_ref().map(|s| s.session_id.clone()),
+        launch: t.launch.as_ref().map(|l| launch(l, now)),
         branches: t
             .branches
             .iter()
@@ -421,17 +430,48 @@ pub fn source(r: &health::Row) -> api::Source {
     }
 }
 
+pub fn launch_state(s: model::LaunchState) -> api::LaunchState {
+    match s {
+        model::LaunchState::Starting => api::LaunchState::Starting,
+        model::LaunchState::NotStarted => api::LaunchState::NotStarted,
+        model::LaunchState::Failed => api::LaunchState::Failed,
+    }
+}
+
+pub fn launch(l: &model::Launch, now: DateTime<Utc>) -> api::Launch {
+    let st = l.state(now);
+    api::Launch {
+        state: launch_state(st),
+        text: st.text().into(),
+        agent: l.agent.clone(),
+        pane_id: l.open_pane().map(str::to_string),
+        pane: l.tmux_target.clone(),
+        launched_at: l.launched_at.clone(),
+    }
+}
+
 pub fn route(r: &Route, pane: impl Fn(&model::Session) -> String) -> api::Route {
     let to = |kind, s: &model::Session| api::Route {
         kind,
         session_id: Some(s.session_id.clone()),
         pane: Some(pane(s)),
+        pane_id: None,
         dialog: crate::routing::must_wait(s),
         reason: None,
     };
     match r {
         Route::Session(s) => to(api::RouteKind::Session, s),
         Route::Orchestrator(s) => to(api::RouteKind::Orchestrator, s),
+        Route::NotStarted { launch, .. } => api::Route {
+            kind: api::RouteKind::Launch,
+            pane: launch.tmux_target.clone(),
+            pane_id: launch.open_pane().map(str::to_string),
+            reason: Some(format!(
+                "session not started: {}",
+                launch.state(Utc::now()).text()
+            )),
+            ..Default::default()
+        },
         Route::NoteOnly { reason } => api::Route {
             reason: Some(reason.clone()),
             ..Default::default()

@@ -119,6 +119,12 @@ pub fn resolve(agent: Agent, baton: &Path, payload: &Value) -> Option<Who> {
             .map(PathBuf::from)
             .filter(|p| p.is_dir())
     })?;
+    resolve_dir(baton, &dir)
+}
+
+/// Who a session launched in `dir` is: the same answer whether asked at launch or by its hook.
+pub fn resolve_dir(baton: &Path, dir: &Path) -> Option<Who> {
+    let dir = dir.to_path_buf();
     let ctx_raw = run_prog(&script(baton, "resolve-context.sh")?, &[], Some(&dir), None)?;
     let ctx: Value = serde_json::from_str(&ctx_raw).ok()?;
     if ctx.get("_match").and_then(Value::as_str) == Some("default") {

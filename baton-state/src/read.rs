@@ -115,6 +115,11 @@ impl Context {
         snapshots(&self.dir.join("sessions"))
     }
 
+    /// `launches/`: provisional session records, for agents launched whose hook hasn't run.
+    pub fn launches(&self) -> Vec<(PathBuf, Result<crate::Launch, ReadError>)> {
+        snapshots(&self.dir.join(crate::launch::DIR))
+    }
+
     /// The event logs present: `events/*.jsonl`, skipping dot names.
     pub fn logs(&self) -> Vec<PathBuf> {
         let mut out: Vec<PathBuf> = fs::read_dir(self.dir.join("events"))

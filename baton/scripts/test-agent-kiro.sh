@@ -83,7 +83,7 @@ echo "launch-argv and resume-argv"
 
 _eq "worker: chat --v3 --trust-workspace, then baton-resume" \
     "$("$A" --context - launch-argv --role worker <<<"$CTX")" \
-    '{"argv":["kiro-cli","chat","--v3","--trust-workspace","run baton-resume"],"args":["--v3","--trust-workspace"]}'
+    '{"argv":["kiro-cli","chat","--v3","--trust-workspace","run baton-resume"],"args":["--v3","--trust-workspace"],"prefix":[]}'
 _eq "home: baton-session-start" \
     "$("$A" --context - launch-argv --role home <<<"$CTX" | jq -r '.argv[-1]')" "run baton-session-start"
 _eq "unattended is --trust-all-tools" \
@@ -94,9 +94,9 @@ _eq "--prompt replaces the default" \
 _eq "agent.kiro.agent and .model become flags" \
     "$("$A" --context - launch-argv --role worker <<<'{"agent":{"type":"kiro","kiro":{"agent":"dev","model":"claude-sonnet-5.5"}}}' | jq -c .args)" \
     '["--v3","--trust-workspace","--agent","dev","--model","claude-sonnet-5.5"]'
-_eq "--dir puts BATON_SESSION_DIR in front; --format sh quotes the prompt" \
+_eq "--dir puts the launch step and BATON_SESSION_DIR in front; --format sh quotes the prompt" \
     "$("$A" --context - launch-argv --role worker --dir /w/x --format sh <<<"$CTX")" \
-    "env BATON_SESSION_DIR=/w/x kiro-cli chat --v3 --trust-workspace 'run baton-resume'"
+    "$ROOT/hooks/run launch --agent kiro --dir /w/x -- env BATON_SESSION_DIR=/w/x kiro-cli chat --v3 --trust-workspace 'run baton-resume'"
 _eq "resume: --resume-id, trusting the folder again" \
     "$("$A" --context - resume-argv sess_1 <<<"$CTX" | jq -c .argv)" \
     '["kiro-cli","chat","--trust-workspace","--resume-id","sess_1"]'

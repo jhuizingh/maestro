@@ -37,7 +37,7 @@ TMP="$(mktemp -d)" || { echo "mktemp -d failed" >&2; exit 2; }
 TMP="$(cd "$TMP" && pwd -P)"
 trap 'rm -rf "$TMP"' EXIT
 export HOME="$TMP" XDG_STATE_HOME="$TMP/state"
-unset BATON_SESSION_DIR CLAUDE_PROJECT_DIR KIRO_SESSION_ID
+unset BATON_SESSION_DIR CLAUDE_PROJECT_DIR KIRO_SESSION_ID TMUX TMUX_PANE
 
 echo "kiro: session start is said once, on SessionStart or the first prompt"
 export BATON_WORKSPACES="$TMP/ws"
@@ -123,6 +123,24 @@ if [ -z "$OUT" ] && [ ! -e "$SD/sessions/ev2.json" ]; then _ok "event: outside e
 else _bad "event: outside every context" "$OUT"; fi
 OUT="$(BATON_HOOK_BIN=/usr/bin/false "$SHIM" claude-code event <<<'{}' 2>&1)"; RC=$?
 if [ "$RC" = 0 ] && [ -z "$OUT" ]; then _ok "event: a failing binary never surfaces as a hook error"; else _bad "event: a failing binary" "rc $RC: $OUT"; fi
+
+echo "the launch step (hooks/run launch): a provisional record, then the agent"
+_launch() { (cd "$TMP/ws" && "$SHIM" launch --agent claude-code --dir "$TMP/ws" -- sh -c 'echo "$$"; ls "$1"' _ "$SD/launches" 2>&1); }
+OUT="$(_launch)"; LPID="$(head -1 <<<"$OUT")"
+if [ "$(sed -n 2p <<<"$OUT")" = "_home_pid$LPID.json" ]; then _ok "the record is written before the command runs, as that command's pid"
+else _bad "the record is written before the command runs" "$OUT"; fi
+L="$SD/launches/_home_pid$LPID.json"
+if [ "$(jq -r '[.status, .role, .agent, .pid, .launch_dir == $d] | join(" ")' --arg d "$TMP/ws" "$L" 2>/dev/null)" = "launching home claude-code $LPID true" ]
+then _ok "it says what was launched, where"; else _bad "it says what was launched, where" "$(cat "$L" 2>&1)"; fi
+(cd "$TMP/ws" && "$SHIM" claude-code event <<<"{\"hook_event_name\":\"SessionStart\",\"session_id\":\"ev4\",\"cwd\":\"$TMP/ws\"}" >/dev/null 2>&1)
+if [ -e "$SD/sessions/ev4.json" ] && [ ! -e "$L" ]; then _ok "the agent's session start takes it over: one session file, no record left"
+else _bad "the session start takes it over" "$(ls "$SD/sessions" "$SD/launches" 2>&1)"; fi
+OUT="$(cd "$TMP/ws" && BATON_HOOK_BIN=/usr/bin/false "$SHIM" launch --agent claude-code --dir "$TMP/ws" -- echo started 2>&1)"; RC=$?
+if [ "$RC:$OUT" = "0:started" ]; then _ok "a failing binary still starts the agent"; else _bad "a failing binary still starts the agent" "rc $RC: $OUT"; fi
+OUT="$(cd "$TMP/ws" && BATON_HOOK_BIN="$TMP/none" PATH=/usr/bin:/bin "$SHIM" launch --agent claude-code --dir "$TMP/ws" --newer x -- echo started 2>&1)"; RC=$?
+if [ "$RC:$OUT" = "0:started" ]; then _ok "so does no binary, and an option it doesn't know"; else _bad "no binary, unknown option" "rc $RC: $OUT"; fi
+"$SHIM" launch --agent claude-code --dir "$TMP/ws" >/dev/null 2>&1; RC=$?
+if [ "$RC" = 2 ]; then _ok "no command after -- is a usage error"; else _bad "no command after --" "rc $RC"; fi
 OUT="$("$SHIM" state write --context one --leaf t-1 --step start --tracker '{"id":"t-1","title":"A task","status":"open"}')"; RC=$?
 if [ "$RC" = 0 ] && [ "$(jq -r .result <<<"$OUT")" = created ] && [ "$(jq -r .tracker.title "$SD/tasks/t-1.json")" = "A task" ]
 then _ok "state write: creates the task file"; else _bad "state write" "rc $RC: $OUT"; fi

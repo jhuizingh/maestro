@@ -84,12 +84,12 @@ echo "launch-argv: claude-code, unchanged from before the seam"
 
 _eq "worker, unattended" \
     "$("$AGENT" --context - launch-argv --role worker --unattended <<<"$CTX_NONE")" \
-    '{"argv":["claude","--dangerously-skip-permissions"],"args":["--dangerously-skip-permissions"]}'
+    '{"argv":["claude","--dangerously-skip-permissions"],"args":["--dangerously-skip-permissions"],"prefix":[]}'
 _eq "worker, attended: no flags and no prompt" \
-    "$("$AGENT" --context - launch-argv --role worker <<<"$CTX_CC")" '{"argv":["claude"],"args":[]}'
+    "$("$AGENT" --context - launch-argv --role worker <<<"$CTX_CC")" '{"argv":["claude"],"args":[],"prefix":[]}'
 _eq "home: the session-start prompt, never in args" \
     "$("$AGENT" --context - launch-argv --role home --unattended <<<"$CTX_CC")" \
-    '{"argv":["claude","--dangerously-skip-permissions","run baton:session-start"],"args":["--dangerously-skip-permissions"]}'
+    '{"argv":["claude","--dangerously-skip-permissions","run baton:session-start"],"args":["--dangerously-skip-permissions"],"prefix":[]}'
 _eq "--prompt replaces the role's prompt" \
     "$("$AGENT" --context - launch-argv --role home --prompt 'say hi' <<<"$CTX_CC" | jq -c .argv)" '["claude","say hi"]'
 _eq "a worker can be given a prompt" \
@@ -108,9 +108,11 @@ _eq "with no context at all, the default is claude-code" \
 echo "launch-argv --dir and --format"
 
 D="$TMP/work tree/it's"
-_eq "--dir puts env BATON_SESSION_DIR in front of argv, not in args" \
+RUN="$ROOT/hooks/run"
+_eq "--dir puts the launch step and BATON_SESSION_DIR in front of argv, as prefix, not in args" \
     "$("$AGENT" --context - launch-argv --role worker --dir "$D" --unattended <<<"$CTX_CC")" \
-    "$(jq -cn --arg d "$D" '{argv:["env","BATON_SESSION_DIR="+$d,"claude","--dangerously-skip-permissions"],args:["--dangerously-skip-permissions"]}')"
+    "$(jq -cn --arg d "$D" --arg r "$RUN" '[$r,"launch","--agent","claude-code","--dir",$d,"--","env","BATON_SESSION_DIR="+$d] as $p
+       | {argv:($p+["claude","--dangerously-skip-permissions"]),args:["--dangerously-skip-permissions"],prefix:$p}')"
 "$AGENT" --context - launch-argv --role worker --dir rel/path <<<"$CTX_CC" >/dev/null 2>&1
 _eq "a relative --dir → exit 1" "$?" 1
 "$AGENT" --context - launch-argv --role worker --dir "" <<<"$CTX_CC" >/dev/null 2>&1
@@ -120,7 +122,7 @@ _eq "an unknown --format → exit 1" "$?" 1
 
 _eq "--format sh quotes only what needs it" \
     "$("$AGENT" --context - launch-argv --role home --dir /w/x --unattended --format sh <<<"$CTX_CC")" \
-    "env BATON_SESSION_DIR=/w/x claude --dangerously-skip-permissions 'run baton:session-start'"
+    "$RUN launch --agent claude-code --dir /w/x -- env BATON_SESSION_DIR=/w/x claude --dangerously-skip-permissions 'run baton:session-start'"
 for P in "it's here" 'a "b" $HOME `x` \n; rm -rf /' ''; do
   JSON="$("$AGENT" --context - launch-argv --role home --dir "$D" --prompt "$P" <<<"$CTX_CC")"
   LINE="$("$AGENT" --context - launch-argv --role home --dir "$D" --prompt "$P" --format sh <<<"$CTX_CC")"
@@ -135,9 +137,9 @@ fi
 # =============================================================================================
 echo "resume-argv"
 
-_eq "an id" "$("$AGENT" --context - resume-argv 0f1e-2d <<<"$CTX_CC")" '{"argv":["claude","--resume","0f1e-2d"],"args":[]}'
+_eq "an id" "$("$AGENT" --context - resume-argv 0f1e-2d <<<"$CTX_CC")" '{"argv":["claude","--resume","0f1e-2d"],"args":[],"prefix":[]}'
 _eq "with --dir" "$("$AGENT" --context - resume-argv 0f1e --dir /w <<<"$CTX_CC" | jq -c .argv)" \
-    '["env","BATON_SESSION_DIR=/w","claude","--resume","0f1e"]'
+    "$(jq -cn --arg r "$RUN" '[$r,"launch","--agent","claude-code","--dir","/w","--","env","BATON_SESSION_DIR=/w","claude","--resume","0f1e"]')"
 "$AGENT" --context - resume-argv <<<"$CTX_CC" >/dev/null 2>&1; _eq "no id → exit 1" "$?" 1
 "$AGENT" --context - resume-argv --resume <<<"$CTX_CC" >/dev/null 2>&1; _eq "a flag for an id → exit 1" "$?" 1
 
@@ -312,8 +314,9 @@ if command -v zsh >/dev/null 2>&1; then
     BATON_RESOLVER="$2" zsh -c 'source "$1"; _baton_home_cmd "$2" one "$3"' _ "$ROOT/shell/baton.zsh" "$1" "$WS" 2>/dev/null
   }
   _eq "unattended" "$(_home 1 "$HERE/resolve-context.sh")" \
-      "env BATON_SESSION_DIR=$WS claude --dangerously-skip-permissions 'run baton:session-start'"
-  _eq "attended" "$(_home 0 "$HERE/resolve-context.sh")" "env BATON_SESSION_DIR=$WS claude 'run baton:session-start'"
+      "$RUN launch --agent claude-code --dir $WS -- env BATON_SESSION_DIR=$WS claude --dangerously-skip-permissions 'run baton:session-start'"
+  _eq "attended" "$(_home 0 "$HERE/resolve-context.sh")" \
+      "$RUN launch --agent claude-code --dir $WS -- env BATON_SESSION_DIR=$WS claude 'run baton:session-start'"
   # A baton too old to have agent.sh: the command it always ran.
   mkdir -p "$TMP/old/scripts"; cp "$HERE/resolve-context.sh" "$TMP/old/scripts/"
   _eq "no agent.sh → the pre-seam command" "$(_home 1 "$TMP/old/scripts/resolve-context.sh")" \

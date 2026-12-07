@@ -94,10 +94,23 @@ machine whose hooks file or hook binary is missing. `--prompt` replaces the role
 `--dangerously-skip-permissions`; `kiro`: `--trust-all-tools`, which kiro confirms on every launch
 until `chat.disableTrustAllConfirmation` is set; `health` checks it).
 
-`--dir` is the directory the session is launched in. When it is given, `agent.sh` puts
-`env BATON_SESSION_DIR=<dir>` at the front of `argv`, so the variable is set in that one process and
-nowhere else. See [`BATON_SESSION_DIR`](#baton_session_dir) for why it is scoped that way rather
-than exported. The backend never sees `--dir`.
+`--dir` is the directory the session is launched in. When it is given, `agent.sh` puts two things
+at the front of `argv`, and returns them as `prefix` too:
+
+1. **baton's launch step**, `<baton>/hooks/run launch --agent <type> --dir <dir> --`. It runs in
+   the pane, as the pane's own process: it writes the provisional session record
+   ([state.md](./state.md), "launches/") with its pid and `$TMUX_PANE`, then `exec`s the rest, so
+   the agent keeps that pid. It fails open: with no `baton-hook` binary, an old one, or any error,
+   the agent still starts and only the record is missing.
+2. `env BATON_SESSION_DIR=<dir>`, so the variable is set in that one process and nowhere else.
+   See [`BATON_SESSION_DIR`](#baton_session_dir) for why it is scoped that way rather than
+   exported.
+
+The backend never sees `--dir`. Every path baton opens a session by goes through here
+(`baton:start`'s plain-tmux hand-off, the home command in `shell/baton.zsh`, and a frontend's
+`frontend.sh resume-argv`), so every one of them writes the record. A `handoff.launcher` that runs
+the agent itself gets the prefix as `{agent_prefix}` / `AGENT_PREFIX` and should put it in front
+of its command.
 
 `--format sh` prints `argv` as one shell command line instead of JSON, quoting only the words that
 need it. Use it where a string is the only thing a consumer takes: `tmux new-session`'s command
@@ -107,14 +120,18 @@ and `tmux send-keys`. Never build that string yourself: one quoting rule, here, 
 
 ```json
 {
-  "argv": ["env", "BATON_SESSION_DIR=/w/jbh-1-x", "claude", "--dangerously-skip-permissions"],
-  "args": ["--dangerously-skip-permissions"]
+  "argv": ["/b/hooks/run", "launch", "--agent", "claude-code", "--dir", "/w/jbh-1-x", "--",
+           "env", "BATON_SESSION_DIR=/w/jbh-1-x", "claude", "--dangerously-skip-permissions"],
+  "args": ["--dangerously-skip-permissions"],
+  "prefix": ["/b/hooks/run", "launch", "--agent", "claude-code", "--dir", "/w/jbh-1-x", "--",
+             "env", "BATON_SESSION_DIR=/w/jbh-1-x"]
 }
 ```
 
 | field | meaning |
 |---|---|
-| `argv` | the full command: the `env` prefix when `--dir` was given, the agent's program, its flags, then the first prompt if there is one. Run it as-is, never re-split. |
+| `argv` | the full command: the prefix when `--dir` was given, the agent's program, its flags, then the first prompt if there is one. Run it as-is, never re-split. |
+| `prefix` | the words `argv` starts with before the agent's program: the launch step and the `env` prefix, empty without `--dir`. A `handoff.launcher` gets it shell-quoted as `{agent_prefix}` / `AGENT_PREFIX`. |
 | `args` | the agent's **flags** only: no program (nor a subcommand such as kiro's `chat`), no prompt, no `env` prefix. This is what a `handoff.launcher` receives as `{agent_args}` / `AGENT_ARGS` (and `{claude_args}` / `CLAUDE_ARGS`), space-joined. A launcher that runs the agent itself adds the program and any prompt of its own. |
 
 `agent.sh` checks the backend's output (`argv` a non-empty array of strings, `args` an array of

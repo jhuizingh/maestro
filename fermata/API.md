@@ -86,7 +86,7 @@ api -i -H 'If-None-Match: "9f3c-41"' "$API/state"
 - Everything is under `/v1` and JSON. Within `/v1`, fields and values are only ever added. Ignore what
   you do not know, and show an unknown value as it is.
 - Every field is always present, null when it has no value. Only `delivery` in a reply and `confirm`
-  in an error are left out instead.
+  and `pane` in an error are left out instead.
 - Times are RFC 3339 strings, except where the tracker gave another form.
 - A task is named by `context` and `id` together: ids are unique only within a context's tracker.
   Encode both in URLs.
@@ -155,6 +155,10 @@ before sending. Only `text`, `target` and `pinned` are required. Every body may 
   "asks": sending into a pane that does not run Claude Code does too, and so does `send` to a session
   with a dialog open. Show `message`, and on a yes repeat the same command with the token. It covers
   the whole command, text included, and if what it acts on has changed since, the repeat asks again.
+  An answer to a task whose agent was launched but hasn't started (its `launch`) always asks: nothing
+  is typed into that pane, and a yes sends it to the home session instead (or keeps a note only,
+  with no home session). The error's `pane` is that agent's pane, while it is there: offer to open
+  it instead of saying yes (a trust prompt may be waiting in it).
 - `request_id`: 1 to 128 bytes you choose. A repeat within 10 minutes returns the first result instead
   of doing it twice, so retry with the same one when a reply was lost. It is kept in memory: a retry
   across a restart runs again.
@@ -178,7 +182,7 @@ worktrees are in the data.
 | 403 | `forbidden` | the host or origin is not allowed, or a transcript is not one a known session points to (or a worker's beside it) |
 | 403 | `read_only` | a command other than refresh, under `--read-only` |
 | 404 | `not_found` | no such route, task, session, delivery or transcript |
-| 409 | `needs_confirm` | ask the user; `confirm` is the token |
+| 409 | `needs_confirm` | ask the user; `confirm` is the token, and `pane`? (`id`, `label`) a pane to offer opening instead |
 | 409 | `gone` | the decision answered, or of the answer resent, is no longer unresolved: read `/state` again |
 | 502 | `source_failed` | baton, tmux or a file failed |
 
@@ -242,6 +246,7 @@ worktrees are in the data.
 | `waiting`? | what a parked task waits on |
 | `decisions` | list of Decision |
 | `session_id`? | its session |
+| `launch`? | its agent's launch, while it has no live session of its own (below) |
 | `branches` | list of Branch |
 | `workers` | its subagents: list of `description`, `finished`, `modified`? |
 | `progress` | `status_line`?, `checklist`? (`[done, total]`), `done`, `next` (lists of text) |
@@ -258,6 +263,12 @@ worktrees are in the data.
 `badge` is one of `needs-you`, `review-requested`, `review-unknown`, `overdue`, `ci-failing`,
 `ready-to-merge`, `waiting-on-ci`, `state-stale`, `stalled`, `worker-running`, `interactive`,
 `working`, `in-review`, `blocked`, `waiting-until`, `paused`, `done-cleanup`, `parked`, `unknown`.
+
+**Launch**: an agent launched for the task whose session hasn't started (baton's `launches/`).
+`state` is `starting` (launched under 90 s ago), `not-started` (older, its process still there: a
+trust prompt, or hung) or `failed` (its process or its pane is gone); it is worked out when read, so
+`starting` turns `not-started` with time alone. `text` is the state in words, `agent`, `pane_id`?
+(while the pane is there: what to open), `pane`? (its recorded address), `launched_at`.
 
 **Declared**: `state`, `on`?, `until`?, `why`?, `next`?, `by`?, `at`?, `text` (all of it in one line),
 `badge` (what it shows if nothing outranks it).
@@ -342,7 +353,7 @@ worktrees are in the data.
 | `task` | a Task |
 | `description` | |
 | `deliveries` | its own, oldest first |
-| `route` | where an answer would go now: `kind` (`session`, `orchestrator` or `note`), `session_id`?, `pane`?, `dialog`? (why an answer would wait: a dialog, or a busy agent that would take it into its running turn), `reason`? (why it is only a note) |
+| `route` | where an answer would go now: `kind` (`session`, `orchestrator`, `note`, or `launch`: its agent hasn't started, so an answer asks first), `session_id`?, `pane`?, `pane_id`? (a `launch` route's pane, while it is there), `dialog`? (why an answer would wait: a dialog, or a busy agent that would take it into its running turn), `reason`? (why it is only a note, or why it asks) |
 
 ### Timeline, conversation, transcript
 

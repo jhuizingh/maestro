@@ -13,6 +13,7 @@ mod event;
 mod glob;
 mod guard_foreign;
 mod guard_primary;
+mod launch;
 mod once;
 mod proc;
 mod refresh;
@@ -27,6 +28,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: baton-hook [--baton-root DIR] [--plugin-version V] <claude-code|kiro> <session-start|pre-tool|event>
        baton-hook state <write|remove|prune|derive|sessions|refresh> … (baton-hook state --help)
+       baton-hook [--baton-root DIR] launch --agent A --dir DIR [--pid PID]
        baton-hook --version";
 
 /// Everything a hook needs: who called, where baton's scripts are, and the payload.
@@ -86,6 +88,18 @@ fn state_args(argv: &[String]) -> Option<&[String]> {
         i += 2;
     }
     (argv.get(i).map(String::as_str) == Some("state")).then(|| &argv[i + 1..])
+}
+
+/// The arguments after `launch`, and the baton root given before it, when this is `launch`.
+fn launch_args(argv: &[String]) -> Option<(Option<PathBuf>, &[String])> {
+    let (mut i, mut root) = (0, None);
+    while i < argv.len() && matches!(argv[i].as_str(), "--baton-root" | "--plugin-version") {
+        if argv[i] == "--baton-root" {
+            root = argv.get(i + 1).map(PathBuf::from);
+        }
+        i += 2;
+    }
+    (argv.get(i).map(String::as_str) == Some("launch")).then(|| (root, &argv[i + 1..]))
 }
 
 /// The major version of `x.y.z`; `None` when it doesn't parse.
@@ -157,6 +171,10 @@ fn main() -> ExitCode {
         }
         return ExitCode::from(state_cmd::main(rest, None));
     }
+    if let Some((root, rest)) = launch_args(&argv) {
+        let root = root.or_else(|| std::env::var_os("BATON_ROOT").map(PathBuf::from));
+        return ExitCode::from(launch::main(rest, root));
+    }
     if argv.iter().any(|a| a == "--help" || a == "-h") {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
@@ -226,6 +244,13 @@ mod tests {
             &v(&["prune"])[..]
         );
         assert!(state_args(&v(&["claude-code", "event"])).is_none());
+        let argv = v(&["--baton-root", "/b", "launch", "--dir", "/w"]);
+        let (root, rest) = launch_args(&argv).unwrap();
+        assert_eq!(
+            (root, rest),
+            (Some(PathBuf::from("/b")), &v(&["--dir", "/w"])[..])
+        );
+        assert!(launch_args(&v(&["state", "launch"])).is_none());
         assert!(args(&["claude-code", "event"]).is_ok());
     }
 

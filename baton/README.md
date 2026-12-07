@@ -635,6 +635,14 @@ agent's process alone, and the foreign-worktree guard reads the session's task f
 back to Claude Code's `CLAUDE_PROJECT_DIR`. A launcher reads the agent's flags as `{agent_args}` /
 `$AGENT_ARGS`; `{claude_args}` / `$CLAUDE_ARGS` carry the same value for launchers written before.
 
+Every launch path also runs baton's **launch step** first (`hooks/run launch`, at the front of
+`launch-argv`/`resume-argv`'s `argv`): in the pane, before the agent starts, it writes a
+provisional session record, which the agent's session-start hook takes over. So a worker stuck at
+a folder-trust prompt, or one that crashed on launch, still shows in a frontend as "didn't start"
+instead of being invisible ([`references/state.md`](./references/state.md), "launches/"). A
+launcher that runs the agent itself gets the step as `{agent_prefix}` / `$AGENT_PREFIX`, to put in
+front of the agent's command.
+
 ### So is the forge
 PRs live on a forge, and which forge is a per-context setting too: `integration.forge` selects a
 backend under [`scripts/forge/`](./scripts/forge/), reached only through

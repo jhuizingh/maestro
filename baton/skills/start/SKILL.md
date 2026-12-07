@@ -420,17 +420,26 @@ them exported when running the actions. A hook that builds a path must use `$WT`
   UNATTENDED=""; [ "$DANGEROUS" = "true" ] && UNATTENDED="--unattended"
   LAUNCH="$("$AGENT" --context - launch-argv --role worker --dir "$WT" ${UNATTENDED:+"$UNATTENDED"} <<<"$CTX")" || exit 1
   AGENT_ARGS="$(jq -r '.args | join(" ")' <<<"$LAUNCH")"; CLAUDE_ARGS="$AGENT_ARGS"
-  export LEAF SLUG BR DIR SESSION_NAME SESSION_TITLE AGENT_ARGS CLAUDE_ARGS   # the launcher's real interface
+  AGENT_PREFIX="$(jq -r '.prefix | map(if test("^[A-Za-z0-9_./=:@%+,-]+$") then . else @sh end) | join(" ")' <<<"$LAUNCH")"
+  export LEAF SLUG BR DIR SESSION_NAME SESSION_TITLE AGENT_ARGS CLAUDE_ARGS AGENT_PREFIX   # the launcher's real interface
   ```
 
   `AGENT_ARGS` is the agent's flags only, space-joined (Claude Code: `--dangerously-skip-permissions`
   when `dangerous` is true, else empty). `CLAUDE_ARGS` is the same value under its older name, for
   launchers written before the agent seam.
 
+  `AGENT_PREFIX` is the launch object's `prefix` as one shell-quoted string: baton's launch step
+  (`hooks/run launch`, which writes the provisional session record in the pane and then execs
+  what follows) and `env BATON_SESSION_DIR=<worktree>`. A launcher that runs the agent itself
+  should put it in front of the agent's command, so a worker that never starts (a folder-trust
+  prompt, a crash on launch) still shows in a frontend ([references/state.md](../../references/state.md),
+  "launches/"). A launcher that leaves it out still works; its workers just have no record until
+  the agent's own hook runs.
+
   **If `launcher` is set**, invoke it with `handoff.args` (default `["{worktree}"]`, which is
   the plain "command takes a worktree path" shape). Substitute `{worktree}`, `{branch}`,
-  `{leaf}`, `{slug}`, `{session_name}`, `{session_title}`, and `{agent_args}` (or its alias
-  `{claude_args}`, both `$AGENT_ARGS`) in each arg:
+  `{leaf}`, `{slug}`, `{session_name}`, `{session_title}`, `{agent_args}` (or its alias
+  `{claude_args}`, both `$AGENT_ARGS`) and `{agent_prefix}` (`$AGENT_PREFIX`) in each arg:
   ```bash
   # args default to just the worktree path when handoff.args is absent
   "$LAUNCHER" "$WT"                                   # e.g. args: ["{worktree}"]
@@ -443,12 +452,13 @@ them exported when running the actions. A hook that builds a path must use `$WT`
 
   `BATON_SESSION_DIR` is deliberately **not** exported to a launcher: a launcher that starts the
   tmux server would bake it into every later session on that server. A launcher that runs the
-  agent itself should set `BATON_SESSION_DIR=<worktree>` on the agent's own process; without it the
-  foreign-worktree guard falls back to the agent's project directory, which is the worktree too.
+  agent itself should set `BATON_SESSION_DIR=<worktree>` on the agent's own process (prefixing
+  `$AGENT_PREFIX` does exactly that); without it the foreign-worktree guard falls back to the
+  agent's project directory, which is the worktree too.
 
   **If `launcher` is unset (the default)**, use plain tmux — no tmuxinator or wrapper required.
-  The command is the launch object's `argv` as one shell line (`--format sh`), which sets
-  `BATON_SESSION_DIR` on the agent's process alone:
+  The command is the launch object's `argv` as one shell line (`--format sh`), which runs baton's
+  launch step and sets `BATON_SESSION_DIR` on the agent's process alone:
   ```bash
   CMD="$("$AGENT" --context - launch-argv --role worker --dir "$WT" ${UNATTENDED:+"$UNATTENDED"} --format sh <<<"$CTX")" || exit 1
   tmux new-session -d -s "$SESSION_NAME" -c "$WT" "$CMD"

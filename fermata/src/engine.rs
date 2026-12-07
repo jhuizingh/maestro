@@ -5,9 +5,9 @@ use crate::config;
 use crate::core::{Loader, Snapshot, sort_tasks};
 use crate::delivery::{self, Delivery, State as DState};
 use crate::history;
-use crate::model::{Decision, DecisionStatus, JoinedTask, Session};
+use crate::model::{Decision, DecisionStatus, JoinedTask, Launch, Session};
 use crate::project::{self, Parts};
-use crate::routing::{self, Ask, Outcome, Request, Route, Router};
+use crate::routing::{self, Ask, NotStarted, Outcome, Request, Route, Router};
 use crate::sessions;
 use crate::transcript;
 use crate::watch::{self, Change};
@@ -110,6 +110,8 @@ pub struct Records {
     pub closed: Box<dyn Fn() -> Vec<Session> + Send + Sync>,
     /// Both, unprocessed: what acting on new events looks sessions up in.
     pub all: Box<dyn Fn() -> Vec<Session> + Send + Sync>,
+    /// Launch records, their process and pane checked now.
+    pub launches: Box<dyn Fn() -> Vec<Launch> + Send + Sync>,
 }
 
 impl Default for Records {
@@ -118,6 +120,7 @@ impl Default for Records {
             live: Box::new(sessions::live_sessions),
             closed: Box::new(sessions::closed_sessions),
             all: Box::new(crate::state::all_sessions),
+            launches: Box::new(crate::state::all_launches),
         }
     }
 }
@@ -346,16 +349,19 @@ impl Engine {
     fn rematch_sessions(&self) {
         self.react();
         let live = (self.0.records.live)();
+        let launches = (self.0.records.launches)();
         {
             let mut i = self.lock();
             let snap = Arc::make_mut(&mut i.snap);
             for t in &mut snap.tasks {
                 let wts = t.worktrees();
                 t.session = sessions::session_for(&live, &t.context, &t.task.id, &wts).cloned();
+                crate::core::attach_launch(t, &launches, &live);
                 crate::prompts::apply(t);
                 t.badge = crate::core::badge(t);
             }
             snap.sessions = live;
+            snap.launches = launches;
             sort_tasks(&mut snap.tasks);
         }
         self.load_deliveries();
@@ -656,6 +662,7 @@ impl Engine {
             &t.worktrees(),
             &c.workspace.to_string_lossy(),
             &i.snap.sessions,
+            &i.snap.launches,
         ))
     }
 
@@ -739,21 +746,32 @@ impl Engine {
         format!("{:016x}", self.0.keys.hash_one(of))
     }
 
-    /// Run a send unconfirmed, and again as confirmed when the client holds its token.
+    /// Run a send unconfirmed, and again as confirmed when the client holds its token. `send`
+    /// gets the pane said yes to, and the home session chosen over an agent that hasn't started.
     fn send_with(
         &self,
         c: &Command,
-        send: impl Fn(Option<Ask>) -> anyhow::Result<Outcome>,
+        send: impl Fn(Option<Ask>, Option<NotStarted>) -> anyhow::Result<Outcome>,
     ) -> Result<String, Error> {
-        let mut yes = None;
+        let (mut yes, mut home) = (None, None);
         // A pane that changes between the two asks again, about what it is now.
         loop {
-            match send(yes.clone()).map_err(Error::source)? {
+            match send(yes.clone(), home.clone()).map_err(Error::source)? {
                 Outcome::Delivered { summary } => return Ok(summary),
                 Outcome::NeedsConfirm(ask) => {
                     let prompt = format!("{} is {} — send anyway?", ask.target, ask.status);
                     self.confirmed(c, &ask, prompt)?;
                     yes = Some(ask);
+                }
+                Outcome::NotStarted(ns) => {
+                    if let Err(mut e) = self.confirmed(c, &ns, ns.prompt()) {
+                        e.pane = ns.pane_id.clone().map(|id| api::Pane {
+                            id,
+                            label: ns.pane.clone(),
+                        });
+                        return Err(e);
+                    }
+                    home = Some(*ns);
                 }
             }
         }
@@ -779,12 +797,13 @@ impl Engine {
             (self.0.loader.frontend(&ctx.name), route)
         };
         let before: HashSet<String> = self.stored().into_iter().map(|d| d.id).collect();
-        let summary = self.send_with(c, |confirmed| {
+        let summary = self.send_with(c, |confirmed, to_home| {
             let req = Request {
                 context: task.context.clone(),
                 task_id: task.id.clone(),
                 text: text.to_string(),
                 confirmed,
+                to_home,
                 resend_of: resend_of.clone(),
                 reply: reply.clone(),
                 note_key: note_key.clone(),
@@ -1059,6 +1078,7 @@ impl Engine {
                 .find(|t| t.task.id == j.task.id && t.context == j.context)
             {
                 *t = j;
+                crate::core::attach_launch(t, &snap.launches, &snap.sessions);
             }
             sort_tasks(&mut snap.tasks);
         }
@@ -1091,8 +1111,10 @@ impl Engine {
             Verb::Send { session, text } => {
                 typeable(text)?;
                 let s = self.live_session(session)?;
-                self.send_with(c, |yes| self.0.router.send_to_pane(&s, text, yes.as_ref()))
-                    .map(Reply::new)
+                self.send_with(c, |yes, _| {
+                    self.0.router.send_to_pane(&s, text, yes.as_ref())
+                })
+                .map(Reply::new)
             }
             Verb::Describe { session, text } => {
                 one_line(text)?;
@@ -1337,6 +1359,7 @@ pub mod tests {
         sys: Arc<FakeSystem>,
         live: Arc<Mutex<Vec<Session>>>,
         closed: Arc<Mutex<Vec<Session>>>,
+        launches: Arc<Mutex<Vec<Launch>>>,
         sc: crate::store::tests::Scratch,
     }
 
@@ -1349,6 +1372,8 @@ pub mod tests {
         let closed: Arc<Mutex<Vec<Session>>> = Arc::default();
         let (l2, c2) = (live.clone(), closed.clone());
         let (l3, l4, c4) = (live.clone(), live.clone(), closed.clone());
+        let launches: Arc<Mutex<Vec<Launch>>> = Arc::default();
+        let la = launches.clone();
         let (e, rx) = Engine::build(
             Loader::with_factory(None, Box::new(move |_| t2.clone())),
             router,
@@ -1367,6 +1392,7 @@ pub mod tests {
                     v.extend(c4.lock().unwrap().iter().cloned());
                     v
                 }),
+                launches: Box::new(move || la.lock().unwrap().clone()),
             },
         );
         Rig {
@@ -1377,6 +1403,7 @@ pub mod tests {
             sys,
             live,
             closed,
+            launches,
             sc,
         }
     }
@@ -1394,6 +1421,7 @@ pub mod tests {
                 contexts: vec![c],
                 tasks,
                 sessions: self.live.lock().unwrap().clone(),
+                launches: self.launches.lock().unwrap().clone(),
                 ..Default::default()
             }
         }
@@ -1673,6 +1701,46 @@ pub mod tests {
         assert_eq!(r.typed(), 0, "another text's token types nothing");
         r.run(send("s-z"), Some(&t)).unwrap();
         assert_eq!(r.typed(), 1);
+    }
+
+    /// A task whose agent hasn't started: shown, never typed into, never silently sent home;
+    /// the home session on a yes, and the reply says so.
+    #[test]
+    fn an_answer_for_an_agent_that_has_not_started_asks_before_going_home() {
+        let r = rig("launch");
+        let ws = r.sc.0.to_string_lossy().to_string();
+        r.session(ids("s-home", sess(&ws, "o:1.2", Some(21), "idle")));
+        let l = crate::routing::tests::launch("a", 200);
+        r.launches.lock().unwrap().push(l);
+        r.load(vec![task("a", "/wt/b-other")]);
+        r.e.on_msg(Msg::Change(Change::Sessions));
+        let st = r.e.state();
+        let shown = st.tasks[0].launch.clone().unwrap();
+        assert_eq!(shown.state, api::LaunchState::NotStarted);
+        assert_eq!(shown.text, "agent didn't start (trust prompt? crash?)");
+        assert_eq!(shown.pane_id.as_deref(), Some("%3"));
+        let d = r.e.query(Query::Task(at("a"))).unwrap();
+        let Answer::Task(d) = d else { panic!() };
+        assert_eq!(d.route.kind, api::RouteKind::Launch);
+        assert_eq!(d.route.pane_id.as_deref(), Some("%3"));
+        let e = r.run(answer("go", Some("d1"), false), None).unwrap_err();
+        assert_eq!(e.code, Code::NeedsConfirm);
+        assert!(e.message.contains("session not started"), "{}", e.message);
+        assert_eq!(e.pane.as_ref().map(|p| p.id.as_str()), Some("%3"));
+        assert_eq!(r.typed(), 0, "nothing typed before a yes");
+        assert!(r.tr.replies.lock().unwrap().is_empty(), "nothing recorded");
+        let out = r.run(answer("go", Some("d1"), false), e.confirm.as_deref());
+        let out = out.unwrap();
+        assert!(
+            out.summary
+                .starts_with("session not started; to the home session instead"),
+            "{}",
+            out.summary
+        );
+        let sent = r.sent.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "%2", "the home pane, never %3");
+        assert_eq!(out.delivery.unwrap().route, "orchestrator");
     }
 
     #[test]

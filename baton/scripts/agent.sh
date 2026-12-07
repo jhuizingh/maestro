@@ -14,9 +14,10 @@
 # The backend is scripts/agent/<type>.sh, run as its own process with BATON_AGENT_TYPE,
 # BATON_AGENT_CONFIG (the context's `agent` block as JSON) and BATON_ROOT exported.
 #
-# Handled here, for every backend: launch-argv/resume-argv's --dir (the `env BATON_SESSION_DIR=`
-# prefix) and --format, and checking the launch object's shape before anyone runs it; freshness's
-# --format (json, or `export K='V'` lines) and checking the freshness object's shape.
+# Handled here, for every backend: launch-argv/resume-argv's --dir (the launch step and the
+# `env BATON_SESSION_DIR=` prefix, returned as `prefix` too) and --format, and checking the
+# launch object's shape before anyone runs it; freshness's --format (json, or `export K='V'`
+# lines) and checking the freshness object's shape.
 #
 # EXIT STATUS: 0 ok; 1 usage, unreadable context, missing backend, or a backend that broke the
 # output contract; 4 this backend does not support the verb.
@@ -146,12 +147,17 @@ fi
 OUT="$(bash "$BACKEND" "$VERB" ${PASS[@]+"${PASS[@]}"})"; RC=$?
 [ "$RC" -eq 0 ] || exit "$RC"
 
-OBJ="$(jq -ce --arg dir "$DIR" '
+# The prefix: baton's launch step (hooks/run launch, which writes the provisional session record in
+# the pane and execs the rest), then BATON_SESSION_DIR on the agent's process alone.
+RUN="$(cd "$HERE/.." && pwd)/hooks/run"
+OBJ="$(jq -ce --arg dir "$DIR" --arg run "$RUN" --arg type "$TYPE" '
   if type == "object"
      and (.argv | type == "array" and length > 0 and all(.[]; type == "string" and length > 0))
      and (.args | type == "array" and all(.[]; type == "string" and length > 0 and (test("\\s") | not)))
-  then {argv: ((if $dir == "" then [] else ["env", "BATON_SESSION_DIR=" + $dir] end) + .argv),
-        args: .args}
+  then (if $dir == "" then []
+        else [$run, "launch", "--agent", $type, "--dir", $dir, "--", "env", "BATON_SESSION_DIR=" + $dir]
+        end) as $prefix
+       | {argv: ($prefix + .argv), args: .args, prefix: $prefix}
   else error("bad launch object") end' 2>/dev/null <<<"$OUT")" \
   || _die "backend '$TYPE' returned a malformed launch object for $VERB"
 

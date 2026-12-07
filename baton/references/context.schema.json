@@ -150,7 +150,7 @@
           "type": "string"
         },
         "args": {
-          "description": "Launcher argv. Placeholders: {worktree} {branch} {leaf} {slug} {session_name} {session_title} {agent_args}, and {claude_args}, an alias of {agent_args}.",
+          "description": "Launcher argv. Placeholders: {worktree} {branch} {leaf} {slug} {session_name} {session_title} {agent_args}, {claude_args} (an alias of {agent_args}), and {agent_prefix} (baton's launch step and BATON_SESSION_DIR, shell-quoted, to put in front of the agent's command).",
           "type": "array",
           "items": { "type": "string" }
         },

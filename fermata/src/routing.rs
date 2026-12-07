@@ -1,10 +1,11 @@
-//! Routing typed input: live session pane, else the orchestrator pane, and always a note.
+//! Routing typed input: live session pane, else the orchestrator pane, and always a note. A
+//! task whose agent was launched but hasn't started asks first (`Outcome::NotStarted`).
 //! Panes are found by process (`panes::resolve`), never by a recorded address alone. How text
 //! is typed depends on the session's agent (`typing`).
 use crate::baton::Frontend;
 use crate::delivery::{self, Delivery, State};
 use crate::log;
-use crate::model::Session;
+use crate::model::{Launch, LaunchState, Session};
 use crate::notes::answer_note;
 use crate::panes::{self, PaneRef, PaneTable, Use};
 use crate::sessions::same_path;
@@ -118,14 +119,23 @@ pub fn must_wait(s: &Session) -> Option<String> {
 pub enum Route {
     Session(Box<Session>),
     Orchestrator(Box<Session>),
-    NoteOnly { reason: String },
+    /// The task's agent was launched and its session hasn't started. Nothing is typed into its
+    /// pane, and input goes to `home` (the orchestrator) only once the user says so.
+    NotStarted {
+        launch: Box<Launch>,
+        home: Option<Box<Session>>,
+    },
+    NoteOnly {
+        reason: String,
+    },
 }
 
 impl Route {
+    /// The session input is typed into; none for a launch, which needs a yes first.
     pub fn session(&self) -> Option<&Session> {
         match self {
             Route::Session(s) | Route::Orchestrator(s) => Some(s),
-            Route::NoteOnly { .. } => None,
+            Route::NotStarted { .. } | Route::NoteOnly { .. } => None,
         }
     }
 
@@ -133,6 +143,7 @@ impl Route {
         match self {
             Route::Session(_) => "session",
             Route::Orchestrator(_) => "orchestrator",
+            Route::NotStarted { .. } => "launch",
             Route::NoteOnly { .. } => "note",
         }
     }
@@ -141,16 +152,18 @@ impl Route {
 /// `plan_task` for no task id: by worktree alone.
 #[cfg(test)]
 pub fn plan(worktrees: &[&str], workspace: &str, sessions: &[Session]) -> Route {
-    plan_task(("", ""), worktrees, workspace, sessions)
+    plan_task(("", ""), worktrees, workspace, sessions, &[])
 }
 
-/// The task's live session (on the task, or in one of its worktrees), else the orchestrator
-/// (in the context's workspace dir), else note only.
+/// The task's live session (on the task, or in one of its worktrees); else, when its agent was
+/// launched and hasn't started, that launch; else the orchestrator (in the context's workspace
+/// dir), else note only.
 pub fn plan_task(
     task: (&str, &str),
     worktrees: &[&str],
     workspace: &str,
     sessions: &[Session],
+    launches: &[Launch],
 ) -> Route {
     let live = |s: &&Session| !s.closed && (s.tmux_target.is_some() || s.claude_pid.is_some());
     let (context, id) = task;
@@ -164,12 +177,20 @@ pub fn plan_task(
     if let Some(s) = found {
         return Route::Session(Box::new(s.clone()));
     }
-    if let Some(s) = sessions
+    let home = sessions
         .iter()
         .filter(live)
         .find(|s| same_path(&s.worktree, workspace))
-    {
-        return Route::Orchestrator(Box::new(s.clone()));
+        .map(|s| Box::new(s.clone()));
+    let live: Vec<Session> = sessions.iter().filter(live).cloned().collect();
+    if let Some(l) = crate::sessions::launch_for(launches, &live, context, id, worktrees) {
+        return Route::NotStarted {
+            launch: Box::new(l.clone()),
+            home,
+        };
+    }
+    if let Some(s) = home {
+        return Route::Orchestrator(s);
     }
     Route::NoteOnly {
         reason: "no orchestrator session found; note kept for the next sweep".into(),
@@ -184,10 +205,47 @@ pub struct Ask {
     pub status: String,
 }
 
+/// What sending to a task whose agent hasn't started needs a yes to: the home session (or a
+/// note only, with none) instead of its own. Nothing is ever typed into the launch's pane.
+#[derive(Debug, Clone, PartialEq, Hash)]
+pub struct NotStarted {
+    pub task: String,
+    pub state: LaunchState,
+    /// The launch's pane while it is there: what the user may open instead.
+    pub pane_id: Option<String>,
+    pub pane: String,
+    /// The home session and its pane; none: a yes keeps a note only.
+    pub home: Option<(String, String)>,
+    /// What typing into the home pane would itself need a yes to; the one yes covers it.
+    pub home_ask: Option<Ask>,
+}
+
+impl NotStarted {
+    /// The question put to the user.
+    pub fn prompt(&self) -> String {
+        let open = match self.pane_id {
+            Some(_) => "open the pane, or ",
+            None => "",
+        };
+        let to = match (&self.home, &self.home_ask) {
+            (Some(_), Some(a)) => format!("send to the home session ({}, {})", a.target, a.status),
+            (Some((_, pane)), None) => format!("send to the home session ({pane})"),
+            (None, _) => "keep it as a note only (no home session)".into(),
+        };
+        format!(
+            "{}: session not started ({}) — {open}{to}?",
+            self.task,
+            self.state.text()
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
     /// The target pane may not take the text as a prompt; ask the user before typing into it.
     NeedsConfirm(Ask),
+    /// The task's agent hasn't started: ask whether to send to the home session instead.
+    NotStarted(Box<NotStarted>),
     Delivered {
         summary: String,
     },
@@ -220,6 +278,8 @@ pub struct Request {
     pub text: String,
     /// What the user said yes to.
     pub confirmed: Option<Ask>,
+    /// The user chose the home session over a task's agent that hasn't started: this one.
+    pub to_home: Option<NotStarted>,
     /// A resend of this delivery: typed again, no second tracker note.
     pub resend_of: Option<String>,
     /// Recorded with the tracker's `reply` verb instead of an ANSWER note.
@@ -407,11 +467,50 @@ impl Router {
         Ok(())
     }
 
+    /// What a launch route asks: its state now, its pane if still there, the home session.
+    fn not_started(&self, task: &str, l: &Launch, home: Option<&Session>) -> NotStarted {
+        let home_ask = home.and_then(|h| {
+            let p = self.resolve(h).ok()?;
+            match Self::needs_confirm(&p, &self.fresh(h).status, None)? {
+                Outcome::NeedsConfirm(a) => Some(a),
+                _ => None,
+            }
+        });
+        NotStarted {
+            task: task.into(),
+            state: l.state(chrono::Utc::now()),
+            pane_id: l.open_pane().map(str::to_string),
+            pane: l.tmux_target.clone().unwrap_or_default(),
+            home: home.map(|h| (h.session_id.clone(), self.pane_label(h))),
+            home_ask,
+        }
+    }
+
     pub fn deliver(&self, tracker: &dyn Frontend, req: &Request, route: &Route) -> Result<Outcome> {
         let text = crate::util::one_line(&req.text);
         if text.is_empty() {
             bail!("nothing to send");
         }
+        // Never typed into a launching pane; the home session only on a yes to what is so now.
+        let instead;
+        let mut confirmed = req.confirmed.clone();
+        let route = match route {
+            Route::NotStarted { launch, home } => {
+                let ask = self.not_started(&req.task_id, launch, home.as_deref());
+                if req.to_home.as_ref() != Some(&ask) {
+                    return Ok(Outcome::NotStarted(Box::new(ask)));
+                }
+                confirmed = confirmed.or(ask.home_ask);
+                instead = match home {
+                    Some(h) => Route::Orchestrator(h.clone()),
+                    None => Route::NoteOnly {
+                        reason: "session not started and no home session; note only".into(),
+                    },
+                };
+                &instead
+            }
+            r => r,
+        };
         let task_id = req.task_id.as_str();
         let reply = req
             .reply
@@ -429,7 +528,7 @@ impl Router {
         d.kind = reply.map(|(_, k)| k.to_string());
         match route.session().map(|s| (self.fresh(s), self.resolve(s))) {
             Some((s, Ok(p))) => {
-                if let Some(o) = Self::needs_confirm(&p, &s.status, req.confirmed.as_ref()) {
+                if let Some(o) = Self::needs_confirm(&p, &s.status, confirmed.as_ref()) {
                     return Ok(o);
                 }
                 self.claim(req, &d)?;
@@ -450,6 +549,16 @@ impl Router {
             }
         }
         let mut parts = vec![self.summary(&d)];
+        // Say so whenever it did not reach the task's own session, not only in the note.
+        match (route, req.to_home.is_some()) {
+            (Route::Orchestrator(_), true) => {
+                parts.insert(0, "session not started; to the home session instead".into())
+            }
+            (Route::Orchestrator(_), false) => {
+                parts.insert(0, "no session of its own; to the orchestrator".into())
+            }
+            _ => {}
+        }
         if let Some(old) = &req.resend_of {
             parts.push(format!("resend of {old}"));
         } else if let Some((did, kind)) = reply {
@@ -1005,6 +1114,172 @@ pub mod tests {
         assert_eq!(notes[0].0, "ctx-1");
         assert!(notes[0].1.starts_with("ANSWER (fermata, "));
         assert!(notes[0].1.ends_with("): yes please"));
+    }
+
+    /// A worker launched in %3 whose agent hasn't started (seconds ago, or long ago).
+    pub fn launch(leaf: &str, ago_secs: i64) -> Launch {
+        let at = chrono::Utc::now() - chrono::Duration::seconds(ago_secs);
+        Launch {
+            context: "c".into(),
+            role: "worker".into(),
+            leaf: Some(leaf.into()),
+            agent: "claude-code".into(),
+            launch_dir: "/wt/b".into(),
+            pane_id: Some("%3".into()),
+            tmux_target: Some("b:1.3".into()),
+            pid: Some(31),
+            launched_at: at.to_rfc3339(),
+            ..Default::default()
+        }
+    }
+
+    /// `std_table()` plus %3, an agent sitting at its trust prompt in /wt/b.
+    fn launch_router() -> (Router, Sent) {
+        let mut t = std_table();
+        t.panes.push(pane("%3", 30, "b:1.3", "claude", "/wt/b"));
+        t.ppid.extend([(31, 30), (30, 1)]);
+        router_with(t)
+    }
+
+    fn home() -> Session {
+        let mut h = sess("/ws", "o:1.2", Some(21), "idle");
+        h.session_id = "s-home".into();
+        h
+    }
+
+    #[test]
+    fn a_launch_routes_ahead_of_the_orchestrator_but_never_ahead_of_a_live_session() {
+        let l = launch("b-1", 200);
+        let plan_b = |s: &[Session], ls: &[Launch]| plan_task(("c", "b-1"), &[], "/ws", s, ls);
+        let r = plan_b(&[home()], std::slice::from_ref(&l));
+        assert!(
+            matches!(&r, Route::NotStarted { launch, home: Some(h) } if launch.leaf.as_deref() == Some("b-1") && h.session_id == "s-home"),
+            "{r:?}"
+        );
+        assert!(r.session().is_none(), "nothing to type into without a yes");
+        // Its own session started (the launch record not yet removed): the session wins.
+        let mut own = sess("/wt/b", "b:1.3", Some(31), "idle");
+        own.context = "c".into();
+        own.leaf = Some("b-1".into());
+        own.tmux_pane_id = Some("%3".into());
+        let r = plan_b(&[home(), own.clone()], std::slice::from_ref(&l));
+        assert!(matches!(r, Route::Session(s) if s.leaf.as_deref() == Some("b-1")));
+        // A home launch, or another task's, is never this task's route.
+        let mut h = l.clone();
+        (h.role, h.leaf) = ("home".into(), None);
+        let other = launch("b-2", 200);
+        assert!(matches!(
+            plan_b(&[home()], &[h, other]),
+            Route::Orchestrator(_)
+        ));
+    }
+
+    /// The bug this guards: three relaunched workers sat at the trust prompt, and a question
+    /// typed for one went to the home session, logged as delivered.
+    #[test]
+    fn a_task_whose_agent_has_not_started_asks_instead_of_going_home() {
+        let (r, sent) = launch_router();
+        let tr = FakeFrontend::default();
+        for ago in [10, 200] {
+            let route = plan_task(("c", "b-1"), &[], "/ws", &[home()], &[launch("b-1", ago)]);
+            let o = r.deliver(&tr, &req("b-1", "which?", None), &route).unwrap();
+            let Outcome::NotStarted(ns) = o else {
+                panic!("{o:?}")
+            };
+            let state = if ago < 90 {
+                LaunchState::Starting
+            } else {
+                LaunchState::NotStarted
+            };
+            assert_eq!(ns.state, state);
+            assert_eq!(ns.pane_id.as_deref(), Some("%3"));
+            assert_eq!(ns.home.as_ref().map(|h| h.0.as_str()), Some("s-home"));
+            assert!(
+                ns.prompt().contains("session not started")
+                    && ns
+                        .prompt()
+                        .contains("open the pane, or send to the home session (o:1.2)?"),
+                "{}",
+                ns.prompt()
+            );
+        }
+        assert!(sent.lock().unwrap().is_empty(), "nothing typed anywhere");
+        assert!(
+            tr.notes.lock().unwrap().is_empty(),
+            "nothing noted before a yes"
+        );
+    }
+
+    #[test]
+    fn a_yes_sends_it_home_never_into_the_launching_pane() {
+        let (r, sent) = launch_router();
+        let tr = FakeFrontend::default();
+        let route = plan_task(("c", "b-1"), &[], "/ws", &[home()], &[launch("b-1", 200)]);
+        let Outcome::NotStarted(ns) = r.deliver(&tr, &req("b-1", "go", None), &route).unwrap()
+        else {
+            panic!()
+        };
+        // A yes to something else (here, the launch while it was starting) asks again.
+        let mut stale = (*ns).clone();
+        stale.state = LaunchState::Starting;
+        let mut yes = req("b-1", "go", None);
+        yes.to_home = Some(stale);
+        assert!(matches!(
+            r.deliver(&tr, &yes, &route).unwrap(),
+            Outcome::NotStarted(_)
+        ));
+        assert!(sent.lock().unwrap().is_empty());
+        yes.to_home = Some(*ns);
+        let o = r.deliver(&tr, &yes, &route).unwrap();
+        let Outcome::Delivered { summary } = o else {
+            panic!("{o:?}")
+        };
+        assert!(
+            summary.starts_with("session not started; to the home session instead; sent to o:1.2"),
+            "{summary}"
+        );
+        let typed = sent.lock().unwrap().clone();
+        assert_eq!(typed, vec![("%2".into(), "[fermata b-1] go".into(), true)]);
+        assert_eq!(tr.notes.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn with_no_home_session_a_yes_keeps_a_note_only() {
+        let (r, sent) = launch_router();
+        let tr = FakeFrontend::default();
+        let mut gone = launch("b-1", 5);
+        gone.pid_dead = true;
+        let route = plan_task(("c", "b-1"), &[], "/ws", &[], &[gone]);
+        let Outcome::NotStarted(ns) = r.deliver(&tr, &req("b-1", "go", None), &route).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(ns.state, LaunchState::Failed);
+        assert!(
+            ns.prompt()
+                .ends_with("keep it as a note only (no home session)?")
+        );
+        let mut yes = req("b-1", "go", None);
+        yes.to_home = Some(*ns);
+        let o = r.deliver(&tr, &yes, &route).unwrap();
+        assert!(
+            matches!(&o, Outcome::Delivered { summary } if summary.starts_with("session not started and no home session; note only")),
+            "{o:?}"
+        );
+        assert!(sent.lock().unwrap().is_empty());
+        assert_eq!(tr.notes.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn going_to_the_orchestrator_says_so() {
+        let (r, _) = router();
+        let tr = FakeFrontend::default();
+        let route = plan(&[], "/ws", &[sess("/ws", "o:1.2", Some(21), "idle")]);
+        let o = r.deliver(&tr, &req("ctx-2", "go", None), &route).unwrap();
+        assert!(
+            matches!(&o, Outcome::Delivered { summary } if summary.starts_with("no session of its own; to the orchestrator; sent to o:1.2")),
+            "{o:?}"
+        );
     }
 
     #[test]

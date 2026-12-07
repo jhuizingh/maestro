@@ -184,6 +184,10 @@ pub struct Error {
     /// `needs_confirm` only: repeat the command with this once the user said yes to `message`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confirm: Option<String>,
+    /// `needs_confirm` for a task whose agent hasn't started: its pane, which the client may
+    /// open instead of saying yes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pane: Option<Pane>,
 }
 
 impl Error {
@@ -192,6 +196,7 @@ impl Error {
             code,
             message: message.into(),
             confirm: None,
+            pane: None,
         }
     }
     pub fn not_found(what: impl std::fmt::Display) -> Self {
@@ -424,6 +429,8 @@ pub struct Task {
     pub waiting: Option<String>,
     pub decisions: Vec<Decision>,
     pub session_id: Option<String>,
+    /// Its agent's launch, while it has no live session of its own; null otherwise.
+    pub launch: Option<Launch>,
     pub branches: Vec<Branch>,
     pub workers: Vec<Worker>,
     pub progress: Progress,
@@ -446,6 +453,31 @@ pub struct Task {
     pub last_change: Option<String>,
     /// When baton last read each part shown (its `observed_at`); null: not read yet.
     pub observed: Observed,
+}
+
+/// An agent launched for a task whose own session hasn't started (baton's `launches/`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Launch {
+    pub state: LaunchState,
+    /// The state in words.
+    pub text: String,
+    pub agent: String,
+    /// Its pane's id while the pane is there: where "open the pane" goes.
+    pub pane_id: Option<String>,
+    /// Its pane's address as recorded.
+    pub pane: Option<String>,
+    pub launched_at: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LaunchState {
+    /// Launched under 90 s ago, its process running.
+    Starting,
+    /// Older, its process running: at a prompt (folder trust?) or hung.
+    NotStarted,
+    /// Its process or its pane is gone.
+    Failed,
 }
 
 /// When baton last read each part of a task: the tracker record, its decisions, its branches,
@@ -766,6 +798,8 @@ pub enum RouteKind {
     Orchestrator,
     #[default]
     Note,
+    /// Its agent was launched and hasn't started: an answer asks before going anywhere.
+    Launch,
 }
 
 /// Where an answer would go now.
@@ -775,9 +809,11 @@ pub struct Route {
     pub session_id: Option<String>,
     /// The pane's label; null for a note.
     pub pane: Option<String>,
+    /// A `launch` route's pane id, while that pane is there; null otherwise.
+    pub pane_id: Option<String>,
     /// The dialog an answer would wait behind.
     pub dialog: Option<String>,
-    /// Why it is only a note.
+    /// Why it is only a note, or (`launch`) why it asks first.
     pub reason: Option<String>,
 }
 
@@ -959,6 +995,14 @@ pub mod tests {
                 label_missing: false,
             }],
             session_id: s("s-1"),
+            launch: Some(Launch {
+                state: LaunchState::NotStarted,
+                text: "agent didn't start (trust prompt? crash?)".into(),
+                agent: "claude-code".into(),
+                pane_id: s("%3"),
+                pane: s("main:1.2"),
+                launched_at: AT.into(),
+            }),
             branches: vec![Branch {
                 repo: "app".into(),
                 branch: "b".into(),
@@ -1139,6 +1183,7 @@ pub mod tests {
                     kind: RouteKind::Session,
                     session_id: s("s-1"),
                     pane: s("main:1.0"),
+                    pane_id: s("%3"),
                     dialog: s("permission"),
                     reason: s("why"),
                 },
@@ -1170,6 +1215,7 @@ pub mod tests {
                 code: Code::NeedsConfirm,
                 message: "close it?".into(),
                 confirm: s("abc"),
+                pane: Some(Pane { id: "%3".into(), label: "main:1.2".into() }),
             }}),
             "values": {
                 "code": [
@@ -1190,7 +1236,11 @@ pub mod tests {
                     DeliveryState::Delivered, DeliveryState::Queued, DeliveryState::Held,
                     DeliveryState::NoteOnly, DeliveryState::Failed,
                 ],
-                "route kind": [RouteKind::Session, RouteKind::Orchestrator, RouteKind::Note],
+                "route kind": [
+                    RouteKind::Session, RouteKind::Orchestrator, RouteKind::Note, RouteKind::Launch,
+                ],
+                "launch state":
+                    [LaunchState::Starting, LaunchState::NotStarted, LaunchState::Failed],
                 "entry kind": [
                     EntryKind::User, EntryKind::Assistant, EntryKind::Tool, EntryKind::ToolResult,
                 ],

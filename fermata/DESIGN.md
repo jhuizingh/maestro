@@ -169,8 +169,9 @@ always starts on mine.
   - `w` (also on the Tasks and Decisions lists) switches the client to the pane an answer to the
     task would be delivered to now: it reads the task's `route` (the same routing plan delivery
     uses) and resolves that session's pane as under "Pane resolution". So it is the task's live
-    Claude pane (`Session`), else the orchestrator's (`Orchestrator`, and the status line says
-    so), and `w` and delivery cannot disagree. With neither (`Note`) it opens nothing and says
+    Claude pane (`Session`), else, when its agent was launched and hasn't started, that agent's
+    pane (`Launch`: where a trust prompt may be waiting; see "Launches"), else the orchestrator's
+    (`Orchestrator`, and the status line says so), and `w` and delivery cannot disagree. With neither (`Note`) it opens nothing and says
     there is nowhere to go; `W` is the explicit way to a fresh window. Outside tmux there is no
     client to move, so it shows the `tmux attach -t …` command instead.
   - Body: every unresolved decision (id, question, options, recommendation, state and age, your
@@ -345,11 +346,20 @@ When you type an answer or an instruction for a task:
 
 1. **The task has a live interactive session** (a session on the task in baton's state
    directory): send it to that pane with `tmux send-keys`.
-2. **Otherwise** (background worker, or no session): send it to the **orchestrator's** pane,
+2. **Its agent was launched and hasn't started** (a launch record and no live session of its
+   own; see "Launches"): **ask**, never route silently. Nothing is ever typed into that pane: an
+   agent at Claude Code's folder-trust prompt would take the keys, and Enter picks "No, exit".
+   The prompt is `<task>: session not started (<state>) — open the pane, or send to the home
+   session (<pane>)?`; `o` opens the pane (nothing is sent or noted), and only a yes sends it to
+   the orchestrator, as in 3 (with no orchestrator, a yes keeps the note only). A yes covers that
+   launch in that state and that home pane: if either changes, it asks again. Over the API it is
+   a `needs_confirm` whose error carries the launch's `pane`.
+3. **Otherwise** (background worker, or no session): send it to the **orchestrator's** pane,
    prefixed `[fermata <task-id>]`. The orchestrator relays it to the worker or acts on it, which
    keeps every approval gate in one place. The orchestrator is the context's live home session
    whose directory is the context's workspace directory.
-3. **Always** record it in the tracker through `frontend.sh`, so history is complete:
+4. **Always**, once it is routed, record it in the tracker through `frontend.sh`, so history is
+   complete (input still waiting on a yes, or cancelled, records nothing):
    - **On a decision with an id** (the selected row in Decisions, else the task's only open
      one): `frontend.sh reply <id> <decision> --kind answer|question --text … --by user --via fermata`.
      It is a **question** when the text ends in `?` or was typed after `Q`; a question keeps
@@ -371,6 +381,12 @@ When you type an answer or an instruction for a task:
 
 If no orchestrator session is found, fermata says so and keeps the note only. The orchestrator picks
 it up on its next sweep.
+
+Whenever input does not reach the task's own session, the reply says so on the status line, not
+only in the note: `no session of its own; to the orchestrator; sent to o:1.2 …`, `session not
+started; to the home session instead; …`, or the reason it is a note only. The input line names the
+route before you type (`→ orchestrator o:1.2 (no session of its own)`, `→ session not started
+a:1.2; asks first`).
 
 Never send keys to a pane that does not run Claude Code unless the user confirms: a shell would run
 the text, and a busy program's own output would interleave with it. Claude Code takes input at any
@@ -467,7 +483,7 @@ an adapter unless the table says so.
 |---|---|
 | `GET /server` | fermata version and commit, API version, instance id, dry-run, read-only, uptime |
 | `GET /state` | the whole dashboard: contexts, tasks (with decisions), sessions, deliveries, source health, errors; see "The state document" |
-| `GET /tasks/{context}/{id}` | one task, its deliveries, and the **route** an answer would take now (`session`, `orchestrator` or `note`; pane label; whether a dialog is open) |
+| `GET /tasks/{context}/{id}` | one task, its deliveries, and the **route** an answer would take now (`session`, `orchestrator`, `note`, or `launch`: its agent hasn't started, so it asks; pane label; whether a dialog is open) |
 | `GET /tasks/{context}/{id}/timeline` | the timeline (reads files) |
 | `GET /tasks/{context}/{id}/conversation` | the conversation (reads files) |
 | `GET /sessions?closed=true` | archived sessions |
@@ -1078,6 +1094,32 @@ data directory; see "Retired" below.)
   now syncs mirrored prompts and prunes deliveries and turn records. A dialog closed with `Esc`
   and no failure event stays open in the state until the session's next event: that is the
   writer's to settle, and fermata no longer edits session state.
+
+### Launches
+
+Only an agent's own session-start hook writes a session file, so an agent that never got that far
+(sat at Claude Code's folder-trust prompt, crashed on launch, binary missing) left a pane and no
+session. Input for its task then went to the orchestrator as if the task had no session at all.
+baton now writes a **launch record** (`<context>/launches/*.json`, baton `references/state.md`) in
+the pane before the agent starts, and the agent's hook deletes it once its own session file is
+written.
+
+- **Read** by `state.rs` beside the sessions (`Context::launches()`), with the same rules: a file
+  that doesn't parse is logged once and its last good copy kept. Each becomes fermata's `Launch`,
+  with two facts checked as it is read: its `pid` is gone, and its `tmux.pane_id` is no longer a
+  pane (the pane table is read only when some record names a pane).
+- **State**, worked out at `now` and never written: `failed` when its process or its pane is gone;
+  else `starting` for baton's `STARTING_SECS` (90 s) after `launched_at`; else `not-started`. The
+  state document is rebuilt every 5 s, so `starting` turns `not-started` on time alone.
+- **Joined** to a task by context and leaf, else by its `launch_dir` being one of the task's
+  worktrees, the newest when several. A task with a live session of its own has no launch: a live
+  session always wins, and a launch whose pane a live session now runs in has been taken over.
+  A home launch (`role: home`) is never a task's and never a routing target; fermata does not show
+  it.
+- **Shown** on the task's row (after the title) and in its detail (`session` line):
+  `starting…`; `agent didn't start (trust prompt? crash?) — w: open the pane`; `launch failed`.
+  `/v1` has it as the task's `launch`. The badge is not changed.
+- **Routed**: see "Routing input", step 2. `w` opens its pane, `o` at the prompt too.
 
 ### Session actions
 

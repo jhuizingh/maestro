@@ -40,6 +40,8 @@ pub struct Target {
     pub pane: Pane,
     /// The task's own session, not the orchestrator.
     pub own: bool,
+    /// The pane of the task's agent that hasn't started, and why it hasn't (its state).
+    pub launch: Option<String>,
 }
 
 pub struct Desk {
@@ -79,10 +81,20 @@ impl Desk {
     /// and whether it is the task's own, or why there is none.
     pub fn open_task(&self, target: Result<Target, String>) -> String {
         match target {
-            Ok(Target { pane, own: true }) => {
-                self.jump(&pane).unwrap_or_else(|e| format!("jump: {e}"))
-            }
-            Ok(Target { pane, own: false }) => self
+            Ok(Target {
+                pane,
+                launch: Some(why),
+                ..
+            }) => self
+                .switch(&pane.id, &format!("its pane, {}", pane.label))
+                .map(|m| format!("session not started ({why}); {m}"))
+                .unwrap_or_else(|e| format!("jump: {e}")),
+            Ok(Target {
+                pane, own: true, ..
+            }) => self.jump(&pane).unwrap_or_else(|e| format!("jump: {e}")),
+            Ok(Target {
+                pane, own: false, ..
+            }) => self
                 .switch(&pane.id, &format!("the orchestrator, {}", pane.label))
                 .map(|m| format!("no live session; {m}, where answers go"))
                 .unwrap_or_else(|e| format!("jump: {e}")),
@@ -155,6 +167,7 @@ pub mod tests {
                 label: label.into(),
             },
             own,
+            launch: None,
         })
     }
 
@@ -177,6 +190,26 @@ pub mod tests {
             "no live session; jumped to the orchestrator, jbh-home:1.1, where answers go"
         );
         assert_eq!(*calls.lock().unwrap(), vec!["switch-client %9"]);
+    }
+
+    /// A task whose agent hasn't started: `w` opens its pane (the trust prompt is there), never
+    /// the orchestrator's.
+    #[test]
+    fn w_opens_the_pane_of_an_agent_that_has_not_started() {
+        let (d, calls) = fake(true);
+        let m = d.open_task(Ok(Target {
+            pane: Pane {
+                id: "%3".into(),
+                label: "a:1.2".into(),
+            },
+            own: true,
+            launch: Some("agent didn't start (trust prompt? crash?)".into()),
+        }));
+        assert_eq!(
+            m,
+            "session not started (agent didn't start (trust prompt? crash?)); jumped to its pane, a:1.2"
+        );
+        assert_eq!(*calls.lock().unwrap(), vec!["switch-client %3"]);
     }
 
     #[test]
@@ -232,11 +265,13 @@ pub mod tests {
         let m1 = d.open_task(Ok(Target {
             pane: pane(&live),
             own: true,
+            launch: None,
         }));
         let c1 = client();
         let m2 = d.open_task(Ok(Target {
             pane: pane(&home),
             own: false,
+            launch: None,
         }));
         let c2 = client();
         for n in [&live, &home] {

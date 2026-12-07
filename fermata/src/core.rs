@@ -9,8 +9,8 @@ use crate::fetch::{Fetch, Lookup};
 use crate::health::{self, Health, Source};
 use crate::log;
 use crate::model::{
-    Badge, Branch, Checks, Decision, DecisionStatus, JoinedTask, Observed, PrInfo, Reply, Session,
-    Task, TaskState,
+    Badge, Branch, Checks, Decision, DecisionStatus, JoinedTask, Launch, Observed, PrInfo, Reply,
+    Session, Task, TaskState,
 };
 use crate::notes::task_decisions;
 use crate::sessions::{self, Workers};
@@ -28,6 +28,8 @@ pub struct Snapshot {
     pub contexts: Vec<Context>,
     pub tasks: Vec<JoinedTask>,
     pub sessions: Vec<Session>,
+    /// Launch records (baton's `launches/`): agents launched whose session hasn't started.
+    pub launches: Vec<Launch>,
     /// Who you are per context (`context.json`'s `whoami`); a context missing here is unknown.
     pub me: HashMap<String, String>,
     pub errors: Vec<String>,
@@ -450,7 +452,7 @@ impl Loader {
         {
             errors.push(format!("baton frontend: {e}"));
         }
-        let (live, workers) = std::thread::scope(|sc| {
+        let (live, launches, workers) = std::thread::scope(|sc| {
             if self.probe_tmux {
                 sc.spawn(|| {
                     let t = crate::panes::real_table(std::time::Duration::from_secs(5));
@@ -460,8 +462,9 @@ impl Loader {
             let probe = sessions::probe_sessions();
             self.health.record("", Source::Sessions, "sessions", &probe);
             let live = sessions::live_sessions();
+            let launches = crate::state::all_launches();
             let workers = Workers::from(sessions::all_workers(&live));
-            (live, workers)
+            (live, launches, workers)
         });
         let (mut tasks, mut me, mut observed, mut backlog) =
             (vec![], HashMap::new(), BTreeMap::new(), BTreeMap::new());
@@ -500,6 +503,9 @@ impl Loader {
                 tasks.extend(joined);
             }
         });
+        for t in &mut tasks {
+            attach_launch(t, &launches, &live);
+        }
         sort_tasks(&mut tasks);
         for e in &errors {
             log::warn(e);
@@ -508,6 +514,7 @@ impl Loader {
             contexts,
             tasks,
             sessions: live,
+            launches,
             me,
             errors,
             loaded_at: chrono::Utc::now().to_rfc3339(),
@@ -646,6 +653,7 @@ impl Loader {
             progress,
             decisions,
             session,
+            launch: None,
             workers,
             badge: Badge::Unknown,
             pin_rank,
@@ -670,6 +678,18 @@ impl Default for Loader {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Its agent's launch record, only while it has no live session of its own: a live session
+/// always wins over a launch record.
+pub fn attach_launch(j: &mut JoinedTask, launches: &[Launch], live: &[Session]) {
+    j.launch = match j.session {
+        Some(_) => None,
+        None => {
+            let wts = j.worktrees();
+            sessions::launch_for(launches, live, &j.context, &j.task.id, &wts).cloned()
+        }
+    };
 }
 
 pub fn badge(j: &JoinedTask) -> Badge {
@@ -841,6 +861,7 @@ pub mod tests {
             progress: Default::default(),
             decisions: vec![],
             session: None,
+            launch: None,
             workers: vec![],
             badge: Badge::Unknown,
             pin_rank: None,
@@ -1150,6 +1171,58 @@ pub mod tests {
         assert_eq!(at(&j), Badge::StateStale);
     }
 
+    #[test]
+    fn a_launch_joins_its_task_until_a_live_session_takes_over() {
+        let l = |leaf: Option<&str>, dir: &str, at: &str, pane: &str| Launch {
+            context: "c".into(),
+            role: if leaf.is_some() { "worker" } else { "home" }.into(),
+            leaf: leaf.map(Into::into),
+            launch_dir: dir.into(),
+            pane_id: Some(pane.into()),
+            launched_at: at.into(),
+            ..Default::default()
+        };
+        let launches = vec![
+            l(Some("x"), "/wt/x", "2026-12-04T10:00:00Z", "%1"),
+            l(Some("x"), "/wt/x", "2026-12-04T10:05:00Z", "%2"),
+            l(Some("y"), "/wt/y", "2026-12-04T10:00:00Z", "%3"),
+            l(None, "/wt/z", "2026-12-04T10:00:00Z", "%4"),
+        ];
+        let mut j = jt("x");
+        attach_launch(&mut j, &launches, &[]);
+        assert_eq!(
+            j.launch.as_ref().unwrap().pane_id.as_deref(),
+            Some("%2"),
+            "the newest"
+        );
+        // By worktree when no record names the task; a home launch never joins one.
+        let mut z = jt("z");
+        z.branches = vec![Branch {
+            worktree: "/wt/z".into(),
+            ..Default::default()
+        }];
+        attach_launch(&mut z, &launches, &[]);
+        assert!(z.launch.is_none(), "home launch");
+        let mut w = jt("w");
+        w.branches = vec![Branch {
+            worktree: "/wt/y".into(),
+            ..Default::default()
+        }];
+        attach_launch(&mut w, &launches, &[]);
+        assert_eq!(w.launch.as_ref().unwrap().leaf.as_deref(), Some("y"));
+        // A live session in the newest's pane took it over: the older record remains.
+        let took = Session {
+            tmux_pane_id: Some("%2".into()),
+            ..Default::default()
+        };
+        attach_launch(&mut j, &launches, std::slice::from_ref(&took));
+        assert_eq!(j.launch.as_ref().unwrap().pane_id.as_deref(), Some("%1"));
+        // The task's own live session always wins.
+        j.session = Some(took);
+        attach_launch(&mut j, &launches, &[]);
+        assert!(j.launch.is_none());
+    }
+
     /// In-memory frontend: records writes instead of sending them anywhere.
     #[derive(Default)]
     pub struct FakeFrontend {
@@ -1349,7 +1422,14 @@ pub mod tests {
         let file = full_task("wk-1");
         put_task(&t.0, file.clone());
         let s = l.load_blocking(false);
-        let api = serde_json::to_value(crate::project::task(&s.tasks[0], None, None, 0)).unwrap();
+        let api = serde_json::to_value(crate::project::task(
+            &s.tasks[0],
+            None,
+            None,
+            0,
+            chrono::Utc::now(),
+        ))
+        .unwrap();
         // (API pointer, task file pointer): the value shown is the file's.
         let copied: &[(&str, &str)] = &[
             ("/id", "/leaf"),
@@ -1447,6 +1527,7 @@ pub mod tests {
             "/pin_rank",
             "/pins",       // the context's fermata.yaml
             "/session_id", // the session files
+            "/launch",     // the launch records
             "/workers",    // the event logs
             "/progress",   // the adapter's progress files
             "/ticket_key",

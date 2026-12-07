@@ -107,12 +107,15 @@ pub struct Confirm {
     token: String,
     message: String,
     after: After,
+    /// A pane `o` opens instead: a task's agent that hasn't started.
+    pane: Option<api::Pane>,
 }
 
 impl Confirm {
     pub fn prompt(&self) -> String {
-        let keys = match self.verb {
-            Verb::Close { .. } => "y = kill claude + pane · k = kill claude only · n = cancel",
+        let keys = match (&self.verb, &self.pane) {
+            (Verb::Close { .. }, _) => "y = kill claude + pane · k = kill claude only · n = cancel",
+            (_, Some(_)) => "y = yes · o = open the pane · n = cancel",
             _ => "(y/n)",
         };
         format!("{} {keys}", self.message)
@@ -573,12 +576,14 @@ impl App {
                 code: Code::NeedsConfirm,
                 message,
                 confirm: Some(token),
+                pane,
             }) => {
                 let c = Confirm {
                     verb,
                     token,
                     message,
                     after,
+                    pane,
                 };
                 self.status = c.prompt();
                 self.confirm = Some(c);
@@ -1278,7 +1283,10 @@ impl App {
         };
         let label = match route.kind {
             RouteKind::Session => format!("{what} → session {pane}"),
-            RouteKind::Orchestrator => format!("{what} → orchestrator {pane}"),
+            RouteKind::Orchestrator => {
+                format!("{what} → orchestrator {pane} (no session of its own)")
+            }
+            RouteKind::Launch => format!("{what} → session not started {pane}; asks first"),
             _ if tracked => format!("{what} → tracker only"),
             _ => format!("{what} → note only"),
         };
@@ -1514,6 +1522,14 @@ impl App {
             return;
         }
         if let Some(c) = self.confirm.take() {
+            if let (Some(p), KeyCode::Char('o')) = (&c.pane, k.code) {
+                self.status = self
+                    .desk
+                    .jump(p)
+                    .map(|m| format!("not sent; {m}"))
+                    .unwrap_or_else(|e| format!("not sent; jump: {e}"));
+                return;
+            }
             let yes = matches!(k.code, KeyCode::Char('y') | KeyCode::Char('Y'));
             let mut verb = c.verb;
             if let Verb::Close { keep_pane, .. } = &mut verb {
@@ -2017,13 +2033,34 @@ fn task_target(api: &dyn Api, t: &TaskRef) -> Result<Target, String> {
         RouteKind::Session => true,
         RouteKind::Orchestrator => false,
         RouteKind::Note => return Err("no live session and no orchestrator".into()),
+        RouteKind::Launch => return launch_target(d.route, d.task.launch),
     };
     let session = d.route.session_id.ok_or("no live session")?;
     match api.query(Query::Pane { session }) {
-        Ok(Answer::Pane(pane)) => Ok(Target { pane, own }),
+        Ok(Answer::Pane(pane)) => Ok(Target {
+            pane,
+            own,
+            launch: None,
+        }),
         Ok(_) => Err("no live session".into()),
         Err(e) => Err(format!("pane: {e}")),
     }
+}
+
+/// `w` on a task whose agent hasn't started: its pane, where a trust prompt may be waiting.
+fn launch_target(r: api::Route, l: Option<api::Launch>) -> Result<Target, String> {
+    let why = l.map(|l| l.text).unwrap_or_else(|| "launching".into());
+    let Some(id) = r.pane_id else {
+        return Err(format!("session not started ({why}) and its pane is gone"));
+    };
+    Ok(Target {
+        pane: api::Pane {
+            label: r.pane.unwrap_or_else(|| id.clone()),
+            id,
+        },
+        own: true,
+        launch: Some(why),
+    })
 }
 
 /// How long the TUI waits for a key before it looks for new state.
@@ -2607,6 +2644,39 @@ pub mod tests {
         }]);
         app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(matches!(asked(&app), Some(Verb::Reopen { .. })));
+    }
+
+    /// An answer for a task whose agent hasn't started asks; `o` opens that agent's pane and
+    /// sends nothing.
+    #[test]
+    fn a_not_started_prompt_offers_its_pane() {
+        let mut app = fix();
+        let verb = Verb::Answer {
+            task: TaskRef::new("c", "a"),
+            text: "go".into(),
+            decision: None,
+            ask: false,
+        };
+        let mut e = Error::new(
+            Code::NeedsConfirm,
+            "a: session not started (launch failed) — open the pane, or send to the home session (o:1.2)?",
+        );
+        e.confirm = Some("tok".into());
+        e.pane = Some(api::Pane {
+            id: "%3".into(),
+            label: "b:1.3".into(),
+        });
+        app.on_done(verb, After::Say("send failed: "), Err(e));
+        assert!(
+            app.status
+                .ends_with("y = yes · o = open the pane · n = cancel"),
+            "{}",
+            app.status
+        );
+        app.on_key(key('o'));
+        assert_eq!(app.status, "not sent; jumped to b:1.3");
+        assert_eq!(*app.calls.lock().unwrap(), vec!["switch-client %3"]);
+        assert!(app.confirm.is_none() && app.confirmed().is_empty());
     }
 
     fn asked(app: &App) -> Option<&Verb> {
@@ -3386,6 +3456,14 @@ pub mod tests {
             );
             r.insert("none".into(), route(RouteKind::Note, None));
             r.insert("gone".into(), route(RouteKind::Session, Some("s-gone")));
+            let launch = |id: Option<&str>| api::Route {
+                kind: RouteKind::Launch,
+                pane: Some("b:1.3".into()),
+                pane_id: id.map(String::from),
+                ..Default::default()
+            };
+            r.insert("launching".into(), launch(Some("%3")));
+            r.insert("launch-gone".into(), launch(None));
             let mut p = api.panes.lock().unwrap();
             p.insert("s-task".into(), "%1".into());
             p.insert("s-home".into(), "%9".into());
@@ -3402,14 +3480,16 @@ pub mod tests {
             task_target(&api, &t("live")),
             Ok(Target {
                 pane: pane("%1"),
-                own: true
+                own: true,
+                launch: None,
             })
         );
         assert_eq!(
             task_target(&api, &t("bare")),
             Ok(Target {
                 pane: pane("%9"),
-                own: false
+                own: false,
+                launch: None,
             })
         );
         assert_eq!(
@@ -3420,6 +3500,22 @@ pub mod tests {
             task_target(&api, &t("gone"))
                 .unwrap_err()
                 .starts_with("pane: ")
+        );
+        // An agent that hasn't started: its own pane, never the orchestrator's.
+        assert_eq!(
+            task_target(&api, &t("launching")),
+            Ok(Target {
+                pane: api::Pane {
+                    id: "%3".into(),
+                    label: "b:1.3".into()
+                },
+                own: true,
+                launch: Some("launching".into()),
+            })
+        );
+        assert_eq!(
+            task_target(&api, &t("launch-gone")),
+            Err("session not started (launching) and its pane is gone".into())
         );
         assert!(
             task_target(&api, &t("missing"))

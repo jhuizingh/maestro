@@ -1,5 +1,5 @@
 //! Sessions and background workers, from baton's state directory (`state`).
-use crate::model::{Session, Worker};
+use crate::model::{Launch, Session, Worker};
 use crate::state::{self, WorkerMeta};
 use crate::store::Store;
 use crate::util::{Stamp, expand_tilde};
@@ -84,6 +84,38 @@ pub fn session_for<'a>(
                 .iter()
                 .find(|s| worktrees.iter().any(|w| same_path(&s.worktree, w)))
         })
+}
+
+/// The task's launch record (state.md, "launches/"): a worker's, on its leaf in its context,
+/// else launched in one of `worktrees`, the newest when several. None when a live session sits
+/// in its pane: that session took the launch over. A home launch is never a task's.
+pub fn launch_for<'a>(
+    launches: &'a [Launch],
+    live: &[Session],
+    context: &str,
+    task_id: &str,
+    worktrees: &[&str],
+) -> Option<&'a Launch> {
+    let taken = |l: &Launch| {
+        l.open_pane().is_some_and(|p| {
+            live.iter()
+                .any(|s| !s.closed && s.tmux_pane_id.as_deref() == Some(p))
+        })
+    };
+    let worker = |l: &&Launch| l.role != "home" && !taken(l);
+    let newest = |a: &&Launch, b: &&Launch| a.launched_at.cmp(&b.launched_at);
+    let on_task = launches
+        .iter()
+        .filter(worker)
+        .filter(|l| l.context == context && l.leaf.as_deref() == Some(task_id))
+        .max_by(newest);
+    on_task.or_else(|| {
+        launches
+            .iter()
+            .filter(worker)
+            .filter(|l| worktrees.iter().any(|w| same_path(&l.launch_dir, w)))
+            .max_by(newest)
+    })
 }
 
 /// A Claude Code worker's own transcript: `subagents/agent-<id>.jsonl` beside its session's.
