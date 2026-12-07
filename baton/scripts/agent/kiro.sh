@@ -13,7 +13,8 @@
 #                              $KIRO_HOME/powers/installed/baton.
 #   $KIRO_HOME/hooks/baton.json  baton's hooks (a power cannot carry hooks): SessionStart and
 #                              UserPromptSubmit → `hooks/run kiro session-start`, PreToolUse on
-#                              execute_bash → `hooks/run kiro pre-tool`.
+#                              execute_bash → `hooks/run kiro pre-tool`, and the session events
+#                              → `hooks/run kiro event` (references/state.md).
 #   the locate pointer         ${XDG_CONFIG_HOME:-~/.config}/baton/root → $BATON_ROOT, since kiro
 #                              leaves no install record a skill could read.
 #
@@ -50,18 +51,23 @@ _version() { jq -r '.version // empty' "$1/.claude-plugin/plugin.json" 2>/dev/nu
 _skills() { (cd "$1/skills" && for d in */; do [ -f "$d/SKILL.md" ] && printf '%s\n' "${d%/}"; done); }
 
 # The hooks file, exactly as install writes it. health compares against this.
+# The `event` hooks write the session's record to the state directory (references/state.md).
+# PostToolUse is left out: baton reads it only for dialog tools, and kiro has none. Neither is
+# PermissionRequest registered: kiro fires it under --trust-all-tools too, so it would mark every
+# unattended session as waiting on the person.
 _hooks_json() {
   local run; run="$(printf '%q' "$1/hooks/run")"
-  jq -n --arg ss "$run kiro session-start" --arg pt "$run kiro pre-tool" '{
+  jq -n --arg ss "$run kiro session-start" --arg pt "$run kiro pre-tool" --arg ev "$run kiro event" '{
     version: "v1",
-    hooks: [
+    hooks: ([
       {name: "baton-session-start", trigger: "SessionStart",
        action: {type: "command", command: $ss}},
       {name: "baton-session-start-on-prompt", trigger: "UserPromptSubmit",
        action: {type: "command", command: $ss}},
       {name: "baton-guards", trigger: "PreToolUse", matcher: "execute_bash",
        action: {type: "command", command: $pt}}
-    ]}'
+    ] + [ "UserPromptSubmit", "SessionStart", "PreToolUse", "Stop", "SessionEnd"
+          | {name: ("baton-event-" + .), trigger: ., action: {type: "command", command: $ev}} ])}'
 }
 
 # Is $1 inside a git checkout that is not a linked worktree? Prints the checkout's top level.
@@ -298,8 +304,9 @@ case "$VERB" in
     ;;
 
   sessions)
-    # baton's state directory, as for every agent; until kiro's hooks write it (plan §4f), the
-    # live leases it doesn't know are added from kiro's own files, status `unknown`. The state
+    # baton's state directory, as for every agent (kiro's `event` hooks write it); live leases it
+    # doesn't know (a session started before the install) are added from kiro's own files, status
+    # `unknown`. The state
     # directory wins for a session both know. Either source alone is enough to answer.
     [ $# -eq 0 ] || _die "sessions takes no arguments"
     [ -z "${BATON_SESSIONS_TYPE:-}" ] || exec "$BATON_ROOT/scripts/sessions.sh" list

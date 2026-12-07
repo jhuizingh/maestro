@@ -148,8 +148,11 @@ _has "references renamed too" "$(cat "$POWER/references/agent.md")" "baton-sessi
 _has "…and non-skill text is left alone" "$(grep -h 'cannot locate plugin scripts' "$POWER/skills/baton-start/SKILL.md" | head -1)" "baton: cannot locate"
 HK="$KH/hooks/baton.json"
 _eq "hooks file: SessionStart, UserPromptSubmit, PreToolUse on execute_bash" \
-    "$(jq -c '[.version, (.hooks[] | [.trigger, (.matcher // ""), .action.command])]' "$HK")" \
+    "$(jq -c '[.version, (.hooks[] | select(.action.command | endswith(" event") | not) | [.trigger, (.matcher // ""), .action.command])]' "$HK")" \
     "[\"v1\",[\"SessionStart\",\"\",\"$B/hooks/run kiro session-start\"],[\"UserPromptSubmit\",\"\",\"$B/hooks/run kiro session-start\"],[\"PreToolUse\",\"execute_bash\",\"$B/hooks/run kiro pre-tool\"]]"
+_eq "hooks file: the state events, on every tool, and not PermissionRequest or PostToolUse" \
+    "$(jq -c '[.hooks[] | select(.action.command == "'"$B"'/hooks/run kiro event") | [.trigger, (.matcher // "")]]' "$HK")" \
+    '[["UserPromptSubmit",""],["SessionStart",""],["PreToolUse",""],["Stop",""],["SessionEnd",""]]'
 _eq "locate pointer → the clone's baton" "$(cat "$HOME/.config/baton/root")" "$B"
 _has "warns that --trust-all-tools still asks" "$OUT" "kiro-cli settings chat.disableTrustAllConfirmation true"
 
@@ -212,7 +215,7 @@ OUT="$("$BA" --type kiro update 2>&1)"; RC=$?
 _eq "update → exit 0" "$RC" 0
 _has "…pulled the clone" "$OUT" "baton $VER → 9.9.9"
 _eq "…and reinstalled the power" "$(jq -r .version "$POWER/plugin.json")" "9.9.9"
-_eq "…and repaired the hooks file" "$(jq -r '.hooks | length' "$HK")" 3
+_eq "…and repaired the hooks file" "$(jq -r '.hooks | length' "$HK")" 8
 _eq "…and the pointer" "$(cat "$HOME/.config/baton/root")" "$B"
 echo x >>"$B/README.md"
 jq '.version = "9.9.10"' "$SRC/baton/.claude-plugin/plugin.json" >"$TMP/p" && mv "$TMP/p" "$SRC/baton/.claude-plugin/plugin.json"

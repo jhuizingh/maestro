@@ -36,8 +36,8 @@ works whatever tracker, forge and agent produced the state.
 ```
 
 **Status.** Schema 2. The writer is the `baton-state` library (`baton-state/` at the repo root),
-used by `baton-hook`: `baton-hook claude-code event` for the session hooks, and `baton-hook state
-…` for everything else. kiro sessions write nothing yet: their decoder is phase 4f. fermata is a
+used by `baton-hook`: `baton-hook <agent> event` (`claude-code` or `kiro`) for the session hooks,
+and `baton-hook state …` for everything else. fermata is a
 reader, through the same library. baton's own readers are `baton-hook state sessions` and
 `baton-hook state read`, which `agent.sh sessions` and the sweep use. Where this file says "the
 writer", it means that library; a writer in any other language has to follow the same rules.
@@ -660,8 +660,14 @@ reads nothing. It runs:
 **Session hooks.** Claude Code runs `hooks/run claude-code event` on `SessionStart`,
 `UserPromptSubmit`, `PreToolUse` (every tool), `PermissionRequest`, `Notification`,
 `PostToolUse` and `PostToolUseFailure` (the dialog tools only), `Stop`, `SubagentStart`,
-`SubagentStop` and `SessionEnd`. The agent's decoder turns each payload into a neutral event; the
-rest is shared:
+`SubagentStop` and `SessionEnd`. kiro runs `hooks/run kiro event` on `UserPromptSubmit`,
+`SessionStart`, `PreToolUse` (every tool), `Stop` and `SessionEnd`; it has no dialog tools,
+notifications or sub-agent events, and its `PermissionRequest` is not used, because kiro fires it
+under `--trust-all-tools` too. kiro fires its first `UserPromptSubmit` before `SessionStart`, and
+no `SessionStart` on `--resume-id`, so for kiro the session start is a prompt to a session with no
+file, or to one that ended or whose process is gone (a resume, `resumed: true`); its own
+`SessionStart` then changes nothing. The agent's decoder turns each payload into a neutral event;
+the rest is shared:
 
 | neutral event | session | task (worker) | event line |
 |---|---|---|---|

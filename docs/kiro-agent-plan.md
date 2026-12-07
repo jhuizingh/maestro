@@ -1,7 +1,7 @@
 # Plan: kiro-cli (and Kiro Crew) as agent options in maestro
 
-Task `jbh-q700`. Written 2026-12-02. Status: **implemented through baton 0.51.0, except 4f** (the kiro decoder),
-2e (moving the work context) and Phase 3; each phase's *Status* paragraph says what landed.
+Task `jbh-q700`. Written 2026-12-02. Status: **implemented through baton 0.53.0** (4f, the kiro decoder,
+last), except 2e (moving the work context) and Phase 3; each phase's *Status* paragraph says what landed.
 
 maestro assumes Claude Code everywhere. This plan covers what kiro-cli and Kiro Crew are, where
 maestro is coupled to Claude Code, how close kiro-cli can get to parity, the seam that should come
@@ -466,8 +466,8 @@ state write | remove | prune` is called from `start`, `resume`, `pr`, `finish` a
 state directory through `baton-hook state sessions` (`baton_state::read::live_sessions`) for every
 agent, instead of `claude agents --json`: a session is live while it isn't `ended` and its pid
 runs. The output contract of `agent.sh sessions` and the sweep's lines are unchanged. kiro also
-adds its live leases the directory doesn't know, until 4f's decoder writes kiro sessions; then
-that merge can go. Without the binary, `sessions` fails rather than answering `[]`.
+adds its live leases the directory doesn't know; since 4f's decoder writes kiro sessions, that
+covers only a session started before the install. Without the binary, `sessions` fails rather than answering `[]`.
 
 **Versioning: 1.0.0 planned, then dropped.** The release that *requires* the binary is the
 breaking one: new install step, hooks re-registered, fermata's own hooks retired, and the state
@@ -602,13 +602,58 @@ the install pointer, so a machine whose `~/code/maestro` is not the kiro install
 clone's skills (the README installs from `~/code/maestro`, so the two agree; the test set
 `CLAUDE_PLUGIN_ROOT` to point at the release clone). Still to do: moving the work context (2e).
 
+**2d re-tested with fermata (2026-12-07, `jbh-o6ao`, baton 0.53.0, fermata 0.6.3, kiro-cli 3.8.1).**
+Same shape as before: a scratch context (`agent.type: kiro`, a beads tracker, the private scratch
+repo), home and worker both kiro, installed from a clone of the branch into an isolated
+`KIRO_HOME`, in its own tmux server (`tmux -L`). `XDG_CONFIG_HOME`, `XDG_STATE_HOME`,
+`BATON_REGISTRY`, `FERMATA_DATA_DIR` and `FERMATA_CACHE_DIR` pointed into the sandbox,
+`CLAUDE_PLUGIN_ROOT` at the clone's baton and `BATON_HOOK_BIN` at a binary built from the branch;
+`~/.kiro` and the real locate pointer were not touched. Every step passed through the installed
+`baton-<x>` skills: `session-start` (align, doctor all green, cleanup inline, status), `start`
+(task created, worktree, carrier, worker launched), `resume`, `pr` (PR opened), `finish` after the
+merge (autonomous-safe: merged on green, closed, `ready-for-worktree-delete`), and
+`cleanup-worktrees` from home (removed with no prompt, merge signal `pr`, branch deleted). `state.sh
+refresh` succeeded (`refreshed`, no problems), with the PR's merged state in the task file.
+
+fermata, pointed at the sandbox state: it listed the kiro home and worker sessions and the task;
+a `tracker.sh decide` on the worker's task showed in Decisions; the answer picked there was
+**held** while the worker was busy ("kiro would take it into its running turn") and typed in as
+its own turn when the turn ended; `w` moved the tmux client to the worker's pane; reopening the
+closed session from the closed list ran `kiro-cli chat --trust-workspace --resume-id <id>` with
+the earlier context kept.
+
+Fixed in the same PR:
+- **4f, the kiro decoder, was never built**, so kiro sessions wrote no state and fermata showed
+  none. `baton-hook kiro event` now decodes `UserPromptSubmit`, `SessionStart`, `PreToolUse`,
+  `Stop` and `SessionEnd` (with its `reason`: `shutdown`, `other`), and the installer registers
+  them. kiro's first prompt arrives before `SessionStart`, and a `--resume-id` fires no
+  `SessionStart`, so for kiro a prompt to a new session, or to one that ended or whose process is
+  gone, opens it (`session-start`, `resumed: true` for the second), and the late `SessionStart`
+  changes nothing. `PermissionRequest` is not registered: kiro fires it under `--trust-all-tools`
+  too. `PostToolUse` is not registered: baton reads it only for dialog tools, and kiro has none.
+  Seen live: the session's pid is the lease's (kiro's node server), which reaches the tmux pane
+  within three ancestors, so fermata finds the pane by pid.
+- **fermata reported "reply failed: bash timed out after 20s"** for an answer that had been
+  recorded. On a loaded machine (load average 7–9) a `frontend.sh reply` passed 20 s, and the
+  kill came after the tracker write had landed. The writing verbs (`reply`, `note`, `decide`,
+  `resolve`) now get 60 s. The same error is in the log from the real `jbh` context that morning.
+
+Seen but not defects: under that load every process start was slow (`git rev-parse` 1.7 s, the
+context resolver 7.5 s), so turns took minutes; the worker improvised `echo "$BEAD" | jq` once,
+which zsh's `echo` broke on, and recovered (the skill text uses `jq <<<`); the worker found the
+answered decision in the tracker during `baton-resume` and resolved it before fermata's typed copy
+arrived, so the typed copy found nothing to do; `resume-argv` adds no `--trust-all-tools`, as
+claude-code's adds no `--dangerously-skip-permissions` (a reopen is attended); with
+`XDG_CONFIG_HOME` moved, `gh` read a stale `hosts.yml` token, so the sandbox exported `GH_TOKEN`;
+the kiro installer stages the power under `XDG_DATA_HOME`, which a sandbox has to move too.
+
 Check early, on the work machine, by 12-07: `kiro-cli login` with the employer's account, a
 Rust 1.91+ toolchain (or say so, and K2 ships prebuilt binaries instead), and that
 `~/.kiro/hooks` are not disabled by an organisation policy.
 
 **After the deadline:** the state directory and fermata as its reader (4a, 4d–4g), the rest of
-Phase 1 (1b, 1f–1h), the workflow state model (W1–W5), and Phase 3. Until 4f, kiro writes nothing
-to the state directory, so fermata shows no sessions for a kiro context.
+Phase 1 (1b, 1f–1h), the workflow state model (W1–W5), and Phase 3. (4f landed in baton 0.53.0:
+kiro sessions now write the state directory, and fermata shows them.)
 
 **Phase 0: hands-on spike (needs the maintainer: account and login).** kiro-cli is already installed
 (the Homebrew cask, 3.8.1). Run `kiro-cli login`, then settle every *(unverified)* item above. In
@@ -691,7 +736,10 @@ is read only through a session's pointer (or its workers' files beside it). Rela
 `agent.sh resume-argv`, and `test-agent-calls.sh` now checks fermata's Rust. Delivery: Claude
 Code queues text typed while it works and takes `C-u`; kiro, and any agent with no row yet, is
 held until idle and never sent `C-u` (whether `C-u` is safe in kiro is unverified, so it is not
-used). Not verified live: a kiro session's state file waits for the decoder (4f).
+used). Verified live with kiro in the 2d re-test (below).
+
+**Status (4f, `jbh-o6ao`, baton 0.53.0).** Done, found missing by the 2d re-test. See *2d
+re-tested with fermata* above for what the decoder reads and why a prompt opens a kiro session.
 
 **Status (4h, epic `jbh-bae6`, baton 0.51.0, fermata 0.6.0).** Done. State format 2 replaced 1
 with no dual readers (`references/state.md`). `tracker.sh`'s write verbs run `baton-hook state

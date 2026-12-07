@@ -146,8 +146,10 @@ things, all rebuilt from the clone each time:
   with each `baton:<skill>` in the text rewritten to `baton-<skill>`, plus `references/` and
   `README.md` so the skills' relative links resolve;
 - `~/.kiro/hooks/baton.json`, since a power cannot carry hooks: SessionStart and UserPromptSubmit
-  run `hooks/run kiro session-start` (a resumed session fires only the second), and PreToolUse on
-  `execute_bash` runs `hooks/run kiro pre-tool`. These need the `baton-hook` binary;
+  run `hooks/run kiro session-start` (a resumed session fires only the second), PreToolUse on
+  `execute_bash` runs `hooks/run kiro pre-tool`, and UserPromptSubmit, SessionStart, PreToolUse,
+  Stop and SessionEnd run `hooks/run kiro event`, which writes the session to the state directory
+  (`state.md`). These need the `baton-hook` binary;
 - the locate pointer, naming the clone's `baton/`.
 
 `update` runs `git pull --ff-only` in the clone when it is on its default branch with no local
@@ -181,8 +183,9 @@ layer underneath, not something to call. `$BATON_SESSIONS_TYPE`, when set, overr
 `scripts/sessions/<type>.sh` answers, whatever the agent: a deprecated override kept for tests.
 
 `sessions` reads baton's state directory for every agent (`scripts/sessions/state.sh`, through
-`hooks/run state sessions`), so no agent's own files or CLI are asked. Until kiro's hooks write
-that directory, `kiro` also lists the live leases it doesn't know from kiro's own lease files: a
+`hooks/run state sessions`), so no agent's own files or CLI are asked. kiro's hooks write that
+directory too; for a session they missed (started before the install), `kiro` also lists the live
+leases it doesn't know from kiro's own lease files: a
 session is live while the process its lease names is running, and its status is `unknown`, because
 kiro's own `status` field reads `idle` while a session is busy.
 
