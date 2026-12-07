@@ -577,6 +577,70 @@ impl Session {
     }
 }
 
+/// A provisional session record (baton's `launches/`): an agent launched in a pane whose own
+/// session-start hook hasn't run yet. See "Launches" in DESIGN.md.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Launch {
+    pub context: String,
+    /// `home` or `worker`.
+    pub role: String,
+    pub leaf: Option<String>,
+    pub agent: String,
+    pub launch_dir: String,
+    /// The stable pane id, `%NN`: what "open the pane" switches to.
+    pub pane_id: Option<String>,
+    /// `session:window.pane`, as recorded.
+    pub tmux_target: Option<String>,
+    pub pid: Option<i64>,
+    pub launched_at: String,
+    /// Found at read time: its process is gone.
+    pub pid_dead: bool,
+    /// Found at read time: no tmux pane has its `pane_id` any more.
+    pub pane_gone: bool,
+}
+
+/// What a launch record means now (baton's `LaunchState`, plus a vanished pane as failed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LaunchState {
+    Starting,
+    NotStarted,
+    Failed,
+}
+
+impl LaunchState {
+    /// The words a client shows.
+    pub fn text(self) -> &'static str {
+        match self {
+            LaunchState::Starting => "starting…",
+            LaunchState::NotStarted => "agent didn't start (trust prompt? crash?)",
+            LaunchState::Failed => "launch failed",
+        }
+    }
+}
+
+impl Launch {
+    /// Failed when its process or pane is gone; else starting for its first `STARTING_SECS`, then not started. Worked
+    /// out at `now`, so a record turns "not started" without anything writing it.
+    pub fn state(&self, now: chrono::DateTime<chrono::Utc>) -> LaunchState {
+        if self.pid_dead || self.pane_gone {
+            return LaunchState::Failed;
+        }
+        match baton_state::parse_time(&self.launched_at) {
+            Some(t) if (now - t).num_seconds() < baton_state::launch::STARTING_SECS => {
+                LaunchState::Starting
+            }
+            _ => LaunchState::NotStarted,
+        }
+    }
+
+    /// A pane an agent may still be in: "open the pane" has somewhere to go.
+    pub fn open_pane(&self) -> Option<&str> {
+        let id = self.pane_id.as_deref().filter(|p| !p.is_empty());
+        id.filter(|_| !self.pane_gone)
+    }
+}
+
 /// A background worker (subagent) whose description names a task.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Worker {
@@ -626,6 +690,8 @@ pub struct JoinedTask {
     /// Unresolved decisions, open and answered, oldest first.
     pub decisions: Vec<Decision>,
     pub session: Option<Session>,
+    /// Its agent's launch record, only while it has no live session of its own.
+    pub launch: Option<Launch>,
     pub workers: Vec<Worker>,
     pub badge: Badge,
     pub pin_rank: Option<usize>,

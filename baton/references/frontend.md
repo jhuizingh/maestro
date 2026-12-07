@@ -199,7 +199,10 @@ The command that reopens an agent session, from the agent seam ([`agent.md`](./a
 apply; a session outside every context resumes without one.
 
 `--format sh` (the default) prints one shell-quoted line, ready to type into a pane;
-`--format json` prints the agent seam's launch object, `{"argv": [...], "args": [...]}`.
+`--format json` prints the agent seam's launch object, `{"argv": [...], "args": [...], "prefix":
+[...]}`. Either way the command starts with baton's launch step, which writes the provisional
+session record before the agent starts ([state.md](./state.md), "launches/"): run it as it is, so a
+reopened agent that never starts still shows.
 
 ### `session-names`
 

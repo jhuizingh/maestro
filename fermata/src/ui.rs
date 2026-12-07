@@ -661,6 +661,9 @@ fn title_cell(t: &Task) -> String {
         return format!("{} — review status unknown: {why}", t.title);
     }
     let mut tail: Vec<String> = vec![];
+    if let Some(l) = &t.launch {
+        tail.push(l.text.clone());
+    }
     if let Some(st) = &t.state {
         tail.push(st.text.clone());
     }
@@ -673,6 +676,16 @@ fn title_cell(t: &Task) -> String {
     } else {
         format!("{} — {}", t.title, tail.join(" · "))
     }
+}
+
+/// A task's agent that hasn't started: where, what, and (not started) the way to its pane.
+fn launch_line(l: &crate::api::Launch) -> String {
+    let at = l.pane.clone().unwrap_or_default();
+    let open = match (l.state, &l.pane_id) {
+        (crate::api::LaunchState::Starting, _) | (_, None) => "",
+        _ => " — w: open the pane",
+    };
+    format!("{at} {}{open}", l.text).trim().to_string()
 }
 
 fn detail_lines(
@@ -786,6 +799,13 @@ fn detail_lines(
             None => format!("{} {}", s.pane, s.status),
         };
         l.push(kv("session", line, plain));
+    }
+    if let Some(x) = &t.launch {
+        let st = match x.state {
+            crate::api::LaunchState::Starting => theme::muted(),
+            _ => theme::badge(Badge::NeedsYou),
+        };
+        l.push(kv("session", launch_line(x), st));
     }
     if let Some(x) = t.ticket.as_ref() {
         for e in &x.extra_links {

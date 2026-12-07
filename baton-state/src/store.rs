@@ -323,8 +323,8 @@ impl Store {
         read::snapshots(&self.dir.join("sessions"))
     }
 
-    /// Delete a task's files after its worktree is removed: its sessions, its event log, then the
-    /// task file, each with its lock (state.md, "Removal"). Returns what was deleted.
+    /// Delete a task's files after its worktree is removed: its sessions and launch records, its
+    /// event log, then the task file, each with its lock (state.md, "Removal"). Returns what was deleted.
     pub fn remove_task(&self, leaf: &str) -> io::Result<Vec<PathBuf>> {
         let mut gone = Vec::new();
         for (path, s) in self.sessions() {
@@ -332,6 +332,7 @@ impl Store {
                 remove_with_lock(&path, &mut gone)?;
             }
         }
+        self.remove_launches(leaf, &mut gone)?;
         remove_with_lock(&self.log_path(Some(leaf)), &mut gone)?;
         remove_with_lock(&self.task_path(leaf), &mut gone)?;
         Ok(gone)
@@ -353,8 +354,9 @@ impl Store {
     }
 
     /// The pruning run at each home session start: home sessions that ended or died more than 7
-    /// days ago, worker sessions whose task file is already gone, and every file of an older
-    /// schema. Returns what was deleted.
+    /// days ago, worker sessions whose task file is already gone, launch records whose process is
+    /// gone and that are over a day old, and every file of an older schema. Returns what was
+    /// deleted.
     pub fn prune(&self, alive: impl Fn(i64) -> bool) -> io::Result<Vec<PathBuf>> {
         let now = (self.clock)();
         let mut gone = self.prune_older()?;
@@ -376,6 +378,7 @@ impl Store {
                 remove_with_lock(&path, &mut gone)?;
             }
         }
+        self.prune_launches(&alive, &mut gone)?;
         Ok(gone)
     }
 
@@ -444,7 +447,7 @@ fn file_name(path: &Path) -> String {
         .into_owned()
 }
 
-fn mkdirs(dir: &Path) -> io::Result<()> {
+pub(crate) fn mkdirs(dir: &Path) -> io::Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -452,7 +455,7 @@ fn mkdirs(dir: &Path) -> io::Result<()> {
 }
 
 /// The advisory lock beside `name`, held until the returned file is dropped.
-fn lock(dir: &Path, name: &str) -> io::Result<File> {
+pub(crate) fn lock(dir: &Path, name: &str) -> io::Result<File> {
     let f = OpenOptions::new()
         .read(true)
         .write(true)
@@ -465,7 +468,7 @@ fn lock(dir: &Path, name: &str) -> io::Result<File> {
 }
 
 /// Write `bytes` to a temporary dot file and rename it over `name`.
-fn replace(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn replace(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let rand = std::collections::hash_map::RandomState::new()
         .build_hasher()
         .finish();
@@ -486,7 +489,7 @@ fn replace(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
-fn remove_with_lock(path: &Path, gone: &mut Vec<PathBuf>) -> io::Result<()> {
+pub(crate) fn remove_with_lock(path: &Path, gone: &mut Vec<PathBuf>) -> io::Result<()> {
     match fs::remove_file(path) {
         Ok(()) => gone.push(path.to_path_buf()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}

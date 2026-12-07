@@ -223,12 +223,13 @@ pub fn apply(
     let opening = opens && matches!(d.ev, Ev::Prompt { .. }) && (fresh || reopened);
     let late_start = opens && matches!(d.ev, Ev::SessionStart { .. }) && !fresh;
     let start = (matches!(d.ev, Ev::SessionStart { .. }) && !late_start) || opening;
-    let (tmux, pid, branch) = if start || fresh {
+    let (tmux, pid, branch): (Option<Tmux>, Option<i64>, Option<String>) = if start || fresh {
         let dir = d.cwd.clone().unwrap_or_else(|| who.launch_dir.clone());
         (probe.tmux(), probe.agent_pid(), probe.branch(&dir))
     } else {
         (None, None, None)
     };
+    let seat = (tmux.as_ref().map(|t| t.pane_id.clone()), pid);
     if start {
         retire_seat(store, sid, tmux.as_ref(), pid, probe, &source)?;
     }
@@ -525,6 +526,9 @@ pub fn apply(
         }
         edit_session(s);
     })?;
+    if start {
+        take_launch(store, who, seat.0.as_deref(), seat.1)?;
+    }
 
     if let Some(leaf) = who.leaf.as_deref()
         && let Some(what) = activity
@@ -622,6 +626,21 @@ fn retire_seat(
             other.append(&ev)?;
         }
     }
+    Ok(())
+}
+
+/// The session's file is written: remove the launch record it takes over (state.md,
+/// "launches/"). Its seat's in every context; else this task's, launched in the same directory.
+fn take_launch(store: &Store, who: &Who, pane: Option<&str>, pid: Option<i64>) -> io::Result<()> {
+    let root = store.dir().parent().map(PathBuf::from);
+    for name in root.as_deref().map(read::contexts).unwrap_or_default() {
+        if name != store.context()
+            && let Ok(other) = Store::new(root.as_deref().unwrap(), &name)
+        {
+            other.take_launch(pane, pid, None, "")?;
+        }
+    }
+    store.take_launch(pane, pid, who.leaf.as_deref(), &who.launch_dir)?;
     Ok(())
 }
 
@@ -974,6 +993,46 @@ mod tests {
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         v
+    }
+
+    #[test]
+    fn session_start_takes_over_the_launch_record() {
+        let w = world("launch");
+        let launch = |ctx: &str, leaf: &str, pane: &str, dir: &str| {
+            let mut l = baton_state::Launch::new(ctx, "2026-12-03T17:59:50Z");
+            l.leaf = Some(leaf.into());
+            l.launch_dir = dir.into();
+            l.tmux = Some(Tmux {
+                session: "w".into(),
+                window: "1".into(),
+                pane: "0".into(),
+                pane_id: pane.into(),
+                extra: Default::default(),
+            });
+            w.store(ctx).write_launch(l).unwrap();
+        };
+        let names = |ctx: &str| -> Vec<String> {
+            w.store(ctx)
+                .launches()
+                .into_iter()
+                .map(|(_, l)| l.unwrap().leaf.unwrap())
+                .collect()
+        };
+        launch("jbh", "jbh-1", "%3", "/wt/jbh-1");
+        launch("work", "wk-1", "%3", "/w/wk-1");
+        launch("jbh", "jbh-2", "%7", "/wt/jbh-2");
+        w.fire(&worker(), ev("SessionStart", json!({"source": "startup"})));
+        assert_eq!(w.session("jbh", "s1").tmux.unwrap().pane_id, "%3");
+        assert_eq!(names("jbh"), ["jbh-2"], "pane %3's record taken over");
+        assert!(
+            names("work").is_empty(),
+            "a pane holds one launch, in any context"
+        );
+
+        // Nothing in the seat: the task's own record, launched in the same directory.
+        launch("jbh", "jbh-1", "%9", "/wt/jbh-1");
+        w.fire(&worker(), ev("SessionStart", json!({"source": "resume"})));
+        assert_eq!(names("jbh"), ["jbh-2"]);
     }
 
     #[test]

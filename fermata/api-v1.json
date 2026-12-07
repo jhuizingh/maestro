@@ -199,6 +199,14 @@
           "x"
         ],
         "last_change": "2026-01-02T03:04:05Z",
+        "launch": {
+          "agent": "claude-code",
+          "launched_at": "2026-01-02T03:04:05Z",
+          "pane": "main:1.2",
+          "pane_id": "%3",
+          "state": "not-started",
+          "text": "agent didn't start (trust prompt? crash?)"
+        },
         "mine": true,
         "needs_you": true,
         "observed": {
@@ -334,6 +342,7 @@
       "dialog": "permission",
       "kind": "session",
       "pane": "main:1.0",
+      "pane_id": "%3",
       "reason": "why",
       "session_id": "s-1"
     },
@@ -378,6 +387,14 @@
         "x"
       ],
       "last_change": "2026-01-02T03:04:05Z",
+      "launch": {
+        "agent": "claude-code",
+        "launched_at": "2026-01-02T03:04:05Z",
+        "pane": "main:1.2",
+        "pane_id": "%3",
+        "state": "not-started",
+        "text": "agent didn't start (trust prompt? crash?)"
+      },
       "mine": true,
       "needs_you": true,
       "observed": {
@@ -531,7 +548,11 @@
     "error": {
       "code": "needs_confirm",
       "confirm": "abc",
-      "message": "close it?"
+      "message": "close it?",
+      "pane": {
+        "id": "%3",
+        "label": "main:1.2"
+      }
     }
   },
   "event": {
@@ -623,6 +644,11 @@
       "tool",
       "tool-result"
     ],
+    "launch state": [
+      "starting",
+      "not-started",
+      "failed"
+    ],
     "phase": [
       "empty",
       "preview",
@@ -631,7 +657,8 @@
     "route kind": [
       "session",
       "orchestrator",
-      "note"
+      "note",
+      "launch"
     ]
   }
 }

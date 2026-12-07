@@ -27,6 +27,7 @@ works whatever tracker, forge and agent produced the state.
           context.json               the context: who you are, counts, the active tasks
           tasks/<leaf>.json          each active task: tracker record, questions, branches, local work
           sessions/<session>.json    each session: home (no leaf) or worker (leaf)
+          launches/<leaf>_<seat>.json  each agent launched whose hook hasn't run yet
           events/<leaf>.jsonl        append-only history of a task
           events/_home.jsonl         append-only history of the home sessions
                                              ▼
@@ -55,6 +56,7 @@ filled in yet is `null` ("never observed", below).
 | the task's branches from the registry, and each change request's observed state and checks | full transcripts: they stay in the agent's own store (an optional pointer is allowed, below) |
 | the context's summary: who you are, the counts, the list of active tasks | configuration: that is `context.yaml` |
 | which sessions are running here, where (pane, process), and what each is doing | other machines' sessions |
+| which agents were launched here and haven't reached their first hook yet | |
 | the last prompt, last message, last tool, open question or permission | |
 | the derived workflow state and the dated inputs it came from | |
 | history of turns, questions, workers and transitions | |
@@ -187,6 +189,7 @@ one wrote a field. The owners:
 | **tracker** | the parts copied from the tracker and the forge, and `context.json` | whatever read or wrote the tracker or the forge: `baton-hook state observe` (from `tracker.sh`, after every write verb), `state.sh refresh`, `baton-hook state write --tracker` (from `baton:start` and `baton:resume`), and the `baton-state` library's `Store` for any other baton writer |
 | **hook** | what a session is doing | `baton-hook <agent> event` |
 | **skill** | the lifecycle facts baton's skills observed | `baton-hook state write` |
+| **launch** | the launch records (`launches/`), until the agent's hook takes one over | `baton-hook launch`, run by the launch step; the hook removes it |
 | **derive** | the workflow state | the workflow derivation, from either of the last two |
 
 ## `context.json`
@@ -510,6 +513,76 @@ A session whose `tmux.pane_id` is reused by a new session is **replaced**: the w
 older file's `status` to `ended` (with `ended_at`) when the new one starts in the same pane or
 process.
 
+## `launches/<leaf>_<seat>.json`
+
+A **provisional session record**: an agent baton launched whose own hook hasn't run yet. Only the
+agent's session-start hook writes a session file, so without this an agent that never gets that
+far (waiting at a folder-trust prompt, crashed on launch, its binary missing) has a pane and no
+record joining it to its task, and a reader can't tell the task's session from no session at all.
+
+baton's launch step writes it in the pane, just before it `exec`s the agent (`references/agent.md`,
+"`--dir`"), so it exists before the agent starts and its `pid` is the agent's. The agent's
+session-start hook takes it over: it writes the real `sessions/<session_id>.json`, then removes
+the launch record, so afterwards there is exactly one file for that pane.
+
+```json
+{
+  "schema": 2,
+  "context": "work",
+  "role": "worker",
+  "leaf": "wk-12.3",
+  "agent": "claude-code",
+  "launch_dir": "/home/sam/code/widgets-worktrees/wk-12.3-export-csv",
+  "tmux": {"session": "wk-12.3", "window": "0", "pane": "0", "pane_id": "%17"},
+  "pid": 41234,
+  "launched_at": "2026-12-03T18:10:01Z",
+  "status": "launching",
+  "updated_at": "2026-12-03T18:10:01Z"
+}
+```
+
+| field | type | meaning |
+|---|---|---|
+| `schema` | `2` | |
+| `context` | string | |
+| `role` | `home` \| `worker` | as in a session file, worked out from the launch directory the same way |
+| `leaf` | string \| null | the task a worker is launched for (null for home), from the identity carrier |
+| `agent` | string | the `agent.type` launched |
+| `launch_dir` | string | the directory it was launched in (`BATON_SESSION_DIR`) |
+| `tmux` | object \| null | the pane it was launched in, as in a session file. Null outside tmux |
+| `pid` | integer \| null | the launched process, which becomes the agent |
+| `launched_at`, `updated_at` | time | |
+| `status` | `launching` | always: a record that is no longer launching is gone |
+
+**It has no `session_id`**, since the agent hasn't made one yet, and it lives in its own directory,
+so a reader that only knows `sessions/` never sees it. The file name is
+`encode(leaf)` (`_home` for a home session), `_`, then the seat: `encode(pane_id)`, or `pid<N>`
+outside tmux. Names are not parsed; the content is authoritative.
+
+**One per seat.** A launch in a pane replaces any earlier record in that pane, in every context,
+as a new session replaces an old one in the same pane. All launch-record writes in a context take
+one lock, `launches/.launches.lock`, and each record is written whole, by rename.
+
+**Take-over.** At session start (for kiro, the prompt that opens the session) the hook, after
+writing its session file, removes the records in its seat: the same `pane_id`, else, outside tmux,
+the same `pid`, in every context. If none is in its seat, it removes the record for its own task
+(or home) launched in its own launch directory.
+
+**What a reader makes of it** is worked out when reading; nothing writes a failure later:
+
+| state | when | show |
+|---|---|---|
+| `starting` | under 90 s since `launched_at`, `pid` alive | starting… |
+| `not-started` | older, `pid` alive | the agent didn't start (a trust prompt? a hang?), with the pane to open |
+| `failed` | `pid` set and not alive, or the pane is gone | the launch failed |
+
+A live session for the task (or in the same pane) wins over a launch record. A reader **never types
+into a pane whose record is launching**: an agent at a trust prompt takes the keys, and Enter
+picks its default, "No, exit". Input meant for such a task is not sent to another session without
+the user saying so. `baton_state::Launch::state` is the derivation, for Rust readers.
+
+Added within schema 2: a reader that predates it doesn't list `launches/` and is unaffected.
+
 ## `events/<leaf>.jsonl` and `events/_home.jsonl`
 
 What a reader shows as history: turns, questions, workers, lifecycle steps and workflow
@@ -554,7 +627,7 @@ kilobytes.
 ## Removal
 
 - **A task's files go when its worktree goes.** `baton:cleanup-worktrees`, after removing the
-  worktree, deletes in this order: the task's session files, `events/<leaf>.jsonl`, then
+  worktree, deletes in this order: the task's session files and launch records, `events/<leaf>.jsonl`, then
   `tasks/<leaf>.json`. Its locks (`.<name>.lock`) go with them. If the task is still active (left
   open on purpose, say), the next write of its tracker parts makes a new task file for it, with no local work.
 - **A task that stops being active** (closed, or no longer meeting the rule above) and has no local
@@ -565,6 +638,8 @@ kilobytes.
   home session older than **7 days** is deleted.
 - **Worker session files** whose task file is already gone (a crash between deletes) are deleted
   by the same pruning.
+- **Launch records** whose process is gone (or was never known) and that are over **24 hours**
+  old are deleted by the same pruning.
 - **Files from an older schema** are deleted by the same pruning.
 - Nothing else deletes from the directory. Removing a whole `contexts/<context>/` by hand is safe:
   it means "nothing known", and writers recreate it on their next write.
@@ -573,8 +648,8 @@ kilobytes.
 
 A reader:
 
-1. Lists `contexts/*/` and, in each, reads `context.json`, then `tasks/`, `sessions/` and
-   `events/`, skipping names that start with `.`.
+1. Lists `contexts/*/` and, in each, reads `context.json`, then `tasks/`, `sessions/`,
+   `launches/` and `events/`, skipping names that start with `.`.
 2. Parses each snapshot, skipping (and reporting once) a file with a newer `schema` or one that
    doesn't parse, and skipping silently one with an older `schema`.
 3. Joins sessions to tasks by `leaf`. Everything it shows about a task is in its task file: there
@@ -674,7 +749,7 @@ the rest is shared:
 
 | neutral event | session | task (worker) | event line |
 |---|---|---|---|
-| session start | seat (`pid`, `tmux`, `branch`), `idle`; older sessions in the same seat ended | created if missing, from the identity carrier | `session-start` (not on compaction) |
+| session start | seat (`pid`, `tmux`, `branch`), `idle`; older sessions in the same seat ended; then the launch record it takes over removed | created if missing, from the identity carrier | `session-start` (not on compaction) |
 | prompt | `working`, `last_prompt`, `turn_started_at`; `declared_state` null | `last_prompt` | `prompt`; `from: agent` for prompts the agent injected itself |
 | tool call | `last_tool`, `tool_calls`; `working`, unless a sub-agent made the call or a dialog opened under 2 s ago is still up | `last_tool` | — |
 | dialog tool (`AskUserQuestion`, `ExitPlanMode`) | `needs_input`, `waiting` | | `question`, one per question |
@@ -691,6 +766,14 @@ and task a session belongs to is worked out once, at session start, from its lau
 matched only by a `default: true` context is outside every context and gets no state. A
 sub-agent's description travels from the call that starts it to its `SubagentStart` through
 `baton/hook/workers/`.
+
+**The launch step.** `hooks/run launch --agent A --dir D -- <command…>` is at the front of every
+`agent.sh launch-argv`/`resume-argv` argv given `--dir`. It runs `baton-hook launch --agent A --dir
+D --pid $$`, which works out the context and task from `D` as a session's hook would
+(`resolve-context.sh` and the identity carrier; nothing for a directory outside every context),
+reads the pane from `$TMUX_PANE`, and writes the launch record; then the shim `exec`s the command,
+so the agent keeps the pid. Whatever `baton-hook` does (missing, too old to know `launch`, failing),
+the command runs.
 
 **Lifecycle skills.** Each calls `hooks/run state …`, which skips silently when the binary is
 missing, and treats a failure as non-fatal:
