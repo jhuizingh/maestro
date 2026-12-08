@@ -553,7 +553,7 @@ jobs:
           echo "Version bumped: $BASE_VERSION → $HEAD_VERSION ✓"
 
   # Decides which of the slow jobs a PR needs. A docs-only PR has nothing to compile or test, and
-  # the Rust builds take minutes (macOS alone ~3). The gate is a job-level `if:` rather than
+  # the Rust build takes minutes. The gate is a job-level `if:` rather than
   # `on.pull_request.paths`, so a skipped job still reports (as skipped, which counts as passing)
   # instead of leaving a check pending forever. Pushes to main and manual runs always run
   # everything. Only jobs that are slow AND read a well-bounded set of files are gated; the
@@ -600,15 +600,13 @@ jobs:
           _gate baton "baton files" '^baton/'
 
   rust:
-    name: Rust workspace (fermata, baton-hook; ${{ matrix.os }})
+    name: Rust workspace (fermata, baton-hook)
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        # macOS too: fermata's day-to-day users run it there, and tmux/ps behaviour differs.
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    # Ubuntu only. A macOS leg used to run too, but macOS runners often waited on capacity (and
+    # once failed with no log), while the tests use fakes for ps and tmux, so it mostly re-ran
+    # these same tests. macOS is covered by local runs on the Mac, where fermata is used.
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
