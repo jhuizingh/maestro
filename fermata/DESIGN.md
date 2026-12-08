@@ -158,12 +158,23 @@ always starts on mine.
   `u`; see "Mine or everyone"): priority marker, state badge
   (needs you / review requested / review ? / overdue / worker running / interactive / waiting on CI / ready to merge / parked),
   task id, title (plus "waiting on X until D" on a parked or overdue row), ticket, PR number with
-  check summary, checklist progress, and age of the last change.
+  check summary, parent (the parent task's id and title, from the task file's
+  `tracker.ancestors`), checklist progress, and age of the last change. The parent column sits
+  after PR so the sort letters stay where they were (`P`R keeps `p`; parent takes `r`).
   - Sort order (within each context's block in all-contexts mode): reviews of other people's PRs that are waiting on you (or whose state is unknown), then needs-you in a
     pinned stream (by pin order), then any other needs-you, then overdue parked tasks, then the
     rest of the pinned streams, then everything else by most recent change.
 - **Task detail** (Enter on a task).
   - Header: ticket (key, title, status), epic, PR (state, review decision, checks).
+    Two trails sit under the title when there is something to show:
+    - `local`: the task's tree in the tracker, root first and ending at the task
+      (`wk-40 Billing exports › wk-41 Retry exports › wk-41.1`), from `tracker.ancestors`. An
+      ancestor baton could not read shows `(not read)`, and a walk cut short (a loop, or deeper
+      than 16) starts with `…`.
+    - `remote`: the ticket's chain in its own tracker, root first, from the adapter's
+      `TicketInfo.ancestors`, ending at the ticket; `· inherited from <id>` when the ref the key
+      came from is an ancestor's (`tracker.remote.from`). Local and remote never mix: the remote
+      tracker never sees the local tasks split under its ticket.
   - Keys: `o` ticket, `e` epic, `p` PR, `c` failing or latest CI run, `w` go to the task's session,
     `W` open the worktree in a new tmux window.
   - `w` (also on the Tasks and Decisions lists) switches the client to the pane an answer to the
@@ -250,7 +261,9 @@ ticket or epic panel; everything else still works.
 ```yaml
 # <workspace>/fermata.yaml
 ticket:
-  key_from: label                         # "label": the first label matching `pattern`
+  key_from: label                         # "label": the first label matching `pattern`;
+                                          # "remote": `pattern` on the task's external ref (its own
+                                          # or inherited, baton's `tracker.remote.ref`), else labels
   pattern: '^jira-([A-Z]+-[0-9]+)$'       # capture group 1 is the key
   url: 'https://example.atlassian.net/browse/{key}'
   info: ['./fermata/ticket-info.sh', '{key}']   # run from the workspace dir; prints TicketInfo JSON
@@ -276,11 +289,15 @@ priorities:                               # pinned streams, top first; editable 
   "assignee": "…",
   "url": "https://…/browse/ABC-110",
   "epic": { "key": "ABC-100", "title": "…", "url": "https://…/browse/ABC-100" },
+  "ancestors": [ { "key": "ABC-100", "title": "…", "type": "epic", "url": "https://…/browse/ABC-100" } ],
   "extra_links": [ { "label": "Design doc", "url": "https://…" } ]
 }
 ```
 
 - Every field except `key` is optional. Unknown fields are ignored.
+- `ancestors` is the ticket's chain in its own tracker, nearest first (story, epic, …), shown as
+  the detail's `remote` trail. An entry without `url` gets the `url` template's. `epic` stays: it
+  is what `e` opens and what an `epic:` pin matches.
 - Output is cached per key for `ttl`; `r` in the detail view forces a refresh. A failure keeps
   the last good output on screen, marked stale (see "Failures, staleness and logging").
 - The adapter script is owned by the context. In a JIRA-backed context it is the only code that touches the
@@ -1383,7 +1400,7 @@ uses white, black or yellow for text that is not on a fixed background.
 |---|---|---|
 | id | magenta | task/bead ids and ticket and epic keys |
 | pr | blue | PR numbers (`#42`) |
-| accent | cyan | active tab, focused border, input prompt, timeline source |
+| accent | cyan | active tab, focused border, input prompt, timeline source, a Sessions row's index key (bold, so it reads as a key to press) |
 | dim | dark gray | labels, ages, timestamps, keys line |
 | selected | dark gray background | the cursor row |
 | badges | as listed under "Badges" | state badges |

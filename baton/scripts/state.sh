@@ -219,11 +219,35 @@ _task() {
     '{leaf: $l, get: $g, decisions: $d, branches: $b, changes: $c} + (if $r == null then {} else {review: $r} end)'
 }
 
+# _above <starts file> <known file>: the tasks above <starts> (a JSON array of task objects) that
+# neither they nor <known> (another) hold, read one `get` each, as a JSON array: what the writer needs to walk each task's
+# ancestors (state.md, "tracker"). An unreadable one is left out, which ends that walk there.
+_above() {
+  local starts="$1" known="$2" extra='[]' tried='[]' miss id g round
+  for round in $(seq 1 16); do
+    miss="$(jq -rn --slurpfile s "$starts" --slurpfile k "$known" --argjson x "$extra" --argjson t "$tried" '
+      ($s[0]) as $s | (($k[0] + $s + $x) | map(select(type == "object" and (.id | type) == "string")) | map({key: .id, value: .}) | from_entries) as $m
+      | [ $s[] | select(type == "object") | {p: .parent, n: 0}
+          | until(.p == null or .p == "" or $m[.p] == null or .n > 16; {p: $m[.p].parent, n: (.n + 1)})
+          | .p | select(. != null and . != "" and $m[.] == null and ($t | index(.) | not)) ] | unique | .[]')" || break
+    [ -n "$miss" ] || break
+    while IFS= read -r id; do
+      tried="$(jq -c --arg i "$id" '. + [$i]' <<<"$tried")"
+      g="$(_T get "$id")" || continue
+      jq -e 'type == "object"' >/dev/null 2>&1 <<<"$g" || continue
+      extra="$(jq -c --argjson g "$g" --arg i "$id" '. + [$g + {id: $i}]' <<<"$extra")"
+    done <<<"$miss"
+  done
+  printf '%s' "$extra"
+}
+
 # --- one task ---------------------------------------------------------------------------------
 if [ -n "$TASK" ]; then
   ENTRY="$(_task "$TASK")" || _die "could not assemble $TASK"
   [ "$(jq -r '.get == null' <<<"$ENTRY")" = false ] || _die "task $TASK could not be read"
-  jq -c '{tasks: [.]}' <<<"$ENTRY" >"$TMPD/bundle"
+  jq -c '[.get]' <<<"$ENTRY" >"$TMPD/starts"; echo '[]' >"$TMPD/known"
+  ABOVE="$(_above "$TMPD/starts" "$TMPD/known")" || ABOVE='[]'
+  jq -c --argjson a "$ABOVE" '{tasks: [.], ancestors: $a}' <<<"$ENTRY" >"$TMPD/bundle"
   OUT="$(_W --task "$TASK" <"$TMPD/bundle")" || _die "the state write failed: $OUT"
   printf '%s\n' "$OUT"
   exit 0
@@ -248,8 +272,10 @@ while IFS= read -r LEAF; do
   _task "$LEAF" "$GET" >>"$TMPD/tasks" || echo "state: could not read $LEAF; it keeps what it had" >&2
 done < <(jq -r '.fetch[]' <<<"$PLAN")
 
-jq -cs --slurpfile list "$TMPD/list" --arg who "$WHO" '
-  {list: $list[0], tasks: .} + (if $who == "" then {} else {whoami: ($who | fromjson)} end)' \
+jq -cs 'map(.get)' "$TMPD/tasks" >"$TMPD/starts"
+ABOVE="$(_above "$TMPD/starts" "$TMPD/list")" || ABOVE='[]'
+jq -cs --slurpfile list "$TMPD/list" --arg who "$WHO" --argjson above "$ABOVE" '
+  {list: $list[0], tasks: ., ancestors: $above} + (if $who == "" then {} else {whoami: ($who | fromjson)} end)' \
   "$TMPD/tasks" >"$TMPD/bundle" || _die "could not assemble the refresh"
 OUT="$(_W <"$TMPD/bundle")" || _die "the state write failed: $OUT"
 printf '%s\n' "$OUT"

@@ -159,6 +159,16 @@
     ],
     "tasks": [
       {
+        "ancestors": [
+          {
+            "external_ref": "jira-K-0",
+            "id": "work-0",
+            "status": "open",
+            "title": "Epic",
+            "type": "epic"
+          }
+        ],
+        "ancestors_truncated": false,
         "assignee": "me",
         "badge": "needs-you",
         "badge_text": "needs you",
@@ -257,6 +267,10 @@
           "status_line": "half way"
         },
         "rank": 0,
+        "remote": {
+          "from": null,
+          "ref": "jira-K-1"
+        },
         "review_stale": {
           "as_of": "2026-01-02T03:04:05Z",
           "error": "timed out"
@@ -276,6 +290,14 @@
           "why": "why"
         },
         "ticket": {
+          "ancestors": [
+            {
+              "key": "K-0",
+              "title": "Epic",
+              "type": "epic",
+              "url": "https://example.com/K-0"
+            }
+          ],
           "assignee": "me",
           "epic": {
             "key": "K-0",
@@ -347,6 +369,16 @@
       "session_id": "s-1"
     },
     "task": {
+      "ancestors": [
+        {
+          "external_ref": "jira-K-0",
+          "id": "work-0",
+          "status": "open",
+          "title": "Epic",
+          "type": "epic"
+        }
+      ],
+      "ancestors_truncated": false,
       "assignee": "me",
       "badge": "needs-you",
       "badge_text": "needs you",
@@ -445,6 +477,10 @@
         "status_line": "half way"
       },
       "rank": 0,
+      "remote": {
+        "from": null,
+        "ref": "jira-K-1"
+      },
       "review_stale": {
         "as_of": "2026-01-02T03:04:05Z",
         "error": "timed out"
@@ -464,6 +500,14 @@
         "why": "why"
       },
       "ticket": {
+        "ancestors": [
+          {
+            "key": "K-0",
+            "title": "Epic",
+            "type": "epic",
+            "url": "https://example.com/K-0"
+          }
+        ],
         "assignee": "me",
         "epic": {
           "key": "K-0",

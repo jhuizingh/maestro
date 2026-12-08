@@ -601,6 +601,7 @@ fn draw_tasks(f: &mut Frame, app: &App, area: Rect) {
             Cell::from(Line::from(m.spans(&title_cell(t), Style::default()))),
             Cell::from(t.ticket_key.clone().unwrap_or_default()).style(theme::id()),
             Cell::from(Line::from(m.spans(&pr_cell(t), Style::default()))),
+            Cell::from(parent_cell(t)).style(theme::muted()),
             Cell::from(check),
             Cell::from(age(t.last_change.as_deref())),
         ])
@@ -615,7 +616,7 @@ fn draw_tasks(f: &mut Frame, app: &App, area: Rect) {
                     c,
                     &task_counts(b, app.hidden(Some(c)), app.backlog(Some(c))),
                 ),
-                8,
+                9,
                 3,
             )
         },
@@ -629,12 +630,15 @@ fn draw_tasks(f: &mut Frame, app: &App, area: Rect) {
         Constraint::Min(20),
         Constraint::Length(11),
         Constraint::Length(20),
+        Constraint::Length(24),
         Constraint::Length(6),
         Constraint::Length(4),
     ];
     let header = sort_header(
         app,
-        &["", "state", "task", "title", "ticket", "PR", "list", "age"],
+        &[
+            "", "state", "task", "title", "ticket", "PR", "parent", "list", "age",
+        ],
     );
     let name = sorted(app, View::Tasks, format!("Tasks · {}", scope_label(app)));
     let title = if app.tasks().is_empty() && !app.snap.loading {
@@ -678,6 +682,71 @@ fn title_cell(t: &Task) -> String {
     }
 }
 
+/// The Tasks list's parent cell: the parent's id and title.
+fn parent_cell(t: &Task) -> String {
+    match t.ancestors.first() {
+        Some(a) => match &a.title {
+            Some(title) => format!("{} {title}", a.id),
+            None => a.id.clone(),
+        },
+        None => t.parent.clone().unwrap_or_default(),
+    }
+}
+
+/// The local tree above a task, root first, ending at the task: `a Title › b Title › leaf`.
+fn local_trail(t: &Task) -> Option<String> {
+    if t.ancestors.is_empty() {
+        return None;
+    }
+    let mut parts: Vec<String> = t
+        .ancestors
+        .iter()
+        .rev()
+        .map(|a| match &a.title {
+            Some(title) => format!("{} {title}", a.id),
+            None => format!("{} (not read)", a.id),
+        })
+        .collect();
+    if t.ancestors_truncated {
+        parts.insert(0, "…".into());
+    }
+    parts.push(t.id.clone());
+    Some(parts.join(" › "))
+}
+
+/// The ticket's chain in its own tracker, root first, and where the ref came from.
+fn remote_trail(t: &Task) -> Option<String> {
+    let r = t.remote.as_ref()?;
+    let tk = t.ticket.as_ref();
+    let mut parts: Vec<String> = tk
+        .map(|i| {
+            i.ancestors
+                .iter()
+                .rev()
+                .map(|a| {
+                    let kind = a
+                        .kind
+                        .as_deref()
+                        .map(|k| format!(" ({k})"))
+                        .unwrap_or_default();
+                    format!("{} {}{kind}", a.key, a.title.clone().unwrap_or_default())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    parts.push(match (&t.ticket_key, tk) {
+        (Some(k), Some(i)) => format!("{k} {}", i.title.clone().unwrap_or_default()),
+        (Some(k), None) => k.clone(),
+        (None, _) => r.reference.clone(),
+    });
+    let from = r
+        .from
+        .as_deref()
+        .map(|f| format!("  · inherited from {f}"))
+        .unwrap_or_default();
+    Some(format!("{}{from}", parts.join(" › ").trim_end()))
+}
+
 /// A task's agent that hasn't started: where, what, and (not started) the way to its pane.
 fn launch_line(l: &crate::api::Launch) -> String {
     let at = l.pane.clone().unwrap_or_default();
@@ -719,6 +788,12 @@ fn detail_lines(
         ),
     ]));
     l.push(Line::from(m.spans(&t.title, plain)));
+    if let Some(trail) = local_trail(t) {
+        l.push(kv("local", trail, plain));
+    }
+    if let Some(trail) = remote_trail(t) {
+        l.push(kv("remote", trail, plain));
+    }
     l.push(kv("read", read_ages(&t.observed), theme::muted()));
     if let Some(st) = &t.state {
         let mut v = st.text.clone();
@@ -1146,7 +1221,8 @@ fn draw_sessions(f: &mut Frame, app: &App, area: Rect) {
             });
         let i = shown.iter().position(|x| std::ptr::eq(*x, s));
         Row::new(vec![
-            Cell::from(i.map(crate::app::index_label).unwrap_or_default()).style(theme::dim()),
+            Cell::from(i.map(crate::app::index_label).unwrap_or_default())
+                .style(theme::index_key()),
             Cell::from(if s.closed {
                 "closed".into()
             } else {
@@ -1497,7 +1573,7 @@ mod tests {
         app.m.tasks = vec![jt("ctx-1"), jt("ctx-2")];
         app.load();
         app.tsort = Some(crate::sort::Sort {
-            col: 6,
+            col: 7,
             desc: false,
         });
         let s = screen(&mut app, 120);

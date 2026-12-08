@@ -92,10 +92,11 @@ case "$cmd" in
     ;;
   create)
     title="${1:-}"; shift || true
-    desc=""; parent=""; labels=""; prio=2
+    desc=""; parent=""; labels=""; prio=2; xref=""
     while [ $# -gt 0 ]; do
       case "$1" in
         --json) shift ;;
+        --external-ref) xref="${2:-}"; shift 2 ;;
         -d)        desc="${2:-}";   shift 2 ;;
         --parent)  parent="${2:-}"; shift 2 ;;
         --labels)  labels="${2:-}"; shift 2 ;;
@@ -106,8 +107,8 @@ case "$cmd" in
     n=$(( $(find "$DB" -maxdepth 1 -name '*.json' | wc -l) + 1 ))
     id="stub-$n"
     jq -n --arg id "$id" --arg t "$title" --arg d "$desc" --arg p "$parent" \
-          --arg l "$labels" --argjson pr "$prio" \
-      '{id:$id, title:$t, description:$d, acceptance_criteria:"", notes:"",
+          --arg l "$labels" --argjson pr "$prio" --arg x "$xref" \
+      '{id:$id, title:$t, description:$d, acceptance_criteria:"", notes:"", external_ref:$x,
         status:"open", priority:$pr, issue_type:"task",
         labels:(if $l == "" then [] else ($l|split(",")) end),
         parent:(if $p == "" then null else $p end),
@@ -123,6 +124,7 @@ case "$cmd" in
         --status)   jq -c --arg v "${2:-}" '.status=$v'   "$DB/$id.json" >"$DB/$id.t" && mv "$DB/$id.t" "$DB/$id.json"; shift 2 ;;
         --priority) jq -c --arg v "${2:-}" '.priority=(($v|tonumber?) // $v)' "$DB/$id.json" >"$DB/$id.t" && mv "$DB/$id.t" "$DB/$id.json"; shift 2 ;;
         --title)    jq -c --arg v "${2:-}" '.title=$v'       "$DB/$id.json" >"$DB/$id.t" && mv "$DB/$id.t" "$DB/$id.json"; shift 2 ;;
+        --external-ref) jq -c --arg v "${2:-}" '.external_ref=$v' "$DB/$id.json" >"$DB/$id.t" && mv "$DB/$id.t" "$DB/$id.json"; shift 2 ;;
         -d|--description)
                     jq -c --arg v "${2:-}" '.description=$v' "$DB/$id.json" >"$DB/$id.t" && mv "$DB/$id.t" "$DB/$id.json"; shift 2 ;;
         --claim)    jq -c '.status="in_progress" | .assignee="stub"' "$DB/$id.json" >"$DB/$id.t" && mv "$DB/$id.t" "$DB/$id.json"; shift ;;
@@ -674,7 +676,18 @@ _eq "--description and --description-file together is a usage error" \
 _eq "…and none of the refusals touched the task" \
     "$(_t get "$NEW" | jq -r '[.title, .description] | join("|")')" "both at once|both at once body"
 _eq "capabilities names the fields update can change — a caller checks it before relying on one" \
-    "$(_t capabilities | jq -r '.update_fields | join(",")')" "status,priority,title,description"
+    "$(_t capabilities | jq -r '.update_fields | join(",")')" "status,priority,title,description,external_ref"
+
+# EXTERNAL REF: the task's id in an outside tracker that is the official record (jbh-py07). An
+# empty value from bd is "none", so `get` never shows "" where a caller tests for null.
+_eq "a task created without --external-ref has external_ref null" "$(_t get "$NEW" | jq -c .external_ref)" "null"
+XR="$(_t create "tracks a remote ticket" --external-ref "jira-ABC-110")"
+_eq "create --external-ref is stored and read back" "$(_t get "$XR" | jq -r .external_ref)" "jira-ABC-110"
+_t update "$XR" --external-ref "jira-ABC-111"
+_eq "update --external-ref replaces it" "$(_t get "$XR" | jq -r .external_ref)" "jira-ABC-111"
+_t update "$XR" --external-ref ""
+_eq "update --external-ref '' clears it to null" "$(_t get "$XR" | jq -c .external_ref)" "null"
+_eq "list carries external_ref too" "$(_t update "$XR" --external-ref "jira-ABC-112"; _t list | jq -r --arg id "$XR" '.[] | select(.id == $id) | .external_ref')" "jira-ABC-112"
 
 # `--label` needs `--all` in bd to reach past the default status filter. baton:whereami counts
 # ready-for-worktree-delete across CLOSED beads, which is most of them — without --all it reports

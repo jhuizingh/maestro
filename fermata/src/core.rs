@@ -90,6 +90,9 @@ pub fn task_of(f: &baton_state::Task) -> Task {
         assignee: t.assignee.clone(),
         labels: t.labels.clone(),
         parent: t.parent.clone(),
+        ancestors: t.ancestors.clone(),
+        ancestors_truncated: t.ancestors_truncated,
+        remote: t.remote.clone(),
         created_at: t.created_at.clone(),
         updated_at: t.updated_at.clone(),
         state: t
@@ -583,7 +586,8 @@ impl Loader {
         let branches = branches_of(f);
         let ad = c.adapter.as_ref();
         let tcfg = ad.and_then(|a| a.ticket.as_ref());
-        let ticket_key = tcfg.and_then(|t| adapter::ticket_key(t, &task.labels));
+        let remote = task.remote.as_ref().map(|r| r.reference.as_str());
+        let ticket_key = tcfg.and_then(|t| adapter::ticket_key(t, &task.labels, remote));
         let ticket_url = match (tcfg, &ticket_key) {
             (Some(t), Some(k)) => adapter::ticket_url(t, k),
             _ => None,
@@ -600,6 +604,9 @@ impl Loader {
                         && ep.url.is_none()
                     {
                         ep.url = adapter::ticket_url(t, &ep.key);
+                    }
+                    for a in info.ancestors.iter_mut().filter(|a| a.url.is_none()) {
+                        a.url = adapter::ticket_url(t, &a.key);
                     }
                 }
                 l
@@ -1264,6 +1271,11 @@ pub mod tests {
             "title": "Export the report as CSV", "description": "d", "acceptance_criteria": "a",
             "notes": "n", "status": "in_progress", "priority": 2, "type": "task",
             "assignee": "Sam Lee", "parent": "wk-12", "labels": ["needs-decision", "pr-review"],
+            "external_ref": null,
+            "ancestors": [{"id": "wk-12", "title": "Exports", "type": "epic", "status": "open",
+                           "external_ref": "jira-ABC-100"}],
+            "ancestors_truncated": true,
+            "remote": {"ref": "jira-ABC-100", "from": "wk-12"},
             "state": {"state": "waiting-on-me", "on": null, "until": null, "why": "Which?",
                       "next": null, "by": "Sam Lee", "at": "2026-12-03T20:10:00Z"},
             "created_at": "2026-12-01T09:00:00Z", "updated_at": "2026-12-03T20:10:00Z",
@@ -1439,6 +1451,17 @@ pub mod tests {
             ("/priority", "/tracker/priority"),
             ("/labels", "/tracker/labels"),
             ("/parent", "/tracker/parent"),
+            ("/ancestors/0/id", "/tracker/ancestors/0/id"),
+            ("/ancestors/0/title", "/tracker/ancestors/0/title"),
+            ("/ancestors/0/type", "/tracker/ancestors/0/type"),
+            ("/ancestors/0/status", "/tracker/ancestors/0/status"),
+            (
+                "/ancestors/0/external_ref",
+                "/tracker/ancestors/0/external_ref",
+            ),
+            ("/ancestors_truncated", "/tracker/ancestors_truncated"),
+            ("/remote/ref", "/tracker/remote/ref"),
+            ("/remote/from", "/tracker/remote/from"),
             ("/state/state", "/tracker/state/state"),
             ("/state/why", "/tracker/state/why"),
             ("/state/by", "/tracker/state/by"),

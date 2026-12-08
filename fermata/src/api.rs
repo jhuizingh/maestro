@@ -411,6 +411,12 @@ pub struct Task {
     pub priority: Option<i64>,
     pub labels: Vec<String>,
     pub parent: Option<String>,
+    /// The local tree above it, nearest first: parent, grandparent, ….
+    pub ancestors: Vec<Ancestor>,
+    /// The walk stopped early (a loop, or too deep): `ancestors` is not the whole chain.
+    pub ancestors_truncated: bool,
+    /// The outside ticket ref it goes by; `from` names the ancestor it is inherited from.
+    pub remote: Option<Remote>,
     pub badge: Badge,
     /// The badge in words.
     pub badge_text: String,
@@ -614,7 +620,40 @@ pub struct Ticket {
     pub assignee: Option<String>,
     pub url: Option<String>,
     pub epic: Option<Epic>,
+    /// The ticket's chain in its own tracker, nearest first; empty when the adapter gives none.
+    pub ancestors: Vec<TicketAncestor>,
     pub extra_links: Vec<Labelled>,
+}
+
+/// A task above another in the local tree.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Ancestor {
+    pub id: String,
+    /// Null when baton could not read it.
+    pub title: Option<String>,
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    pub status: Option<String>,
+    /// Its own outside ref, if it has one.
+    pub external_ref: Option<String>,
+}
+
+/// The outside ticket ref a task goes by.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Remote {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub from: Option<String>,
+}
+
+/// One item above a ticket in its own tracker.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct TicketAncestor {
+    pub key: String,
+    pub title: Option<String>,
+    pub url: Option<String>,
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -955,6 +994,18 @@ pub mod tests {
             priority: Some(1),
             labels: vec!["x".into()],
             parent: s("work-0"),
+            ancestors: vec![Ancestor {
+                id: "work-0".into(),
+                title: s("Epic"),
+                kind: s("epic"),
+                status: s("open"),
+                external_ref: s("jira-K-0"),
+            }],
+            ancestors_truncated: false,
+            remote: Some(Remote {
+                reference: "jira-K-1".into(),
+                from: None,
+            }),
             badge: Badge::NeedsYou,
             badge_text: "needs you".into(),
             rank: 0,
@@ -1035,6 +1086,12 @@ pub mod tests {
                     title: s("Epic"),
                     url: s("https://example.com/K-0"),
                 }),
+                ancestors: vec![TicketAncestor {
+                    key: "K-0".into(),
+                    title: s("Epic"),
+                    url: s("https://example.com/K-0"),
+                    kind: s("epic"),
+                }],
                 extra_links: vec![Labelled {
                     label: "doc".into(),
                     url: "https://example.com/doc".into(),

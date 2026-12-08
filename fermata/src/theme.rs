@@ -40,6 +40,10 @@ pub fn bold() -> Style {
 pub fn selected() -> Style {
     Style::default().bg(SELECTED_BG)
 }
+/// A row's index key (Sessions): a key to press, so it reads like one, never dim.
+pub fn index_key() -> Style {
+    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+}
 /// A header's sort letter while `S` waits for one.
 pub fn sort_letter() -> Style {
     Style::default().fg(ACCENT).add_modifier(Modifier::REVERSED)

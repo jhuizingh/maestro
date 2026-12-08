@@ -84,6 +84,7 @@ def valid($kind):
   elif $kind == "labels" then (split(",") | length > 0 and all(test("^[A-Za-z0-9][A-Za-z0-9._:/+=-]{0,99}$")))
   elif $kind == "text" then (length > 0 and length <= 65536 and (startswith("-") | not) and (has_nul | not))
   elif $kind == "word" then (length > 0 and length <= 4096 and (startswith("-") | not) and (test("[\n\r]") | not) and (has_nul | not))
+  elif $kind == "ref" then (length <= 4096 and (startswith("-") | not) and (test("[\n\r]") | not) and (has_nul | not))
   elif $kind == "priority" then test("^[0-4]$")
   elif $kind == "status" then IN("open", "in_progress", "blocked", "closed")
   elif $kind == "edge" then IN("blocks", "parent-child", "relates-to", "discovered-from")
@@ -94,8 +95,8 @@ def valid($kind):
 
 # verb -> positional kinds, allowed flags, required flags, and a trailing-rest kind
 def spec:
-  { "create":        {pos: ["text"],          flags: {"--description":"text","--parent":"id","--labels":"labels","--priority":"priority"}, req: []},
-    "update":        {pos: ["id"],            flags: {"--status":"status","--priority":"priority","--title":"text","--description":"text"}, req: [], min: 1},
+  { "create":        {pos: ["text"],          flags: {"--description":"text","--parent":"id","--labels":"labels","--priority":"priority","--external-ref":"ref"}, req: []},
+    "update":        {pos: ["id"],            flags: {"--status":"status","--priority":"priority","--title":"text","--description":"text","--external-ref":"ref"}, req: [], min: 1},
     "claim":         {pos: ["id"],            flags: {}, req: []},
     "reopen":        {pos: ["id"],            flags: {}, req: []},
     "close":         {pos: ["id"],            flags: {"--reason":"text"}, req: ["--reason"]},

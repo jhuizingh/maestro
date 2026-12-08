@@ -130,6 +130,10 @@ pub const TASKS: &[Column<Task>] = &[
         key: |t| t.pr.as_ref().and_then(|p| num(&p.number)),
     },
     Column {
+        name: "parent",
+        key: |t| t.parent.as_deref().and_then(text),
+    },
+    Column {
         name: "list",
         key: |t| {
             let (d, n) = t.progress.checklist?;
