@@ -422,7 +422,14 @@ them exported when running the actions. A hook that builds a path must use `$WT`
   AGENT_ARGS="$(jq -r '.args | join(" ")' <<<"$LAUNCH")"; CLAUDE_ARGS="$AGENT_ARGS"
   AGENT_PREFIX="$(jq -r '.prefix | map(if test("^[A-Za-z0-9_./=:@%+,-]+$") then . else @sh end) | join(" ")' <<<"$LAUNCH")"
   export LEAF SLUG BR DIR SESSION_NAME SESSION_TITLE AGENT_ARGS CLAUDE_ARGS AGENT_PREFIX   # the launcher's real interface
+  # The launch record, before any launcher runs: seatless, never fatal.
+  REC=(); while IFS= read -r a; do REC+=("$a"); done < <(jq -r '.record // [] | .[]' <<<"$LAUNCH")
+  [ ${#REC[@]} -eq 0 ] || "${REC[@]}" || true
   ```
+
+  The `record` command writes the task's launch record ([references/state.md](../../references/state.md),
+  "launches/") before the launcher or tmux runs, with no pane or pid, so the worker shows as
+  starting… in a frontend whatever the launcher does. It fails open and always exits 0.
 
   `AGENT_ARGS` is the agent's flags only, space-joined (Claude Code: `--dangerously-skip-permissions`
   when `dangerous` is true, else empty). `CLAUDE_ARGS` is the same value under its older name, for
@@ -431,10 +438,11 @@ them exported when running the actions. A hook that builds a path must use `$WT`
   `AGENT_PREFIX` is the launch object's `prefix` as one shell-quoted string: baton's launch step
   (`hooks/run launch`, which writes the provisional session record in the pane and then execs
   what follows) and `env BATON_SESSION_DIR=<worktree>`. A launcher that runs the agent itself
-  should put it in front of the agent's command, so a worker that never starts (a folder-trust
-  prompt, a crash on launch) still shows in a frontend ([references/state.md](../../references/state.md),
-  "launches/"). A launcher that leaves it out still works; its workers just have no record until
-  the agent's own hook runs.
+  should put it in front of the agent's command: it fills the pane and pid into the record written
+  above, so a frontend can also tell a launch that failed (the process gone) from one still
+  waiting (a folder-trust prompt). A launcher that leaves it out still works; its workers' records
+  just stay seatless, showing starting… then didn't start, never launch failed, until the agent's
+  own hook takes them over.
 
   **If `launcher` is set**, invoke it with `handoff.args` (default `["{worktree}"]`, which is
   the plain "command takes a worktree path" shape). Substitute `{worktree}`, `{branch}`,

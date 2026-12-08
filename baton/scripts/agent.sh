@@ -148,7 +148,8 @@ OUT="$(bash "$BACKEND" "$VERB" ${PASS[@]+"${PASS[@]}"})"; RC=$?
 [ "$RC" -eq 0 ] || exit "$RC"
 
 # The prefix: baton's launch step (hooks/run launch, which writes the provisional session record in
-# the pane and execs the rest), then BATON_SESSION_DIR on the agent's process alone.
+# the pane and execs the rest), then BATON_SESSION_DIR on the agent's process alone. `record` is the
+# same step without a command or a seat, for the launching side to run before its launcher.
 RUN="$(cd "$HERE/.." && pwd)/hooks/run"
 OBJ="$(jq -ce --arg dir "$DIR" --arg run "$RUN" --arg type "$TYPE" '
   if type == "object"
@@ -158,6 +159,8 @@ OBJ="$(jq -ce --arg dir "$DIR" --arg run "$RUN" --arg type "$TYPE" '
         else [$run, "launch", "--agent", $type, "--dir", $dir, "--", "env", "BATON_SESSION_DIR=" + $dir]
         end) as $prefix
        | {argv: ($prefix + .argv), args: .args, prefix: $prefix}
+       + (if $dir == "" then {}
+          else {record: [$run, "launch", "--agent", $type, "--dir", $dir, "--record-only"]} end)
   else error("bad launch object") end' 2>/dev/null <<<"$OUT")" \
   || _die "backend '$TYPE' returned a malformed launch object for $VERB"
 

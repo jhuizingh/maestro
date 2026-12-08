@@ -1102,7 +1102,9 @@ Only an agent's own session-start hook writes a session file, so an agent that n
 session. Input for its task then went to the orchestrator as if the task had no session at all.
 baton now writes a **launch record** (`<context>/launches/*.json`, baton `references/state.md`) in
 the pane before the agent starts, and the agent's hook deletes it once its own session file is
-written.
+written. `baton:start` writes the same record earlier, before its launcher, with no pane or pid; a
+launcher that never runs baton's launch step leaves it that way, so such a record can be starting
+or not started but never failed, and has no pane to open.
 
 - **Read** by `state.rs` beside the sessions (`Context::launches()`), with the same rules: a file
   that doesn't parse is logged once and its last good copy kept. Each becomes fermata's `Launch`,

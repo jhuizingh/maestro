@@ -95,7 +95,7 @@ machine whose hooks file or hook binary is missing. `--prompt` replaces the role
 until `chat.disableTrustAllConfirmation` is set; `health` checks it).
 
 `--dir` is the directory the session is launched in. When it is given, `agent.sh` puts two things
-at the front of `argv`, and returns them as `prefix` too:
+at the front of `argv`, returns them as `prefix` too, and adds `record`:
 
 1. **baton's launch step**, `<baton>/hooks/run launch --agent <type> --dir <dir> --`. It runs in
    the pane, as the pane's own process: it writes the provisional session record
@@ -112,6 +112,12 @@ The backend never sees `--dir`. Every path baton opens a session by goes through
 the agent itself gets the prefix as `{agent_prefix}` / `AGENT_PREFIX` and should put it in front
 of its command.
 
+`record` is the launch step on its own, `<baton>/hooks/run launch --agent <type> --dir <dir>
+--record-only`: the same record with no seat, and no command. `baton:start` runs it just before
+its launcher or plain tmux, so a worker shows as starting even when its launcher leaves out
+`{agent_prefix}`; when the launch step runs too, the two writes are one record
+([state.md](./state.md), "launches/"). It always exits 0.
+
 `--format sh` prints `argv` as one shell command line instead of JSON, quoting only the words that
 need it. Use it where a string is the only thing a consumer takes: `tmux new-session`'s command
 and `tmux send-keys`. Never build that string yourself: one quoting rule, here, is the point.
@@ -124,7 +130,9 @@ and `tmux send-keys`. Never build that string yourself: one quoting rule, here, 
            "env", "BATON_SESSION_DIR=/w/jbh-1-x", "claude", "--dangerously-skip-permissions"],
   "args": ["--dangerously-skip-permissions"],
   "prefix": ["/b/hooks/run", "launch", "--agent", "claude-code", "--dir", "/w/jbh-1-x", "--",
-             "env", "BATON_SESSION_DIR=/w/jbh-1-x"]
+             "env", "BATON_SESSION_DIR=/w/jbh-1-x"],
+  "record": ["/b/hooks/run", "launch", "--agent", "claude-code", "--dir", "/w/jbh-1-x",
+             "--record-only"]
 }
 ```
 
@@ -132,6 +140,7 @@ and `tmux send-keys`. Never build that string yourself: one quoting rule, here, 
 |---|---|
 | `argv` | the full command: the prefix when `--dir` was given, the agent's program, its flags, then the first prompt if there is one. Run it as-is, never re-split. |
 | `prefix` | the words `argv` starts with before the agent's program: the launch step and the `env` prefix, empty without `--dir`. A `handoff.launcher` gets it shell-quoted as `{agent_prefix}` / `AGENT_PREFIX`. |
+| `record` | only with `--dir`: the command that writes the launch record with no seat and runs nothing. Run it as-is before handing off to a launcher. |
 | `args` | the agent's **flags** only: no program (nor a subcommand such as kiro's `chat`), no prompt, no `env` prefix. This is what a `handoff.launcher` receives as `{agent_args}` / `AGENT_ARGS` (and `{claude_args}` / `CLAUDE_ARGS`), space-joined. A launcher that runs the agent itself adds the program and any prompt of its own. |
 
 `agent.sh` checks the backend's output (`argv` a non-empty array of strings, `args` an array of

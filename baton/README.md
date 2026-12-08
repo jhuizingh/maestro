@@ -639,9 +639,11 @@ Every launch path also runs baton's **launch step** first (`hooks/run launch`, a
 `launch-argv`/`resume-argv`'s `argv`): in the pane, before the agent starts, it writes a
 provisional session record, which the agent's session-start hook takes over. So a worker stuck at
 a folder-trust prompt, or one that crashed on launch, still shows in a frontend as "didn't start"
-instead of being invisible ([`references/state.md`](./references/state.md), "launches/"). A
-launcher that runs the agent itself gets the step as `{agent_prefix}` / `$AGENT_PREFIX`, to put in
-front of the agent's command.
+instead of being invisible ([`references/state.md`](./references/state.md), "launches/").
+`baton:start` also writes that record itself, without a pane, just before it runs the launcher, so
+a worker shows as starting whatever the launcher does. A launcher that runs the agent itself gets
+the step as `{agent_prefix}` / `$AGENT_PREFIX`, to put in front of the agent's command: that fills
+in the pane and process, so a frontend can also say the launch failed.
 
 ### So is the forge
 PRs live on a forge, and which forge is a per-context setting too: `integration.forge` selects a

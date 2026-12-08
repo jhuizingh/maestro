@@ -9,6 +9,8 @@
 #   hooks/run state read [--context C]         (the summary and task records, for the sweep and agent.sh sessions; prints nothing without the binary)
 #   hooks/run launch --agent A --dir D -- <command…>
 #                                              (baton's launch step: write the provisional session record, then exec the command)
+#   hooks/run launch --agent A --dir D --record-only
+#                                              (the same record, with no seat and no command: baton:start, before its launcher)
 #
 # Passes the binary this plugin's root; it reads the plugin's version there and refuses a major it
 # wasn't built for. The binary is $BATON_HOOK_BIN, else ~/.cargo/bin/baton-hook (where `cargo
@@ -33,15 +35,22 @@ done
 # "launches/"). The record is written in the pane, as the pane's own process, which then becomes
 # the agent: so the record's pid is the agent's. Whatever the binary says, the agent starts.
 if [ "$AGENT" = launch ]; then
-  shift; LA=; LD=
+  shift; LA=; LD=; RO=
   while [ $# -gt 0 ]; do
     case "$1" in
       --) shift; break ;;
       --agent) LA="${2:-}"; [ $# -ge 2 ] && shift; shift ;;
       --dir) LD="${2:-}"; [ $# -ge 2 ] && shift; shift ;;
+      --record-only) RO=1; shift ;;
       *) shift ;;   # an option from a newer baton: skip it, never fail the launch
     esac
   done
+  if [ -n "$RO" ]; then
+    [ $# -eq 0 ] || { echo "baton: hooks/run launch: --record-only takes no command" >&2; exit 2; }
+    [ -n "$bin" ] && [ -n "$LA" ] && [ -n "$LD" ] \
+      && "$bin" --baton-root "$ROOT" launch --agent "$LA" --dir "$LD" --record-only </dev/null >/dev/null 2>&1
+    exit 0
+  fi
   [ $# -gt 0 ] || { echo "baton: hooks/run launch: no command after --" >&2; exit 2; }
   if [ -n "$bin" ] && [ -n "$LA" ] && [ -n "$LD" ]; then
     "$bin" --baton-root "$ROOT" launch --agent "$LA" --dir "$LD" --pid "$$" </dev/null >/dev/null 2>&1
