@@ -229,7 +229,8 @@ _above() {
       ($s[0]) as $s | (($k[0] + $s + $x) | map(select(type == "object" and (.id | type) == "string")) | map({key: .id, value: .}) | from_entries) as $m
       | [ $s[] | select(type == "object") | {p: .parent, n: 0}
           | until(.p == null or .p == "" or $m[.p] == null or .n > 16; {p: $m[.p].parent, n: (.n + 1)})
-          | .p | select(. != null and . != "" and $m[.] == null and ($t | index(.) | not)) ] | unique | .[]')" || break
+          | .p | select(. != null and . != "" and $m[.] == null) | . as $id
+          | select(($t | index($id)) == null) ] | unique | .[]')" || break
     [ -n "$miss" ] || break
     while IFS= read -r id; do
       tried="$(jq -c --arg i "$id" '. + [$i]' <<<"$tried")"
