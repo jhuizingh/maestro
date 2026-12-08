@@ -43,6 +43,14 @@ pub struct Task {
     pub labels: Vec<String>,
     #[serde(default)]
     pub parent: Option<String>,
+    /// The local tree above it, nearest first (baton's `tracker.ancestors`).
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub ancestors: Vec<baton_state::Ancestor>,
+    #[serde(default)]
+    pub ancestors_truncated: bool,
+    /// The outside ticket it goes by, its own or inherited (baton's `tracker.remote`).
+    #[serde(default)]
+    pub remote: Option<baton_state::Remote>,
     #[serde(default)]
     pub created_at: Option<String>,
     #[serde(default)]
@@ -167,6 +175,9 @@ pub struct LinkRef {
     pub title: Option<String>,
     #[serde(default)]
     pub url: Option<String>,
+    /// The remote's own kind of item (epic, story, …); only `ancestors` entries carry one.
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -264,6 +275,9 @@ pub struct TicketInfo {
     pub url: Option<String>,
     #[serde(default)]
     pub epic: Option<LinkRef>,
+    /// The ticket's chain in its own tracker, nearest first (epic, story, …). Optional.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub ancestors: Vec<LinkRef>,
     #[serde(default, deserialize_with = "null_as_default")]
     pub extra_links: Vec<ExtraLink>,
 }

@@ -48,6 +48,19 @@ pub struct TrackerTask {
     pub assignee: Option<String>,
     #[serde(default, deserialize_with = "opt_nonempty")]
     pub parent: Option<String>,
+    /// This task's id in an outside tracker that is the official record (tracker.md).
+    #[serde(default, deserialize_with = "opt_nonempty")]
+    pub external_ref: Option<String>,
+    /// The local chain above this task, nearest first: parent, grandparent, …. Walked by the
+    /// refresh, never by a backend (state.md, "tracker").
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub ancestors: Vec<Ancestor>,
+    /// The walk stopped at a repeated id or at `MAX_DEPTH`, so `ancestors` is not the whole chain.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ancestors_truncated: bool,
+    /// The external ref this task goes by: its own, else its nearest ancestor's.
+    #[serde(default)]
+    pub remote: Option<Remote>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub labels: Vec<String>,
     /// The declared state (declared-state.md); its fields pass through as the tracker gives them.
@@ -66,7 +79,105 @@ pub struct TrackerTask {
     pub extra: Map<String, Value>,
 }
 
+/// One task above another in the local tree, as much of it as a reader shows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Ancestor {
+    pub id: String,
+    /// Null when the task could not be read: the walk stops there.
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub external_ref: Option<String>,
+}
+
+/// The external ref a task goes by, and where it came from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Remote {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    /// The ancestor it is inherited from; null when the task carries it itself.
+    #[serde(default)]
+    pub from: Option<String>,
+}
+
+/// How far up the tree the walk goes before it gives up.
+pub const MAX_DEPTH: usize = 16;
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 impl TrackerTask {
+    /// Fill `ancestors` and `remote` by walking `parent` through `known` (id → task). A parent
+    /// `known` lacks ends the walk with an id-only entry.
+    pub fn walk_ancestors(&mut self, leaf: &str, known: &dyn Fn(&str) -> Option<TrackerTask>) {
+        let mut out: Vec<Ancestor> = Vec::new();
+        let mut seen = vec![leaf.to_string()];
+        let mut cur = self.parent.clone();
+        self.ancestors_truncated = false;
+        while let Some(id) = cur {
+            if seen.contains(&id) || out.len() >= MAX_DEPTH {
+                self.ancestors_truncated = true;
+                break;
+            }
+            seen.push(id.clone());
+            match known(&id) {
+                Some(t) => {
+                    cur = t.parent.clone();
+                    out.push(Ancestor {
+                        id,
+                        title: Some(t.title),
+                        kind: t.kind,
+                        status: Some(t.status),
+                        external_ref: t.external_ref,
+                    });
+                }
+                None => {
+                    out.push(Ancestor {
+                        id,
+                        title: None,
+                        kind: None,
+                        status: None,
+                        external_ref: None,
+                    });
+                    cur = None;
+                }
+            }
+        }
+        self.ancestors = out;
+        self.derive_remote();
+    }
+
+    /// `remote` from the task's own external ref, else its nearest ancestor's.
+    pub fn derive_remote(&mut self) {
+        self.remote = match &self.external_ref {
+            Some(r) => Some(Remote {
+                reference: r.clone(),
+                from: None,
+            }),
+            None => self.ancestors.iter().find_map(|a| {
+                a.external_ref.as_ref().map(|r| Remote {
+                    reference: r.clone(),
+                    from: Some(a.id.clone()),
+                })
+            }),
+        };
+    }
+
+    /// A new read that did not walk the tree keeps the old walk while the parent is unchanged.
+    pub fn keep_ancestry(mut self, old: Option<&TrackerTask>) -> Self {
+        if let Some(o) = old.filter(|o| self.ancestors.is_empty() && o.parent == self.parent) {
+            self.ancestors = o.ancestors.clone();
+            self.ancestors_truncated = o.ancestors_truncated;
+        }
+        self.derive_remote();
+        self
+    }
+
     /// From a `tracker.sh get` (or `list`) task object, read at `observed_at`.
     pub fn from_get(task: &Value, observed_at: &str) -> Result<Self, String> {
         let Value::Object(m) = task else {
@@ -77,7 +188,10 @@ impl TrackerTask {
         m.insert("observed_at".into(), Value::String(observed_at.into()));
         text::cap_fields(&mut m, &["title", "description", "acceptance_criteria"]);
         text::tail_fields(&mut m, &["notes"]);
-        serde_json::from_value(Value::Object(m)).map_err(|e| format!("task object: {e}"))
+        let mut t: TrackerTask =
+            serde_json::from_value(Value::Object(m)).map_err(|e| format!("task object: {e}"))?;
+        t.derive_remote();
+        Ok(t)
     }
 
     pub fn has_label(&self, l: &str) -> bool {

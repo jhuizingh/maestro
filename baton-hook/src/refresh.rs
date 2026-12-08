@@ -20,12 +20,16 @@
 //! ```json
 //! {"whoami": {"user": "…", "source": "…"} | null,
 //!  "list": [task, …],
+//!  "ancestors": [task, …],
 //!  "tasks": [{"leaf": "…", "get": task | null, "decisions": [decision, …] | null,
 //!             "branches": [entry, …] | null,
 //!             "review": {"pending": "yes"|"no"|"unknown", "why": "…"|null,
 //!                        "state": "…", "pushed_since": "yes"|"no"|"unknown", "author": "…"} | null,
 //!             "changes": [{"repo": "…", "branch": "…", "change": change | null}]}]}
 //! ```
+//!
+//! `ancestors` are tasks above a written task that `list` lacks (closed ones, or every one with
+//! `--task`): the shell half reads them so each tracker part's `ancestors` can be walked here.
 //!
 //! A part that is `null` or missing was not read (the read failed, or was not asked for), and
 //! keeps what the file had. `review` is `pr-review.sh rank`'s verdict for a `pr-review` task,
@@ -99,6 +103,15 @@ pub fn apply(store: &Store, input: &Value, only: Option<&str>) -> Result<Value, 
             }
         }
     }
+    // Tasks above the written ones that the list lacks; used only to walk the tree.
+    let mut above: HashMap<String, TrackerTask> = HashMap::new();
+    if let Some(Value::Array(a)) = input.get("ancestors") {
+        for t in a {
+            if let Ok((id, tr)) = listed(t, &now) {
+                above.insert(id, tr);
+            }
+        }
+    }
     let sessions: Vec<Session> = store
         .sessions()
         .into_iter()
@@ -137,6 +150,12 @@ pub fn apply(store: &Store, input: &Value, only: Option<&str>) -> Result<Value, 
         if let Some(tr) = &tracker {
             seen.insert(leaf.to_string(), tr.clone());
         }
+        let tracker = tracker.map(|mut tr| {
+            tr.walk_ancestors(leaf, &|id: &str| {
+                seen.get(id).or_else(|| above.get(id)).cloned()
+            });
+            tr
+        });
         let decisions = keep(
             &mut problems,
             leaf,

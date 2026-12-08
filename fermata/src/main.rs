@@ -31,6 +31,7 @@ mod state;
 mod store;
 mod theme;
 mod transcript;
+mod tree;
 mod turns;
 mod ui;
 mod util;

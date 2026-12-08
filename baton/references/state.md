@@ -255,6 +255,10 @@ with local work here, whichever writer gets to it first.
     "description": "…", "acceptance_criteria": "…", "notes": "…",
     "status": "in_progress", "priority": 2, "type": "task",
     "assignee": "Sam Lee", "parent": "wk-12",
+    "external_ref": null,
+    "ancestors": [{"id": "wk-12", "title": "Exports", "type": "epic", "status": "open",
+                   "external_ref": "jira-ABC-100"}],
+    "remote": {"ref": "jira-ABC-100", "from": "wk-12"},
     "labels": ["needs-decision", "repo-widgets"],
     "state": {"state": "waiting-on-me", "on": null, "until": null, "why": "Which delimiter?",
               "next": null, "by": "Sam Lee", "at": "2026-12-03T20:10:00Z"},
@@ -340,6 +344,10 @@ The task object `tracker.sh get` returns (`tracker.md`, "Task object"), without 
 | `type` | string \| null | the tracker's type (`task`, `bug`, `epic`, …) |
 | `assignee` | string \| null | null when unassigned |
 | `parent` | string \| null | the parent task (an epic) |
+| `external_ref` | string \| null | the task's id in an outside tracker that is the official record (`tracker.md`, "Task object") |
+| `ancestors` | list of objects | the local tree above the task, **nearest first**: `[0]` is the parent, `[1]` the grandparent, to any depth. Each is `id`, `title`, `type`, `status`, `external_ref`, as the tracker last showed that task. `[]` for a top-level task. Walked by the writer at each refresh, not by a backend: from the refresh's own task list, plus one `get` for each task above that the list lacks (a closed epic). A task that cannot be read ends the walk as an entry with only its `id` (the rest null). A tracker write between refreshes (a skill's `state write --tracker`) keeps the walk while `parent` is unchanged, and empties it when `parent` changed, until the next refresh |
+| `ancestors_truncated` | `true` \| absent | the walk stopped at a repeated id (a loop) or at depth 16, so `ancestors` is not the whole chain |
+| `remote` | object \| null | the outside ref the task goes by: `ref`, its own `external_ref`, else the nearest ancestor's; `from`, null when the task carries it itself, else the ancestor it is inherited from. So local tasks split under one that mirrors an outside ticket show that ticket, without the outside tracker knowing of them. The outside tracker's own hierarchy (epic, story, …) is not baton's: a frontend gets it from its own adapter, keyed by `ref` |
 | `labels` | list of strings | every label, as the tracker holds them |
 | `state` | object \| null | the declared state (`declared-state.md`): `state`, `on`, `until`, `why`, `next`, `by`, `at`; null when none is declared |
 | `created_at`, `updated_at`, `closed_at` | time \| null | the tracker's own times |

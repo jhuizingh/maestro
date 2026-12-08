@@ -236,6 +236,9 @@ worktrees are in the data.
 |---|---|
 | `context`, `id`, `title` | |
 | `assignee`?, `priority`?, `labels`, `parent`? | from the tracker |
+| `ancestors` | the local tree above it, nearest first: list of Ancestor. Empty for a top-level task |
+| `ancestors_truncated` | the walk stopped early (a loop, or deeper than 16), so `ancestors` is not the whole chain |
+| `remote`? | the outside ticket ref it goes by: `ref`, and `from`?, the ancestor it is inherited from (null when its own) |
 | `badge`, `badge_text` | its state, as a value (below) and in words. A `blocked` badge whose holder baton named reads `blocked · <who>`, or `waiting on <author>` for a review waiting on its author |
 | `rank` | its place in the order within its context, from 0 |
 | `pin_rank`? | its place in the context's pins, from 0 |
@@ -275,8 +278,12 @@ trust prompt, or hung) or `failed` (its process or its pane is gone); it is work
 
 **Branch**: `repo`, `branch`, `worktree`, `status`, `pr`?, `pr_url`?. `worktree` can be empty.
 
+**Ancestor**: `id`, `title`? (null when baton could not read it), `type`?, `status`?,
+`external_ref`?.
+
 **Ticket**: `key`, `title`?, `status`?, `assignee`?, `url`?, `epic`? (`key`, `title`?, `url`?),
-`extra_links` (list of `label`, `url`).
+`ancestors` (the ticket's chain in its own tracker, nearest first: list of `key`, `title`?, `url`?,
+`type`?; empty when the adapter gives none), `extra_links` (list of `label`, `url`).
 
 **PR**: `number`, `url`?, `state`, `is_draft`, `review_decision`?, `checks` (`pass`, `fail`,
 `pending`, `failing_url`?, `latest_url`?, `summary`).

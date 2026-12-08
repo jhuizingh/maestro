@@ -1,8 +1,9 @@
 //! Rendering. Pure functions of `App` state.
 use crate::api::{Badge, Decision, DecisionStatus, EntryKind, Session, Task};
-use crate::app::{App, DecisionRow, Filter, Scope, View};
+use crate::app::{App, Filter, ListRow, RowItem, Scope, View};
 use crate::sort;
 use crate::theme::{self, Marks};
+use crate::tree;
 use crate::util::{parse_ts, rel_age, truncate};
 use chrono::Utc;
 use ratatui::Frame;
@@ -217,10 +218,10 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
     }
     let keys = match app.view {
         View::Tasks => {
-            "j/k move · / filter · S sort · Enter detail · o/e/p/c open ticket/epic/PR/CI · w session · : input · * / + pin · r refresh · u mine/everyone · M mode · C context · ? help · q quit"
+            "j/k move · / filter · S sort · T tree · space fold · z/Z fold/unfold all · Enter detail · o/e/p/c open ticket/epic/PR/CI · w session · : input · * / + pin · r refresh · u mine/everyone · M mode · C context · ? help · q quit"
         }
         View::Detail if app.wide() && app.list_focus => {
-            "j/k list · Tab/Enter timeline · v conversation · o/e/p/c open · w session · a/: answer · Q ask · A resend · 1-9 option · r refresh · * / + pin · Esc back"
+            "j/k list · space fold · Tab/Enter timeline · v conversation · o/e/p/c open · w session · a/: answer · Q ask · A resend · 1-9 option · r refresh · * / + pin · Esc back"
         }
         View::Detail if app.wide() => {
             "j/k timeline · J/K item text · Enter open · v conversation · Tab list · o/e/p/c open · w session · a/: answer · Q ask · A resend · 1-9 option · r refresh · Esc back"
@@ -229,7 +230,7 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
             "o/e/p/c open · w session · v conversation · a/: answer · Q ask · A resend · 1-9 option · j/k timeline · J/K item text · Enter open item · r refresh · * / + pin · Esc back"
         }
         View::Decisions => {
-            "j/k move · / filter · S sort · 1-9 pick option · a answer · Q ask · Enter detail · o/p open · Esc back"
+            "j/k move · / filter · S sort · T tree · space fold · z/Z fold/unfold all · 1-9 pick option · a answer · Q ask · Enter detail · o/p open · Esc back"
         }
         View::Sessions => {
             "0-9/M-a..z jump · / filter · S sort · Enter jump/reopen · r reply · e describe · x close · X closed list · B snapshot · L restore · l log · v transcript · o task"
@@ -413,21 +414,101 @@ fn task_counts(ts: &[&Task], hidden: usize, backlog: usize) -> String {
     s
 }
 
-/// The task rows shown in a list column (the decisions list or the wide detail's column).
-fn task_list(app: &App, ts: &[&Task], sel: usize) -> (Vec<ListItem<'static>>, usize) {
+/// A context heading's counts for the Tasks list: every shown task of `c`, folded or not.
+fn task_heading(app: &App, shown: &[&Task], c: &str) -> String {
+    let b: Vec<&Task> = shown.iter().copied().filter(|t| t.context == c).collect();
+    task_counts(&b, app.hidden(Some(c)), app.backlog(Some(c)))
+}
+
+/// The task rows shown in the wide detail's column.
+fn task_list(app: &App, rows: &[ListRow], sel: usize) -> (Vec<ListItem<'static>>, usize) {
+    let shown = app.visible_tasks();
+    let refs: Vec<&ListRow> = rows.iter().collect();
     with_headings(
         app,
-        ts,
-        |t| Some(t.context.clone()),
-        |c, b| {
-            heading_item(heading_text(
-                c,
-                &task_counts(b, app.hidden(Some(c)), app.backlog(Some(c))),
-            ))
-        },
-        |t| list_row(t, &app.marks),
+        &refs,
+        |r| Some(r.ctx.clone()),
+        |c, _| heading_item(heading_text(c, &task_heading(app, &shown, c))),
+        |r| list_row(r, &app.marks),
         sel,
     )
+}
+
+/// A tree row's guides and fold marker (`│  └─ ▸ `); nothing in a flat list.
+fn tree_prefix(shape: Option<&tree::Shape>) -> Vec<Span<'static>> {
+    let Some(s) = shape else { return vec![] };
+    let mut v = vec![Span::styled(s.guide.clone(), theme::dim())];
+    match s.fold {
+        Some(true) => v.push(Span::styled("▸ ", theme::accent())),
+        Some(false) => v.push(Span::styled("▾ ", theme::accent())),
+        None => {}
+    }
+    v
+}
+
+fn prefix_width(shape: Option<&tree::Shape>) -> usize {
+    tree_prefix(shape)
+        .iter()
+        .map(|s| s.content.chars().count())
+        .sum()
+}
+
+/// What a tree row holds below it: ` · 3 tasks · 1 needs you`, or in Decisions
+/// ` · 2 open · 1 answered`. Shown on node rows, and on task rows while folded.
+fn rollup(view: View, shape: Option<&tree::Shape>) -> Vec<Span<'static>> {
+    let Some(s) = shape.filter(|s| s.fold.is_some()) else {
+        return vec![];
+    };
+    let tree::Count { leaves, flagged } = s.count;
+    let flag = |n: usize| {
+        if n > 0 {
+            theme::alert()
+        } else {
+            theme::muted()
+        }
+    };
+    let mut v = vec![];
+    if view == View::Decisions {
+        v.push(Span::styled(format!(" · {flagged} open"), flag(flagged)));
+        if leaves > flagged {
+            let a = leaves - flagged;
+            v.push(Span::styled(format!(" · {a} answered"), theme::muted()));
+        }
+    } else {
+        let n = plural(leaves, "task", "tasks");
+        v.push(Span::styled(format!(" · {n}"), theme::muted()));
+        if flagged > 0 {
+            let need = if flagged == 1 { "needs" } else { "need" };
+            v.push(Span::styled(
+                format!(" · {flagged} {need} you"),
+                flag(flagged),
+            ));
+        }
+    }
+    v
+}
+
+/// A node row's title: bold, `(not read)` when baton could not read it.
+fn node_title(b: &tree::Branch) -> Span<'static> {
+    match &b.title {
+        Some(t) => Span::styled(t.clone(), theme::bold()),
+        None => Span::styled("(not read)", theme::dim()),
+    }
+}
+
+/// A list's name with its tree mode: `· tree`, plus `· N folded` while rows shown are folded.
+fn tree_name(app: &App, view: View, name: String, rows: &[ListRow]) -> String {
+    if !app.tree_on(view) {
+        return name;
+    }
+    let folded = rows
+        .iter()
+        .filter(|r| r.shape.as_ref().and_then(|s| s.fold) == Some(true))
+        .count();
+    match folded {
+        0 => format!("{name} · tree"),
+        n => format!("{name} · tree · {n} folded"),
+    }
 }
 
 /// How long after an answer the orchestrator not acting on it is shown as a warning.
@@ -477,16 +558,26 @@ fn one_line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Decision rows grouped like the task list: the task, then the question and its state.
-fn decision_list(app: &App, ds: &[DecisionRow], sel: usize) -> (Vec<ListItem<'static>>, usize) {
-    let refs: Vec<&DecisionRow> = ds.iter().collect();
+/// Decision rows grouped like the task list: the task, then the question and its state. In
+/// tree mode, nested under their task's node.
+fn decision_list(app: &App, rows: &[ListRow], sel: usize) -> (Vec<ListItem<'static>>, usize) {
+    let refs: Vec<&ListRow> = rows.iter().collect();
+    let shown = app.visible_decisions();
     let now = Utc::now();
     with_headings(
         app,
         &refs,
-        |r| Some(r.task.context.clone()),
-        |c, b| heading_item(heading_text(c, &plural(b.len(), "decision", "decisions"))),
-        |r| {
+        |r| Some(r.ctx.clone()),
+        |c, _| {
+            let n = shown.iter().filter(|r| r.task.context == c).count();
+            heading_item(heading_text(c, &plural(n, "decision", "decisions")))
+        },
+        |row| {
+            let r = match &row.item {
+                RowItem::Decision(r) => r,
+                RowItem::Node(b) => return node_item(View::Decisions, b, row),
+                RowItem::Task(t) => return list_row_of(t, row, &app.marks),
+            };
             let (t, d) = (r.task, r.decision);
             let (state, st) = decision_state(d, now);
             let dot = if d.status == DecisionStatus::Open {
@@ -494,13 +585,15 @@ fn decision_list(app: &App, ds: &[DecisionRow], sel: usize) -> (Vec<ListItem<'st
             } else {
                 theme::muted()
             };
-            let mut spans = vec![
-                Span::styled(" ● ", dot),
+            let mut spans = tree_prefix(row.shape.as_ref());
+            let mark = if row.shape.is_some() { "● " } else { " ● " };
+            spans.extend([
+                Span::styled(mark, dot),
                 Span::styled(
                     format!("{} ", t.id),
                     theme::id().add_modifier(Modifier::BOLD),
                 ),
-            ];
+            ]);
             spans.extend(
                 app.marks
                     .spans(&truncate(&one_line(&d.text), 60), Style::default()),
@@ -587,67 +680,106 @@ fn draw_contexts(f: &mut Frame, app: &App, area: Rect) {
 fn draw_tasks(f: &mut Frame, app: &App, area: Rect) {
     let m = &app.marks;
     let shown = app.visible_tasks();
-    let row = |t: &Task| {
+    let rows = app.task_rows();
+    let tree_on = app.tree_on(View::Tasks);
+    let task_row = |t: &Task, r: &ListRow| {
         let pin = if t.pin_rank.is_some() { "★" } else { " " };
         let check = t
             .progress
             .checklist
             .map(|(d, n)| format!("{d}/{n}"))
             .unwrap_or_default();
-        Row::new(vec![
+        let mut id = tree_prefix(r.shape.as_ref());
+        id.push(Span::styled(t.id.clone(), theme::id()));
+        let mut title = m.spans(&title_cell(t), Style::default());
+        title.extend(rollup(
+            View::Tasks,
+            r.shape.as_ref().filter(|s| s.fold == Some(true)),
+        ));
+        let mut cells = vec![
             Cell::from(pin).style(theme::pin()),
             Cell::from(t.badge_text.clone()).style(theme::badge(t.badge)),
-            Cell::from(t.id.clone()).style(theme::id()),
-            Cell::from(Line::from(m.spans(&title_cell(t), Style::default()))),
+            Cell::from(Line::from(id)),
+            Cell::from(Line::from(title)),
             Cell::from(t.ticket_key.clone().unwrap_or_default()).style(theme::id()),
             Cell::from(Line::from(m.spans(&pr_cell(t), Style::default()))),
-            Cell::from(check),
-            Cell::from(age(t.last_change.as_deref())),
+        ];
+        if !tree_on {
+            cells.push(Cell::from(parent_cell(t)).style(theme::muted()));
+        }
+        cells.push(Cell::from(check));
+        cells.push(Cell::from(age(t.last_change.as_deref())));
+        Row::new(cells)
+    };
+    let node_row = |b: &tree::Branch, r: &ListRow| {
+        let mut id = tree_prefix(r.shape.as_ref());
+        id.push(Span::styled(b.id.clone(), theme::id()));
+        let mut title = vec![node_title(b)];
+        title.extend(rollup(View::Tasks, r.shape.as_ref()));
+        Row::new(vec![
+            Cell::from(""),
+            Cell::from(b.kind.clone().unwrap_or_default()).style(theme::dim()),
+            Cell::from(Line::from(id)),
+            Cell::from(Line::from(title)),
         ])
     };
-    let (rows, at) = with_headings(
+    let refs: Vec<&ListRow> = rows.iter().collect();
+    let cols = if tree_on { 8 } else { 9 };
+    let (table_rows, at) = with_headings(
         app,
-        &shown,
-        |t| Some(t.context.clone()),
-        |c, b| {
-            heading_row(
-                heading_text(
-                    c,
-                    &task_counts(b, app.hidden(Some(c)), app.backlog(Some(c))),
-                ),
-                8,
-                3,
-            )
+        &refs,
+        |r| Some(r.ctx.clone()),
+        |c, _| heading_row(heading_text(c, &task_heading(app, &shown, c)), cols, 3),
+        |r| match &r.item {
+            RowItem::Task(t) => task_row(t, r),
+            RowItem::Decision(d) => task_row(d.task, r),
+            RowItem::Node(b) => node_row(b, r),
         },
-        row,
         app.sel,
     );
-    let widths = [
+    // The task column widens to hold the tree's guides, up to a third of the screen.
+    let idw = rows
+        .iter()
+        .map(|r| {
+            let id = match &r.item {
+                RowItem::Task(t) => t.id.chars().count(),
+                RowItem::Decision(d) => d.task.id.chars().count(),
+                RowItem::Node(b) => b.id.chars().count(),
+            };
+            prefix_width(r.shape.as_ref()) + id
+        })
+        .max()
+        .unwrap_or(0)
+        .clamp(8, (area.width / 3).max(8) as usize) as u16;
+    let mut widths = vec![
         Constraint::Length(1),
         Constraint::Length(14),
-        Constraint::Length(8),
+        Constraint::Length(idw),
         Constraint::Min(20),
         Constraint::Length(11),
         Constraint::Length(20),
-        Constraint::Length(6),
-        Constraint::Length(4),
     ];
-    let header = sort_header(
-        app,
-        &["", "state", "task", "title", "ticket", "PR", "list", "age"],
-    );
+    let mut names = vec!["", "state", "task", "title", "ticket", "PR"];
+    if !tree_on {
+        widths.push(Constraint::Length(24));
+        names.push("parent");
+    }
+    widths.extend([Constraint::Length(6), Constraint::Length(4)]);
+    names.extend(["list", "age"]);
+    let header = sort_header(app, &names);
     let name = sorted(app, View::Tasks, format!("Tasks · {}", scope_label(app)));
+    let name = tree_name(app, View::Tasks, name, &rows);
     let title = if app.tasks().is_empty() && !app.snap.loading {
         format!(" {name} — none in flight ")
     } else {
         list_title(&name, shown.len(), app.tasks().len(), &app.tfilter)
     };
-    let table = Table::new(rows, widths)
+    let table = Table::new(table_rows, widths)
         .header(header)
         .block(Block::bordered().title(title))
         .row_highlight_style(theme::selected())
         .highlight_symbol("› ");
-    let mut st = TableState::default().with_selected((!shown.is_empty()).then_some(at));
+    let mut st = TableState::default().with_selected((!rows.is_empty()).then_some(at));
     f.render_stateful_widget(table, area, &mut st);
 }
 
@@ -676,6 +808,71 @@ fn title_cell(t: &Task) -> String {
     } else {
         format!("{} — {}", t.title, tail.join(" · "))
     }
+}
+
+/// The Tasks list's parent cell: the parent's id and title.
+fn parent_cell(t: &Task) -> String {
+    match t.ancestors.first() {
+        Some(a) => match &a.title {
+            Some(title) => format!("{} {title}", a.id),
+            None => a.id.clone(),
+        },
+        None => t.parent.clone().unwrap_or_default(),
+    }
+}
+
+/// The local tree above a task, root first, ending at the task: `a Title › b Title › leaf`.
+fn local_trail(t: &Task) -> Option<String> {
+    if t.ancestors.is_empty() {
+        return None;
+    }
+    let mut parts: Vec<String> = t
+        .ancestors
+        .iter()
+        .rev()
+        .map(|a| match &a.title {
+            Some(title) => format!("{} {title}", a.id),
+            None => format!("{} (not read)", a.id),
+        })
+        .collect();
+    if t.ancestors_truncated {
+        parts.insert(0, "…".into());
+    }
+    parts.push(t.id.clone());
+    Some(parts.join(" › "))
+}
+
+/// The ticket's chain in its own tracker, root first, and where the ref came from.
+fn remote_trail(t: &Task) -> Option<String> {
+    let r = t.remote.as_ref()?;
+    let tk = t.ticket.as_ref();
+    let mut parts: Vec<String> = tk
+        .map(|i| {
+            i.ancestors
+                .iter()
+                .rev()
+                .map(|a| {
+                    let kind = a
+                        .kind
+                        .as_deref()
+                        .map(|k| format!(" ({k})"))
+                        .unwrap_or_default();
+                    format!("{} {}{kind}", a.key, a.title.clone().unwrap_or_default())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    parts.push(match (&t.ticket_key, tk) {
+        (Some(k), Some(i)) => format!("{k} {}", i.title.clone().unwrap_or_default()),
+        (Some(k), None) => k.clone(),
+        (None, _) => r.reference.clone(),
+    });
+    let from = r
+        .from
+        .as_deref()
+        .map(|f| format!("  · inherited from {f}"))
+        .unwrap_or_default();
+    Some(format!("{}{from}", parts.join(" › ").trim_end()))
 }
 
 /// A task's agent that hasn't started: where, what, and (not started) the way to its pane.
@@ -719,6 +916,12 @@ fn detail_lines(
         ),
     ]));
     l.push(Line::from(m.spans(&t.title, plain)));
+    if let Some(trail) = local_trail(t) {
+        l.push(kv("local", trail, plain));
+    }
+    if let Some(trail) = remote_trail(t) {
+        l.push(kv("remote", trail, plain));
+    }
     l.push(kv("read", read_ages(&t.observed), theme::muted()));
     if let Some(st) = &t.state {
         let mut v = st.text.clone();
@@ -1025,17 +1228,45 @@ fn draw_preview(f: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-/// One compact row of a list column: pin, badge dot, id, title.
-fn list_row(t: &Task, m: &Marks) -> ListItem<'static> {
-    let mut spans = vec![
+/// One compact row of a list column: pin, badge dot, id, title; or a tree node.
+fn list_row(r: &ListRow, m: &Marks) -> ListItem<'static> {
+    match &r.item {
+        RowItem::Task(t) => list_row_of(t, r, m),
+        RowItem::Decision(d) => list_row_of(d.task, r, m),
+        RowItem::Node(b) => node_item(View::Tasks, b, r),
+    }
+}
+
+/// A tree node as a list item: guides, marker, id, bold title, type, roll-up.
+fn node_item(view: View, b: &tree::Branch, r: &ListRow) -> ListItem<'static> {
+    let mut spans = tree_prefix(r.shape.as_ref());
+    spans.push(Span::styled(
+        format!("{} ", b.id),
+        theme::id().add_modifier(Modifier::BOLD),
+    ));
+    spans.push(node_title(b));
+    if let Some(k) = &b.kind {
+        spans.push(Span::styled(format!(" ({k})"), theme::dim()));
+    }
+    spans.extend(rollup(view, r.shape.as_ref()));
+    ListItem::new(Line::from(spans))
+}
+
+fn list_row_of(t: &Task, r: &ListRow, m: &Marks) -> ListItem<'static> {
+    let mut spans = tree_prefix(r.shape.as_ref());
+    spans.extend([
         Span::styled(if t.pin_rank.is_some() { "★" } else { " " }, theme::pin()),
         Span::styled("● ", theme::badge(t.badge)),
         Span::styled(
             format!("{} ", t.id),
             theme::id().add_modifier(Modifier::BOLD),
         ),
-    ];
+    ]);
     spans.extend(m.spans(&t.title, Style::default()));
+    spans.extend(rollup(
+        View::Tasks,
+        r.shape.as_ref().filter(|s| s.fold == Some(true)),
+    ));
     ListItem::new(Line::from(spans))
 }
 
@@ -1043,21 +1274,24 @@ fn list_row(t: &Task, m: &Marks) -> ListItem<'static> {
 fn draw_list_column(f: &mut Frame, app: &App, area: Rect, focused: bool) {
     let (items, sel, title): (Vec<ListItem>, usize, String) = match app.detail_from {
         View::Decisions => {
-            let ds = app.visible_decisions();
+            let rows = app.decision_rows();
             let name = sorted(
                 app,
                 View::Decisions,
                 format!("Decisions · {}", scope_label(app)),
             );
-            let title = decisions_title(app, &name, ds.len());
-            let (items, at) = decision_list(app, &ds, app.dsel);
+            let name = tree_name(app, View::Decisions, name, &rows);
+            let title = decisions_title(app, &name, app.visible_decisions().len());
+            let (items, at) = decision_list(app, &rows, app.dsel);
             (items, at, title)
         }
         _ => {
-            let ts = app.origin_list();
+            let rows = app.origin_rows();
             let name = sorted(app, View::Tasks, format!("Tasks · {}", scope_label(app)));
-            let title = list_title(&name, ts.len(), app.tasks().len(), &app.tfilter);
-            let (items, at) = task_list(app, &ts, app.sel);
+            let name = tree_name(app, View::Tasks, name, &rows);
+            let shown = app.visible_tasks().len();
+            let title = list_title(&name, shown, app.tasks().len(), &app.tfilter);
+            let (items, at) = task_list(app, &rows, app.sel);
             (items, at, title)
         }
     };
@@ -1092,8 +1326,10 @@ fn draw_decisions(f: &mut Frame, app: &App, area: Rect) {
     }
     let [left, right] =
         Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)]).areas(area);
-    let (items, at) = decision_list(app, &ds, app.dsel);
-    let mut st = ListState::default().with_selected((!ds.is_empty()).then_some(at));
+    let rows = app.decision_rows();
+    let name = tree_name(app, View::Decisions, name, &rows);
+    let (items, at) = decision_list(app, &rows, app.dsel);
+    let mut st = ListState::default().with_selected((!rows.is_empty()).then_some(at));
     f.render_stateful_widget(
         List::new(items)
             .block(
@@ -1105,7 +1341,25 @@ fn draw_decisions(f: &mut Frame, app: &App, area: Rect) {
         left,
         &mut st,
     );
-    if let Some(r) = ds.get(app.dsel) {
+    let picked = rows.get(app.dsel).map(|r| (&r.item, r));
+    if let Some((RowItem::Node(b), row)) = picked {
+        let mut spans = vec![
+            Span::styled(format!("{} ", b.id), theme::id()),
+            node_title(b),
+        ];
+        spans.extend(rollup(View::Decisions, row.shape.as_ref()));
+        let hint = Line::styled(
+            "space folds or unfolds it · z folds all · Z unfolds all",
+            theme::dim(),
+        );
+        f.render_widget(
+            Paragraph::new(vec![Line::from(spans), hint])
+                .wrap(Wrap { trim: false })
+                .block(Block::bordered()),
+            right,
+        );
+    }
+    if let Some((RowItem::Decision(r), _)) = picked {
         let t = r.task;
         f.render_widget(
             Paragraph::new({
@@ -1146,7 +1400,8 @@ fn draw_sessions(f: &mut Frame, app: &App, area: Rect) {
             });
         let i = shown.iter().position(|x| std::ptr::eq(*x, s));
         Row::new(vec![
-            Cell::from(i.map(crate::app::index_label).unwrap_or_default()).style(theme::dim()),
+            Cell::from(i.map(crate::app::index_label).unwrap_or_default())
+                .style(theme::index_key()),
             Cell::from(if s.closed {
                 "closed".into()
             } else {
@@ -1385,6 +1640,8 @@ fn draw_help(f: &mut Frame, area: Rect) {
     let text = "\
 Views:   t tasks · d decisions · s sessions · H health · ? help · q quit · Esc back · R ask baton to refresh
 Sort:    S then a highlighted letter: sort by that column (again flips it) · S S default order
+Tree:    T (Tasks, Decisions) nests rows under their parents, epics and tasks · T again: flat list
+         space or Enter on a node folds/unfolds it · z folds all · Z unfolds all
 Scope:   M all contexts ↔ one context · C pick the context · [ ] previous/next context
          all contexts: each context's items in their own block, under a heading
          u mine ↔ everyone (Tasks): mine = assigned to you, unassigned, or waiting on you
@@ -1474,6 +1731,48 @@ mod tests {
     }
 
     #[test]
+    fn tree_mode_draws_guides_and_rollups() {
+        use crate::app::tests::under;
+        let mut app = fix();
+        let mut a2 = under("a.2", &["e"]);
+        a2.badge = model::Badge::NeedsYou;
+        app.m.tasks = vec![under("a.1", &["e"]), under("x", &[]), a2];
+        app.load();
+        app.on_key(ratatui::crossterm::event::KeyEvent::from(
+            ratatui::crossterm::event::KeyCode::Char('T'),
+        ));
+        let s = screen(&mut app, 160);
+        for x in [
+            "Tasks · all contexts · tree (3)",
+            "▾ e",
+            "Stream e · 2 tasks · 1 needs you",
+            "├─ a.1",
+            "└─ a.2",
+            "epic",
+        ] {
+            assert!(s.contains(x), "{x}: {s}");
+        }
+        assert!(!s.contains("parent"), "the tree shows the parent");
+        app.on_key(ratatui::crossterm::event::KeyEvent::from(
+            ratatui::crossterm::event::KeyCode::Char('z'),
+        ));
+        let s = screen(&mut app, 160);
+        assert!(s.contains("· tree · 1 folded") && s.contains("▸ e"), "{s}");
+        assert!(s.contains("1 needs you") && !s.contains("a.2"), "{s}");
+        app.view = View::Decisions;
+        app.on_key(ratatui::crossterm::event::KeyEvent::from(
+            ratatui::crossterm::event::KeyCode::Char('T'),
+        ));
+        let s = screen(&mut app, 200);
+        assert!(s.contains("▾ e Stream e (epic) · 2 open"), "{s}");
+        assert!(
+            s.contains("│  └─ ● a.1") && s.contains("▾ x title x · 1 open"),
+            "{s}"
+        );
+        assert!(s.contains("└─ ▾ a.2 title a.2 · 1 open"), "{s}");
+    }
+
+    #[test]
     fn layout_by_width() {
         assert_eq!(split(80), None);
         assert_eq!(split(WIDE - 1), None);
@@ -1497,7 +1796,7 @@ mod tests {
         app.m.tasks = vec![jt("ctx-1"), jt("ctx-2")];
         app.load();
         app.tsort = Some(crate::sort::Sort {
-            col: 6,
+            col: 7,
             desc: false,
         });
         let s = screen(&mut app, 120);
