@@ -142,9 +142,9 @@ always starts on mine.
 
 | Screen | Reached by | Scoped | Shows |
 |---|---|---|---|
-| Tasks (home) | `t` | yes | tasks in flight: yours, or everyone's (`u`) |
+| Tasks (home) | `t` | yes | tasks in flight: yours, or everyone's (`u`); flat, or a tree under their ancestors (`T`) |
 | Task detail | `Enter` on a task or decision | — | one task, its timeline |
-| Decisions | `d` | yes | decisions waiting on you |
+| Decisions | `d` | yes | decisions waiting on you; flat, or a tree under their tasks (`T`) |
 | Sessions | `s` (`X` closed) | yes | live (or closed) Claude sessions |
 | Context picker | `C` | — | the contexts, to choose one |
 | Conversation | `v` in the task detail | — | one task's turns, decisions, workers and notes in time order |
@@ -160,7 +160,9 @@ always starts on mine.
   task id, title (plus "waiting on X until D" on a parked or overdue row), ticket, PR number with
   check summary, parent (the parent task's id and title, from the task file's
   `tracker.ancestors`), checklist progress, and age of the last change. The parent column sits
-  after PR so the sort letters stay where they were (`P`R keeps `p`; parent takes `r`).
+  after PR so the sort letters stay where they were (`P`R keeps `p`; parent takes `r`). In tree
+  mode (`T`, see "Tree mode") the parent column is left out, since the tree shows the parent;
+  its sort letter still works.
   - Sort order (within each context's block in all-contexts mode): reviews of other people's PRs that are waiting on you (or whose state is unknown), then needs-you in a
     pinned stream (by pin order), then any other needs-you, then overdue parked tasks, then the
     rest of the pinned streams, then everything else by most recent change.
@@ -201,7 +203,8 @@ always starts on mine.
   wait for you) is a row too, with its text, and `Enter` goes to its pane (see "Prompts").
   Open ones need you. An answered one stays listed, dimmed, as "answered N ago, waiting on the
   orchestrator" (yellow after 30 minutes) until the orchestrator resolves it. Number keys pick an
-  option; `a` types a free-form answer; `Q` asks a question instead.
+  option; `a` types a free-form answer; `Q` asks a question instead. In tree mode (`T`) each
+  decision nests under its task's row, which nests under the task's ancestors (see "Tree mode").
   **The count is the rows.** One definition (`App::decision_count`) counts the decisions the
   list would show under the same scope and mine/everyone setting, split into open (waiting on
   you) and answered (waiting on the orchestrator), and the tab, the list title and the context
@@ -219,9 +222,50 @@ always starts on mine.
 - **Transcript viewer.** Renders a Claude Code `.jsonl` as user and assistant turns, with tool calls
   collapsed to one line (expand on Enter), and searching with `/`.
 - **Selection is by item, not by row.** The task, decision and session lists keep their cursor on
-  the same item across reloads, re-sorts and session changes, wherever it moves. When the
-  selected item leaves the list (a decision was answered, say), the cursor stays on the same row,
-  clamped to the list's new length.
+  the same item across reloads, re-sorts, folds and session changes, wherever it moves. Every
+  row has a stable key (`task:<ctx>/<id>`, `decision:<ctx>/<task>/<key>`, and in tree mode
+  `node:<ctx>/<id>`). When the selected item goes into a fold, the cursor goes to the folded row
+  that hides it. When it leaves the list (a decision was answered, say), the cursor stays on the
+  same row, clamped to the list's new length.
+- **Tree mode** (`T` on Tasks or Decisions). Each of the two lists switches between flat (the
+  default, as above) and a tree, independently, for the life of the process (not saved, like the
+  sort). The list title says so: `Tasks · all contexts · tree`, plus `· N folded` while N of the
+  rows shown are folded.
+  - **Shape.** Inside each context's block (all-contexts mode keeps its headings; one-context
+    mode has none), rows nest under their ancestors to any depth, from each task's
+    `tracker.ancestors`, with box-drawing guides (`├─ `, `└─ `, `│  `, `   `). A row with
+    children carries a fold marker before its id: `▾` unfolded, `▸` folded.
+  - **Node rows.** An ancestor that is not itself in the list (an epic has no task file of its
+    own, or its task is filtered out or not yours) becomes a node row built from the tasks'
+    ancestor data: id, title in bold (`(not read)` when baton could not read it), its type in the
+    state column (dim, e.g. `epic`), and a roll-up after the title of what is under it:
+    `· 3 tasks · 1 needs you`, the needs-you part in the alert colour and left out at 0. A task
+    row with children shows the same roll-up while folded, counting what is below it. So a fold
+    never hides that something needs you.
+  - **An ancestor that is in the list** is that task's own row, with its children under it. A
+    task's own `ancestors` decide where it sits; for a node only other tasks name, the first
+    chain (in list order) that names it decides. Chains that loop are cut where the loop closes.
+  - **Order.** Siblings keep the view's current order (the default tiered order, or an `S`
+    column sort): a subtree ranks at the position of its earliest member in that order, so a
+    stream with a task that needs you floats up with it. Tasks with no parent sit at the top
+    level among the subtrees, ranked the same way.
+  - **What is in it.** The scope, mine/everyone and the `/` filter apply to the tasks first;
+    nodes are derived from what remains. A filter shows the matching tasks plus the node rows
+    needed to place them. Heading counts are the context's tasks, folded or not.
+  - **Keys.** Node rows are selectable. `space` folds or unfolds the row under the cursor (a node,
+    or a task with children); `Enter` on a node row does the same (a node has no detail); `z`
+    folds every node of the list, `Z` unfolds them all. On a node row the task keys (`o` `e` `p`
+    `c` `w` `W` `*` `+`, `:`/`i`, `a`, `Q`, `1`–`9`) do nothing: there is no task under the cursor.
+    Folds are kept per list, keyed by context and id, for the life of the process (not saved);
+    switching to flat and back keeps them.
+  - **Decisions.** Each decision nests under a node row for its task (id and title), which nests
+    under the task's ancestors. Task and ancestor rows are node rows here (foldable, selectable,
+    nothing beside them but their roll-up and the fold keys). Roll-ups count `· N open · M
+    answered` (the answered part only when there are any). Decision rows keep their flat
+    rendering and keys.
+  - **Wide layout.** The left column shows the same tree rows. Moving the cursor onto a node row
+    leaves the detail on the task it last showed; `space` folds there too while the list has
+    focus.
 - **Sorting lists** (`S` on Tasks, Decisions or Sessions). `S` highlights each sortable column's
   letter in the header: its first letter, unless an earlier column's first letter is the same, else
   the first of its later letters still free. First letters are handed out before any fallback, so a
@@ -699,6 +743,8 @@ Refinements made while building M1–M4. These are the current behaviour.
   bypasses caches), `Esc`/`q` back, `q` on a top view quits, `m` toggles mouse capture. Mouse
   capture is **off** by default so terminal text selection works; the footer shows its state.
 - Tasks, Decisions and Sessions: `/` filters the list (see "Filtering").
+- Tasks and Decisions: `T` flat ↔ tree, `space` fold/unfold the row under the cursor (and
+  `Enter` on a node row), `z` fold all, `Z` unfold all (see "Tree mode" under "Views").
 - Tasks, Detail, Decisions and Sessions: `M` mode, `C` context picker, `[`/`]` previous/next
   context (see "Information architecture").
 - Tasks and Detail: `u` mine ↔ everyone (see "Mine or everyone").
@@ -707,7 +753,8 @@ Refinements made while building M1–M4. These are the current behaviour.
   refresh that task, re-read its file and bypass the ticket cache).
 - Detail: `v` opens the Conversation.
 - Wide detail (140+ columns): `j`/`k`/`g`/`G` move the list column and the detail follows;
-  `Tab` or Enter focuses the timeline, `Tab` the list again. See "Layout and colour".
+  `space` folds there while the list has focus; `Tab` or Enter focuses the timeline, `Tab` the
+  list again. See "Layout and colour".
 - Decisions and detail: `1`–`9` **pre-fill** `Option N: <text>` into the input bar instead of
   sending immediately, so a stray key never answers a decision; `a` free-form; `Q` the same,
   but recorded as a question. `Enter` on a decision that is open as a prompt in a pane jumps to

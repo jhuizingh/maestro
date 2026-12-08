@@ -6,12 +6,13 @@ use crate::api::{
 };
 use crate::desk::{Desk, Target};
 use crate::sort::{self, Sort};
+use crate::tree;
 use anyhow::Result;
 use ratatui::crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
     KeyModifiers, MouseEventKind,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -406,6 +407,12 @@ pub struct App {
     pub ssort: Option<Sort>,
     /// `S` was pressed: the next key picks a column.
     pub sorting: bool,
+    /// `T`: Tasks / Decisions nest under their ancestors (not saved).
+    pub ttree: bool,
+    pub dtree: bool,
+    /// Folded tree nodes by `<ctx>/<id>`, per view, for the process lifetime.
+    pub tfold: HashSet<String>,
+    pub dfold: HashSet<String>,
     pub show_closed: bool,
     pub closed: Vec<Session>,
     pub status: String,
@@ -458,6 +465,10 @@ impl App {
             dsort: None,
             ssort: None,
             sorting: false,
+            ttree: false,
+            dtree: false,
+            tfold: HashSet::new(),
+            dfold: HashSet::new(),
             show_closed: false,
             closed: vec![],
             status: "loading…".into(),
@@ -632,29 +643,32 @@ impl App {
     /// What each list's cursor is on, by id, so a refresh can keep it there.
     fn picks(&self) -> Picks {
         Picks {
-            task: self.visible_tasks().get(self.sel).map(|t| t.id.clone()),
-            decision: self.visible_decisions().get(self.dsel).map(|r| r.key()),
+            task: self.task_rows().get(self.sel).map(|r| r.key.clone()),
+            decision: self.decision_rows().get(self.dsel).map(|r| r.key.clone()),
             session: self.sessions_sorted().get(self.ssel).map(|s| s.id.clone()),
         }
     }
 
-    /// Put each cursor back on the item it was on, wherever that item now sits. An item that
-    /// left the list leaves its cursor at the same row, clamped to the new length.
+    /// Put each cursor back on the item it was on, wherever that item now sits; on the fold it
+    /// went into, if one hid it. An item that left the list leaves its cursor at the same row,
+    /// clamped to the new length.
     fn restore(&mut self, p: Picks) {
         fn place<T>(v: &[T], id: Option<&str>, key: impl Fn(&T) -> String, at: usize) -> usize {
             id.and_then(|id| v.iter().position(|x| key(x) == id))
                 .unwrap_or_else(|| at.min(v.len().saturating_sub(1)))
         }
-        let t = self.visible_tasks();
-        self.sel = place(&t, p.task.as_deref(), |t| t.id.clone(), self.sel);
-        let d = self.visible_decisions();
-        self.dsel = place(&d, p.decision.as_deref(), |r| r.key(), self.dsel);
+        let row = |rows: &Rows, id: Option<&str>, at: usize| {
+            let id = id.map(|id| rows.hidden.get(id).map_or(id, String::as_str));
+            place(&rows.rows, id, |r| r.key.clone(), at)
+        };
+        self.sel = row(&self.task_tree(), p.task.as_deref(), self.sel);
+        self.dsel = row(&self.decision_tree(), p.decision.as_deref(), self.dsel);
         let s = self.sessions_sorted();
         self.ssel = place(&s, p.session.as_deref(), |s| s.id.clone(), self.ssel);
         // Wide detail whose item left the list: follow the cursor instead.
         if self.view == View::Detail && self.wide() {
             let gone = !self
-                .origin_list()
+                .origin_tasks()
                 .iter()
                 .any(|t| Some(&t.id) == self.detail_id.as_ref());
             if gone {
@@ -954,6 +968,137 @@ impl App {
             .collect()
     }
 
+    /// The Tasks rows as shown: [`App::visible_tasks`], nested under their ancestors in tree
+    /// mode.
+    pub fn task_rows(&self) -> Vec<ListRow<'_>> {
+        self.task_tree().rows
+    }
+
+    pub fn decision_rows(&self) -> Vec<ListRow<'_>> {
+        self.decision_tree().rows
+    }
+
+    fn task_tree(&self) -> Rows<'_> {
+        let ts = self.visible_tasks();
+        let row = |t: &Task| tree::Leaf {
+            ctx: t.context.clone(),
+            key: task_key(t),
+            id: Some(t.id.clone()),
+            chain: branches(t),
+            flag: t.needs_you,
+        };
+        let leaves: Vec<tree::Leaf> = ts.iter().map(|t| row(t)).collect();
+        let items: Vec<RowItem> = ts.into_iter().map(RowItem::Task).collect();
+        Rows::of(items, leaves, self.ttree.then_some(&self.tfold))
+    }
+
+    /// Decisions nest under their task, a node here, which nests under its ancestors.
+    fn decision_tree(&self) -> Rows<'_> {
+        let ds = self.visible_decisions();
+        let row = |r: &DecisionRow| {
+            let t = r.task;
+            let me = tree::Branch {
+                id: t.id.clone(),
+                title: Some(t.title.clone()),
+                kind: None,
+            };
+            tree::Leaf {
+                ctx: t.context.clone(),
+                key: format!("decision:{}/{}", t.context, r.key()),
+                id: None,
+                chain: std::iter::once(me).chain(branches(t)).collect(),
+                flag: r.decision.status == DecisionStatus::Open,
+            }
+        };
+        let leaves: Vec<tree::Leaf> = ds.iter().map(row).collect();
+        let items: Vec<RowItem> = ds.into_iter().map(RowItem::Decision).collect();
+        Rows::of(items, leaves, self.dtree.then_some(&self.dfold))
+    }
+
+    /// Whether list `view` is in tree mode.
+    pub fn tree_on(&self, view: View) -> bool {
+        match view {
+            View::Tasks => self.ttree,
+            View::Decisions => self.dtree,
+            _ => false,
+        }
+    }
+
+    /// The list the tree keys act on: the one on screen, or the wide detail's column.
+    fn tree_view(&self) -> View {
+        match self.view {
+            View::Detail => self.detail_from,
+            v => v,
+        }
+    }
+
+    /// `T`: flat ↔ tree for the list on screen, keeping the cursor on its item.
+    fn toggle_tree(&mut self) {
+        let picks = self.picks();
+        let on = match self.view {
+            View::Tasks => &mut self.ttree,
+            View::Decisions => &mut self.dtree,
+            _ => return,
+        };
+        *on = !*on;
+        self.status = if *on { "tree" } else { "flat list" }.into();
+        self.restore(picks);
+    }
+
+    /// `space` / Enter on a node: fold or unfold the row under the cursor.
+    fn toggle_fold(&mut self) {
+        let v = self.tree_view();
+        let (rows, at) = match v {
+            View::Decisions => (self.decision_rows(), self.dsel),
+            _ => (self.task_rows(), self.sel),
+        };
+        let key = rows
+            .get(at)
+            .and_then(|r| r.shape.as_ref())
+            .and_then(|s| s.fold_key.clone());
+        drop(rows);
+        let Some(key) = key else {
+            if !self.tree_on(v) {
+                self.status = "T shows the tree".into();
+            }
+            return;
+        };
+        let picks = self.picks();
+        let set = self.folds_mut(v);
+        if !set.remove(&key) {
+            set.insert(key);
+        }
+        self.restore(picks);
+    }
+
+    /// `z` folds every node of the list on screen, `Z` unfolds them all.
+    fn fold_all(&mut self, fold: bool) {
+        let v = self.view;
+        if !self.tree_on(v) {
+            self.status = "T shows the tree".into();
+            return;
+        }
+        let picks = self.picks();
+        let all = match v {
+            View::Decisions => self.decision_tree().foldable,
+            _ => self.task_tree().foldable,
+        };
+        let set = self.folds_mut(v);
+        if fold {
+            set.extend(all);
+        } else {
+            set.clear();
+        }
+        self.restore(picks);
+    }
+
+    fn folds_mut(&mut self, v: View) -> &mut HashSet<String> {
+        match v {
+            View::Decisions => &mut self.dfold,
+            _ => &mut self.tfold,
+        }
+    }
+
     /// The filter of the list view on screen, if it is one.
     pub fn filter(&self) -> Option<&Filter> {
         match self.view {
@@ -1017,14 +1162,15 @@ impl App {
         }
     }
 
+    /// The task the task keys act on; None on a tree node row.
     pub fn current(&self) -> Option<&Task> {
         match self.view {
-            View::Decisions => self.visible_decisions().get(self.dsel).map(|r| r.task),
+            View::Decisions => self.decision_rows().get(self.dsel).and_then(ListRow::task),
             View::Detail | View::Viewer => self
                 .detail_id
                 .as_ref()
                 .and_then(|id| self.snap.tasks.iter().find(|t| &t.id == id)),
-            _ => self.visible_tasks().get(self.sel).copied(),
+            _ => self.task_rows().get(self.sel).and_then(ListRow::task),
         }
     }
 
@@ -1081,21 +1227,31 @@ impl App {
         crate::ui::split(self.width).is_some()
     }
 
-    /// The list the detail came from, as shown (filtered).
-    pub fn origin_list(&self) -> Vec<&Task> {
+    /// The rows of the list the detail came from, as shown (filtered, and as a tree in tree
+    /// mode).
+    pub fn origin_rows(&self) -> Vec<ListRow<'_>> {
+        match self.detail_from {
+            View::Decisions => self.decision_rows(),
+            _ => self.task_rows(),
+        }
+    }
+
+    /// The tasks of the list the detail came from, folded or not.
+    fn origin_tasks(&self) -> Vec<&Task> {
         match self.detail_from {
             View::Decisions => self.visible_decisions().iter().map(|r| r.task).collect(),
             _ => self.visible_tasks(),
         }
     }
 
-    /// The id under the cursor of the list the detail came from.
+    /// The task id under the cursor of the list the detail came from; None on a node row.
     fn list_pick(&self) -> Option<String> {
         let at = match self.detail_from {
             View::Decisions => self.dsel,
             _ => self.sel,
         };
-        self.origin_list().get(at).map(|t| t.id.clone())
+        let rows = self.origin_rows();
+        rows.get(at).and_then(ListRow::task).map(|t| t.id.clone())
     }
 
     /// Wide layout: point the detail at the list's selected item.
@@ -1111,7 +1267,7 @@ impl App {
     }
 
     fn move_list(&mut self, code: KeyCode) {
-        let n = self.origin_list().len();
+        let n = self.origin_rows().len();
         let cur = match self.detail_from {
             View::Decisions => &mut self.dsel,
             _ => &mut self.sel,
@@ -1232,7 +1388,10 @@ impl App {
     /// one. `None` means a plain instruction.
     pub fn current_decision(&self) -> Option<&Decision> {
         if self.view == View::Decisions {
-            return self.visible_decisions().get(self.dsel).map(|r| r.decision);
+            return match self.decision_rows().get(self.dsel).map(|r| &r.item) {
+                Some(RowItem::Decision(r)) => Some(r.decision),
+                _ => None,
+            };
         }
         // A prompt row is the pane's own question: typing for the task is not its answer.
         let open = self.current()?.open_decisions();
@@ -1715,7 +1874,7 @@ impl App {
     }
 
     fn keys_tasks(&mut self, code: KeyCode) {
-        let n = self.visible_tasks().len();
+        let n = self.task_rows().len();
         match code {
             KeyCode::Down | KeyCode::Char('j') => {
                 self.sel = (self.sel + 1).min(n.saturating_sub(1))
@@ -1723,15 +1882,16 @@ impl App {
             KeyCode::Up | KeyCode::Char('k') => self.sel = self.sel.saturating_sub(1),
             KeyCode::Home | KeyCode::Char('g') => self.sel = 0,
             KeyCode::End | KeyCode::Char('G') => self.sel = n.saturating_sub(1),
-            KeyCode::Enter => {
-                if let Some(t) = self.visible_tasks().get(self.sel) {
-                    let id = t.id.clone();
-                    self.open_detail(id);
-                }
-            }
+            KeyCode::Enter => match self.current().map(|t| t.id.clone()) {
+                Some(id) => self.open_detail(id),
+                None => self.toggle_fold(),
+            },
             KeyCode::Char('r') => {
                 self.reload(false);
             }
+            KeyCode::Char('T') => self.toggle_tree(),
+            KeyCode::Char(' ') => self.toggle_fold(),
+            KeyCode::Char(c @ ('z' | 'Z')) => self.fold_all(c == 'z'),
             KeyCode::Char('*') => self.toggle_pin(false),
             KeyCode::Char('+') => self.toggle_pin(true),
             KeyCode::Char(c) => {
@@ -1770,6 +1930,11 @@ impl App {
                 }
                 KeyCode::Enter if self.list_focus => {
                     self.list_focus = false;
+                    return;
+                }
+                KeyCode::Char(' ') if self.list_focus => {
+                    self.toggle_fold();
+                    self.follow_list();
                     return;
                 }
                 KeyCode::Down
@@ -1862,7 +2027,7 @@ impl App {
     }
 
     fn keys_decisions(&mut self, code: KeyCode) {
-        let n = self.visible_decisions().len();
+        let n = self.decision_rows().len();
         match code {
             KeyCode::Down | KeyCode::Char('j') => {
                 self.dsel = (self.dsel + 1).min(n.saturating_sub(1))
@@ -1871,9 +2036,17 @@ impl App {
             KeyCode::Char('a') => self.start_input(String::new()),
             KeyCode::Char('Q') => self.start_input_as(String::new(), true),
             KeyCode::Char(c) if c.is_ascii_digit() => self.pick_option(c),
+            KeyCode::Char('T') => self.toggle_tree(),
+            KeyCode::Char(' ') => self.toggle_fold(),
+            KeyCode::Char(c @ ('z' | 'Z')) => self.fold_all(c == 'z'),
             KeyCode::Enter => {
-                let ds = self.visible_decisions();
-                let Some(r) = ds.get(self.dsel) else {
+                let rows = self.decision_rows();
+                let Some(r) = rows.get(self.dsel).map(|r| &r.item) else {
+                    return;
+                };
+                let RowItem::Decision(r) = r else {
+                    drop(rows);
+                    self.toggle_fold();
                     return;
                 };
                 let id = r.task.id.clone();
@@ -2156,6 +2329,106 @@ impl DecisionRow<'_> {
     pub fn key(&self) -> String {
         format!("{}/{}", self.task.id, self.decision.key)
     }
+}
+
+/// What a list row shows: an item, or in tree mode an ancestor that is not one of the list's.
+#[derive(Clone)]
+pub enum RowItem<'a> {
+    Task(&'a Task),
+    Decision(DecisionRow<'a>),
+    /// A tree node: an ancestor not in the list, or in Decisions a task.
+    Node(tree::Branch),
+}
+
+/// One row of the Tasks or Decisions list.
+#[derive(Clone)]
+pub struct ListRow<'a> {
+    pub item: RowItem<'a>,
+    pub ctx: String,
+    /// Stable across reloads, re-sorts and folds; selection is by it.
+    pub key: String,
+    /// Where it sits in the tree; None in a flat list.
+    pub shape: Option<tree::Shape>,
+}
+
+impl<'a> ListRow<'a> {
+    /// Its task: the row's, or the decision's; None on a node.
+    pub fn task(&self) -> Option<&'a Task> {
+        match &self.item {
+            RowItem::Task(t) => Some(t),
+            RowItem::Decision(d) => Some(d.task),
+            RowItem::Node(_) => None,
+        }
+    }
+}
+
+/// A list's rows, and in tree mode what its folds hide and could fold.
+struct Rows<'a> {
+    rows: Vec<ListRow<'a>>,
+    hidden: HashMap<String, String>,
+    foldable: Vec<String>,
+}
+
+impl<'a> Rows<'a> {
+    /// The flat list when `folds` is None, else the tree with those folds.
+    fn of(
+        items: Vec<RowItem<'a>>,
+        leaves: Vec<tree::Leaf>,
+        folds: Option<&HashSet<String>>,
+    ) -> Self {
+        let Some(folds) = folds else {
+            let rows = items
+                .into_iter()
+                .zip(leaves)
+                .map(|(item, l)| ListRow {
+                    item,
+                    ctx: l.ctx,
+                    key: l.key,
+                    shape: None,
+                })
+                .collect();
+            return Rows {
+                rows,
+                hidden: HashMap::new(),
+                foldable: vec![],
+            };
+        };
+        let t = tree::build(&leaves, folds);
+        let rows = t
+            .rows
+            .into_iter()
+            .map(|r| ListRow {
+                item: match r.kind {
+                    tree::Kind::Leaf(i) => items[i].clone(),
+                    tree::Kind::Node(b) => RowItem::Node(b),
+                },
+                ctx: r.ctx,
+                key: r.key,
+                shape: Some(r.shape),
+            })
+            .collect();
+        Rows {
+            rows,
+            hidden: t.hidden,
+            foldable: t.foldable,
+        }
+    }
+}
+
+fn task_key(t: &Task) -> String {
+    format!("task:{}/{}", t.context, t.id)
+}
+
+/// A task's ancestors as tree branches, nearest first.
+fn branches(t: &Task) -> Vec<tree::Branch> {
+    t.ancestors
+        .iter()
+        .map(|a| tree::Branch {
+            id: a.id.clone(),
+            title: a.title.clone(),
+            kind: a.kind.clone(),
+        })
+        .collect()
 }
 
 /// The ids under the task, decision and session cursors.
@@ -3017,6 +3290,139 @@ pub mod tests {
         assert_eq!(shown(&app), ["x-1", "x-2", "x-3"]);
         assert_eq!(app.tsort, None);
         assert_eq!(app.status, "default order");
+    }
+
+    /// A task of `snap_of`'s kind with `chain` (nearest first) as its ancestors.
+    pub fn under(id: &str, chain: &[&str]) -> model::JoinedTask {
+        let mut t = crate::core::tests::jt(id);
+        t.decisions = vec![Default::default()];
+        t.task.title = format!("title {id}");
+        t.task.ancestors = chain
+            .iter()
+            .map(|a| baton_state::Ancestor {
+                id: (*a).into(),
+                title: Some(format!("Stream {a}")),
+                kind: Some("epic".into()),
+                status: None,
+                external_ref: None,
+            })
+            .collect();
+        t
+    }
+
+    fn tree_snap() -> Snapshot {
+        Snapshot {
+            tasks: vec![under("a.1", &["e"]), under("x", &[]), under("a.2", &["e"])],
+            ..Default::default()
+        }
+    }
+
+    fn row_keys(rows: Vec<ListRow>) -> Vec<String> {
+        rows.into_iter().map(|r| r.key).collect()
+    }
+
+    #[test]
+    fn t_shows_the_tree_and_the_cursor_keeps_its_item() {
+        let mut app = fix();
+        app.load_snap(tree_snap());
+        app.sel = 2;
+        app.on_key(key('T'));
+        assert!(app.ttree && !app.dtree, "each list has its own mode");
+        assert_eq!(
+            row_keys(app.task_rows()),
+            ["node:c/e", "task:c/a.1", "task:c/a.2", "task:c/x"]
+        );
+        assert_eq!(app.current().unwrap().id, "a.2", "still on a.2, now row 2");
+        // The node row is selectable but has no task: task keys do nothing there.
+        press(&mut app, KeyCode::Home);
+        assert_eq!((app.sel, app.current().map(|t| t.id.clone())), (0, None));
+        app.on_key(key(':'));
+        assert!(app.input.is_none());
+        app.on_key(key('T'));
+        assert_eq!(shown(&app), ["a.1", "x", "a.2"], "flat again");
+    }
+
+    #[test]
+    fn folds_hide_rows_and_the_cursor_goes_to_the_fold() {
+        let mut app = fix();
+        app.load_snap(tree_snap());
+        app.on_key(key('T'));
+        app.sel = 2;
+        // z folds everything: a.2 went into e, so the cursor is on e.
+        app.on_key(key('z'));
+        assert_eq!(row_keys(app.task_rows()), ["node:c/e", "task:c/x"]);
+        assert_eq!(app.sel, 0);
+        // Folds and selection survive a reload.
+        app.load_snap(tree_snap());
+        assert_eq!((app.task_rows().len(), app.sel), (2, 0));
+        // space unfolds the node under the cursor, Enter on a node folds it again.
+        app.on_key(key(' '));
+        assert_eq!(app.task_rows().len(), 4);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!((app.view, app.task_rows().len()), (View::Tasks, 2));
+        app.on_key(key('Z'));
+        assert_eq!((app.task_rows().len(), app.sel), (4, 0));
+        assert!(app.tfold.is_empty());
+        // Enter on a task still opens its detail.
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            (app.view, app.detail_id.as_deref()),
+            (View::Detail, Some("a.1"))
+        );
+    }
+
+    #[test]
+    fn a_filtered_tree_keeps_the_ancestors_it_needs() {
+        let mut app = fix();
+        app.load_snap(tree_snap());
+        app.on_key(key('T'));
+        app.on_key(key('/'));
+        typed(&mut app, "a.2");
+        assert_eq!(row_keys(app.task_rows()), ["node:c/e", "task:c/a.2"]);
+    }
+
+    #[test]
+    fn decisions_nest_under_their_task_in_tree_mode() {
+        let mut app = fix();
+        app.load_snap(tree_snap());
+        app.on_key(key('d'));
+        app.on_key(key('T'));
+        assert!(app.dtree && !app.ttree);
+        let keys = row_keys(app.decision_rows());
+        assert_eq!(keys.len(), 7, "{keys:?}");
+        assert_eq!(
+            &keys[..3],
+            ["node:c/e", "node:c/a.1", "decision:c/a.1/legacy"]
+        );
+        // A task's node is a fold, not the task: Enter folds it and opens no detail.
+        app.dsel = 1;
+        assert!(app.current().is_none() && app.current_decision().is_none());
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.view, View::Decisions);
+        assert_eq!(app.decision_rows().len(), 6);
+        // e, a.1 (folded), a.2, its decision: the decision row is a.2's.
+        app.dsel = 3;
+        assert_eq!(app.current().unwrap().id, "a.2");
+        assert!(app.current_decision().is_some());
+    }
+
+    #[test]
+    fn wide_detail_stays_on_its_task_over_a_node_row() {
+        let mut app = fix();
+        app.load_snap(tree_snap());
+        app.width = 160;
+        app.on_key(key('T'));
+        assert_eq!(app.sel, 1, "a.1, under its node");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.detail_id.as_deref(), Some("a.1"));
+        press(&mut app, KeyCode::Char('k'));
+        assert_eq!((app.sel, app.detail_id.as_deref()), (0, Some("a.1")));
+        // space folds the node from the list column.
+        app.on_key(key(' '));
+        assert_eq!(app.task_rows().len(), 2);
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.detail_id.as_deref(), Some("x"));
     }
 
     #[test]
