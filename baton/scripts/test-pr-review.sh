@@ -408,6 +408,67 @@ _eq "--url disagreeing with the review worktree → usage error" "$?" "1"
 (cd "$R" && bash "$PRR" post <<<"$P" >/dev/null 2>&1)
 _eq "not a review branch and no --url → usage error" "$?" "1"
 
+# ============================================================================================
+echo "checkout — a re-review takes over the closed leaf's worktree"
+# The closed leaf's worktree still has review/<n>-… checked out, and git refuses to check a branch
+# out twice. Clean → taken over; anything of ours in it → refused with nothing touched.
+IDENT="$HERE/task-identity.sh"
+_rr() { bash "$PRR" resolve 50 --repo "$R" | bash "$PRR" checkout --worktree "$1" --branch review/50-again; }
+_push again g1; _pr 50 again false
+OLD="$TMP/wt-50-old"; NEW="$TMP/wt-50-new"
+_rr "$OLD" >/dev/null
+bash "$IDENT" --write-carrier "$OLD" --leaf old-1 --slug pr-50 --branch review/50-again --kind review --pr 50 >/dev/null 2>&1
+_push again g2
+OUT="$(_rr "$NEW")"; RC=$?
+_eq "clean, same upstream → reused"                 "$RC $(jq -r '"\(.previous.action) \(.previous.leaf)"' <<<"$OUT")" "0 reused old-1"
+_eq "…previous names the old worktree"              "$(jq -r .previous.worktree <<<"$OUT")" "$(cd "$TMP" && pwd -P)/wt-50-old"
+_eq "…moved, not copied: the old path is gone"      "$([ -e "$OLD" ] && echo there || echo gone)" "gone"
+_eq "…the new path is on the branch"                "$(git -C "$NEW" rev-parse --abbrev-ref HEAD)" "review/50-again"
+_eq "…at the author's new head"                     "$(git -C "$NEW" rev-parse HEAD)" "$(git -C "$AUTHOR" rev-parse again)"
+_eq "…and synced there"                             "$(git -C "$R" config branch.review/50-again.baton-synced)" "$(git -C "$AUTHOR" rev-parse again)"
+_eq "…its carrier still readable until rewritten"   "$(bash "$IDENT" --carrier-leaf "$NEW" 2>/dev/null)" "old-1"
+_eq "a plain checkout carries no previous"          "$(_rr "$NEW" | jq -r 'has("previous")')" "false"
+
+# Force-pushed since the old review: still nothing of ours, so reused and reset to the new head.
+OLD="$NEW"; NEW="$TMP/wt-50-third"
+git -C "$AUTHOR" reset -q --hard HEAD~1; _push again g2-rewritten
+_eq "force-pushed since → reused at the rewritten head" \
+    "$(_rr "$NEW" | jq -r .previous.action) $(git -C "$NEW" rev-parse HEAD)" "reused $(git -C "$AUTHOR" rev-parse again)"
+
+# Dirty: refused, nothing touched.
+OLD="$NEW"; NEW="$TMP/wt-50-fourth"
+echo mine >"$OLD/mine.txt"
+_rr "$NEW" >/dev/null 2>&1
+_eq "dirty old worktree → refused"                  "$?" "1"
+_eq "…the old worktree and our file are untouched"  "$(cat "$OLD/mine.txt") $(git -C "$OLD" rev-parse --abbrev-ref HEAD)" "mine review/50-again"
+_eq "…no new worktree"                              "$([ -e "$NEW" ] && echo made || echo none)" "none"
+rm "$OLD/mine.txt"
+
+# A commit of ours: refused, the commit stays.
+echo mine >"$OLD/mine.txt"; git -C "$OLD" add mine.txt; git -C "$OLD" commit -qm mine
+_rr "$NEW" >/dev/null 2>&1
+_eq "unpushed commit of ours → refused"             "$?" "1"
+_eq "…the commit is still there"                    "$(git -C "$OLD" log --format=%s -1)" "mine"
+git -C "$OLD" reset -q --hard HEAD~1
+
+# A different upstream on the branch (the head changed): replaced, not reused.
+git -C "$R" config branch.review/50-again.merge refs/heads/elsewhere
+OUT="$(_rr "$NEW")"
+_eq "different upstream → replaced"                 "$(jq -r .previous.action <<<"$OUT")" "replaced"
+_eq "…old worktree removed"                         "$([ -e "$OLD" ] && echo there || echo gone)" "gone"
+_eq "…new one tracks the PR's head"                 "$(git -C "$NEW" rev-parse --abbrev-ref '@{u}') $(git -C "$NEW" rev-parse HEAD)" "origin/again $(git -C "$AUTHOR" rev-parse again)"
+
+# The old worktree's directory was deleted by hand: pruned, then an ordinary checkout.
+OLD="$NEW"; NEW="$TMP/wt-50-fifth"; rm -rf "$OLD"
+OUT="$(_rr "$NEW")"
+_eq "old directory gone → pruned, no previous"      "$? $(jq -r 'has("previous")' <<<"$OUT") $(git -C "$NEW" rev-parse --abbrev-ref HEAD)" "0 false review/50-again"
+
+# The primary clone has the branch: never taken over.
+git -C "$NEW" checkout -q --detach; git -C "$R" checkout -q review/50-again
+_rr "$TMP/wt-50-sixth" >/dev/null 2>&1
+_eq "branch checked out in the primary clone → refused" "$? $(git -C "$R" rev-parse --abbrev-ref HEAD)" "1 review/50-again"
+git -C "$R" checkout -q main
+
 echo
 echo "passed: $PASS  failed: $FAIL"
 [ "$FAIL" -eq 0 ]

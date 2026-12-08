@@ -359,11 +359,31 @@ IDENT="$BATON/scripts/task-identity.sh"; PRR="$BATON/scripts/pr-review.sh"; TRK=
 "$TRK" claim "$LEAF"
 REPO="$(jq -r .repo_dir <<<"$PRJ")"; WT_BASE=<expanded worktree_base>; WT="$WT_BASE/$DIR"
 mkdir -p "$WT_BASE"
-"$PRR" checkout --worktree "$WT" --branch "$BR" <<<"$PRJ" || exit 1
+CO="$("$PRR" checkout --worktree "$WT" --branch "$BR" <<<"$PRJ")" || exit 1
 "$IDENT" --write-carrier "$WT" --leaf "$LEAF" --slug "$SLUG" --branch "$BR" --kind review --pr "$REVIEW_PR"
 "$TRK" record-branch "$LEAF" --repo "<repo_name>" --branch "$BR" --worktree "$WT"
 "$TRK" update-branch "$LEAF" "$BR" kind=review "pr=$REVIEW_PR" "pr_url=$PR_URL"
+# Re-review: checkout took over the closed leaf's worktree. Clear the path from its registry entry
+# (never point it at $WT: path readers would place this worktree on the closed leaf) and say where it went.
+OLDW="$(jq -r '.previous.worktree // empty' <<<"$CO")"; OLDL="$(jq -r '.previous.leaf // empty' <<<"$CO")"
+if [ -n "$OLDW" ]; then
+  ACT="$(jq -r .previous.action <<<"$CO")"
+  echo "re-review: $ACT $OLDW (leaf ${OLDL:-unknown}) as $WT"
+  [ -n "$OLDL" ] && [ "$OLDL" != "$LEAF" ] && {
+    "$TRK" update-branch "$OLDL" "$BR" "worktree=" "note=worktree handed to $LEAF"
+    "$TRK" note "$OLDL" "Review worktree $OLDW $ACT for re-review $LEAF at $WT"; }
+fi
 ```
+
+**A re-review whose old worktree is still there.** `$BR` is the same `review/<n>-<head>` the
+closed leaf used, and git refuses to check out a branch a second worktree already holds. So
+`checkout` takes that worktree over, and only when `review-state.sh` finds it clean with nothing
+of ours unpushed: **reused** (moved to `$WT`) when it tracks the upstream this PR names,
+**replaced** (removed, then `$WT` added) otherwise. Both end at the author's current head. Work
+of ours there makes it exit 1 with nothing touched: say which worktree and what it holds, and
+let the user finish or discard it. The carrier is rewritten for the new leaf by the next line,
+and the old leaf's entry gets an empty `worktree` and a `note` naming the new leaf, so it no
+longer claims a live worktree.
 
 `checkout` tracks the author's head: `origin/<head>` for a same-repo PR, and for a fork PR
 `refs/pull/<n>/head` fetched to `refs/baton/review/<n>` (outside `refs/remotes`, so `fetch
