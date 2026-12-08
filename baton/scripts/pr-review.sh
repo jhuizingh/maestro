@@ -15,7 +15,15 @@
 #   checkout --worktree <path> --branch <b> [--repo <dir>] [--pr-json <file|->]
 #       Create the worktree for a PR object (stdin by default) on local branch <b>, tracking the
 #       author's head. Reuses <b> if it already exists. Emits {worktree, branch, upstream, head,
-#       cross_repo}.
+#       cross_repo}, plus `previous` on a re-review (below).
+#       RE-REVIEW. When <b> is still checked out in another worktree (a closed review leaf's),
+#       git would refuse a second checkout, so that worktree is taken over for <path>:
+#         reused    it tracks the same upstream this PR names: `git worktree move`d to <path>
+#         replaced  it tracks a different one, or could not be moved: removed, then <path> added
+#       Either way it ends at the author's current head. Only when review-state.sh says it is
+#       clean with nothing of ours unpushed; otherwise exit 1 with nothing touched. Never the
+#       primary clone. previous = {action: reused|replaced, worktree: <old path>, leaf: <the
+#       old carrier's leaf, or "">}; the caller moves the registry and carrier to the new leaf.
 #   sync [--worktree <dir>] [--no-fetch]
 #       Fetch the PR head and bring the worktree up to it without ever discarding work of ours.
 #       Emits the sync result below.
@@ -285,7 +293,45 @@ _checkout() {
   ref="$(_fetch_head "$n" "$head" "$cross")" || exit 1
   sha="$(_git rev-parse --verify --quiet "$ref^{commit}")" || _die "fetched $ref but cannot read it"
 
-  if [ -e "$WT" ]; then
+  # The upstream this checkout tracks. A branch already configured with a different one is for a
+  # different head (a fork PR that was same-repo, a renamed head), so its worktree is replaced,
+  # never reused.
+  local want_remote want_merge held="" prev_leaf="" action=""
+  if [ "$cross" = true ]; then want_remote=.; want_merge="$ref"
+  else want_remote=origin; want_merge="refs/heads/$head"; fi
+
+  if [ ! -e "$WT" ] && _git rev-parse --verify --quiet "refs/heads/$BR" >/dev/null; then
+    held="$(_held_by "$BR")"
+    if [ -n "$held" ] && [ ! -e "$held" ]; then
+      _git worktree prune 2>/dev/null; held="$(_held_by "$BR")"
+    fi
+  fi
+  if [ -n "$held" ]; then
+    # A re-review: a closed leaf's worktree still has $BR checked out, and git refuses to check
+    # one branch out twice. Take that worktree over for $WT, but only when nothing of ours is in
+    # it — review-state.sh is the one judge of "ours", as it is for cleanup.
+    [ "$held" != "$(_primary)" ] || _die "$BR is checked out in the primary clone $held — switch it back to its default branch first"
+    local rs dirty unpushed
+    rs="$("$(dirname "$0")/review-state.sh" --repo "$held" 2>/dev/null)" || rs='{}'
+    dirty="$(jq -r '.dirty // "unknown"' <<<"$rs")"; unpushed="$(jq -r '.unpushed // "unknown"' <<<"$rs")"
+    [ "$dirty" = no ] && [ "$unpushed" = no ] \
+      || _die "$BR is checked out in $held, which holds work of ours (dirty: $dirty, unpushed commits: $unpushed) — nothing was touched; finish or discard it there first"
+    prev_leaf="$("$(dirname "$0")/task-identity.sh" --carrier-leaf "$held" 2>/dev/null || true)"
+    if [ "$(_git config --get "branch.$BR.remote" 2>/dev/null)" = "$want_remote" ] \
+       && [ "$(_git config --get "branch.$BR.merge" 2>/dev/null)" = "$want_merge" ] \
+       && _git worktree move "$held" "$WT" 2>/dev/null; then
+      action=reused
+    else
+      _git worktree remove "$held" 2>/dev/null \
+        || _die "could not remove $held to replace it (locked, or changed since it was checked)"
+      _git worktree add --quiet "$WT" "$BR" 2>/dev/null || _die "could not add a worktree for existing branch $BR"
+      action=replaced
+    fi
+    # Nothing of ours is on it, so bringing it to the author's head loses nothing — the same
+    # move a sync makes, whether the author pushed or force-pushed.
+    git -C "$WT" reset --quiet --hard "$sha" 2>/dev/null || _die "could not bring $WT to $sha"
+    _git config "branch.$BR.baton-synced" "$sha"
+  elif [ -e "$WT" ]; then
     [ "$(git -C "$WT" rev-parse --abbrev-ref HEAD 2>/dev/null)" = "$BR" ] \
       || _die "$WT already exists and is not a worktree on $BR"
   elif _git rev-parse --verify --quiet "refs/heads/$BR" >/dev/null; then
@@ -305,9 +351,19 @@ _checkout() {
   _git config "branch.$BR.baton-pr" "$n"
 
   jq -cn --arg wt "$WT" --arg br "$BR" --arg up "$ref" --arg head "$(git -C "$WT" rev-parse HEAD)" \
-    --argjson cross "$cross" \
-    '{worktree:$wt, branch:$br, upstream:$up, head:$head, cross_repo:$cross}'
+    --argjson cross "$cross" --arg action "$action" --arg held "$held" --arg pl "$prev_leaf" \
+    '{worktree:$wt, branch:$br, upstream:$up, head:$head, cross_repo:$cross}
+     + (if $action == "" then {} else {previous: {action:$action, worktree:$held, leaf:$pl}} end)'
 }
+
+# The worktree that has refs/heads/$1 checked out, or nothing.
+_held_by() {
+  _git worktree list --porcelain 2>/dev/null | awk -v b="branch refs/heads/$1" '
+    /^worktree / { wt = substr($0, 10) }
+    $0 == b      { print wt; exit }'
+}
+# The primary clone: the first entry git lists.
+_primary() { _git worktree list --porcelain 2>/dev/null | awk '/^worktree /{ print substr($0, 10); exit }'; }
 
 # ------------------------------------------------------------------------------------------------
 _sync() {

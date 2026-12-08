@@ -783,7 +783,10 @@ with an ordinary `review` label a tracker already uses for other work).
 baton can't see. After a change request, the author may say elsewhere that the fix will take
 days, and there's no reason to keep a worktree on the reviewer's machine until then. A re-review
 later is a new leaf from `baton:start --review`, linked `relates-to` the previous one; one leaf
-still means one worktree.
+still means one worktree. If the closed leaf's worktree is still there, holding the same
+`review/…` branch, the new leaf takes it over — moved when it still tracks the PR's head, replaced
+otherwise — but only when it is clean with nothing of ours unpushed; otherwise nothing is touched
+and baton says so.
 
 **A review waiting on you comes first.** `baton:start --review` creates the leaf at priority 0,
 and `pr-review.sh rank` puts every open review whose PR still waits on you (review requested, or

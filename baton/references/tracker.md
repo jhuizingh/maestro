@@ -635,8 +635,10 @@ A **review entry** (a worktree on somebody else's PR, from `baton:start --review
 later step reads the PR from here (or the carrier's `REVIEW_PR`) and never from the branch name.
 Its status goes `open` → `reviewed` when the reviewer closes it, whatever became of the PR, and
 `baton:finish` records `review_state` (our latest effective review: `APPROVED`,
-`CHANGES_REQUESTED`, `DISMISSED`, `COMMENTED`, `NONE` or `unknown`) for information only. An
-entry with no `kind` is an ordinary task.
+`CHANGES_REQUESTED`, `DISMISSED`, `COMMENTED`, `NONE` or `unknown`) for information only. When a
+re-review takes over a closed review's clean worktree (`baton:start --review`, R4), the old
+leaf's entry gets an empty `worktree` and `note: "worktree handed to <new leaf>"`. An entry with
+no `kind` is an ordinary task.
 
 **`repo` is the member repo's name — its directory basename (`maestro`), never a path.** The
 registry is shared through the tracker, and a path is only meaningful on the machine that wrote
