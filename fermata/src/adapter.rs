@@ -7,15 +7,20 @@ use regex::Regex;
 use std::path::Path;
 use std::time::Duration;
 
-pub fn ticket_key(cfg: &TicketCfg, labels: &[String]) -> Option<String> {
-    if cfg.key_from != "label" {
-        return None;
-    }
+/// The task's ticket key: `pattern` applied to its labels (`key_from: label`), or to the external
+/// ref it goes by, its own or inherited, then to its labels (`key_from: remote`).
+pub fn ticket_key(cfg: &TicketCfg, labels: &[String], remote: Option<&str>) -> Option<String> {
     let re = Regex::new(&cfg.pattern).ok()?;
-    labels.iter().find_map(|l| {
-        let c = re.captures(l)?;
+    let grab = |s: &str| {
+        let c = re.captures(s)?;
         Some(c.get(1).unwrap_or(c.get(0)?).as_str().to_string())
-    })
+    };
+    let from_labels = || labels.iter().find_map(|l| grab(l));
+    match cfg.key_from.as_str() {
+        "label" => from_labels(),
+        "remote" => remote.and_then(grab).or_else(from_labels),
+        _ => None,
+    }
 }
 
 pub fn fill(template: &str, key: &str) -> String {
@@ -250,9 +255,38 @@ mod tests {
     #[test]
     fn key_from_label() {
         let l = vec!["repo-x".into(), "jira-ABC-12".into()];
-        assert_eq!(ticket_key(&cfg(), &l).as_deref(), Some("ABC-12"));
-        assert_eq!(ticket_key(&cfg(), &["x".into()]), None);
+        assert_eq!(ticket_key(&cfg(), &l, None).as_deref(), Some("ABC-12"));
+        assert_eq!(ticket_key(&cfg(), &["x".into()], None), None);
+        assert_eq!(
+            ticket_key(&cfg(), &l, Some("jira-ABC-99")).as_deref(),
+            Some("ABC-12"),
+            "key_from: label ignores the external ref"
+        );
         assert_eq!(ticket_url(&cfg(), "A-1").unwrap(), "https://j/browse/A-1");
+    }
+
+    #[test]
+    fn key_from_remote() {
+        let c = TicketCfg {
+            key_from: "remote".into(),
+            ..cfg()
+        };
+        let l = vec!["jira-ABC-12".into()];
+        assert_eq!(
+            ticket_key(&c, &l, Some("jira-ABC-99")).as_deref(),
+            Some("ABC-99")
+        );
+        assert_eq!(
+            ticket_key(&c, &l, None).as_deref(),
+            Some("ABC-12"),
+            "falls back to labels"
+        );
+        assert_eq!(
+            ticket_key(&c, &l, Some("gh-9")).as_deref(),
+            Some("ABC-12"),
+            "a ref the pattern misses"
+        );
+        assert_eq!(ticket_key(&c, &[], None), None);
     }
 
     #[test]

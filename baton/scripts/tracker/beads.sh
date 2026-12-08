@@ -174,6 +174,7 @@ _NORMALIZE="$_NORM_STATUS_DEF$_STATE_NORM_DEF"'
     assignee:            (.assignee // null),
     labels:              (.labels // []),
     parent:              (.parent // null),
+    external_ref:        ((.external_ref // "") | if . == "" then null else . end),
     created_at:          (.created_at // null),
     updated_at:          (.updated_at // null),
     closed_at:           (.closed_at // null),
@@ -321,10 +322,11 @@ case "$VERB" in
   create)
     TITLE="${1:-}"; shift || true
     [ -n "$TITLE" ] || _die "create needs a title"
-    DESC=""; PARENT=""; LABELS=""; PRIORITY=""
+    DESC=""; PARENT=""; LABELS=""; PRIORITY=""; XREF=""
     while [ $# -gt 0 ]; do
       case "$1" in
         --description) DESC="${2:-}";     shift 2 || _die "option '$1' needs a value" ;;
+        --external-ref) XREF="${2:-}";    shift 2 || _die "option '$1' needs a value" ;;
         --parent)      PARENT="${2:-}";   shift 2 || _die "option '$1' needs a value" ;;
         --labels)      LABELS="${2:-}";   shift 2 || _die "option '$1' needs a value" ;;
         --priority)    PRIORITY="${2:-}"; shift 2 || _die "option '$1' needs a value" ;;
@@ -336,6 +338,7 @@ case "$VERB" in
     [ -n "$PARENT" ]   && ARGS+=(--parent "$PARENT")
     [ -n "$LABELS" ]   && ARGS+=(--labels "$LABELS")
     [ -n "$PRIORITY" ] && ARGS+=(-p "$PRIORITY")
+    [ -n "$XREF" ]     && ARGS+=(--external-ref "$XREF")
     OUT="$(_bd "${ARGS[@]}" 2>/dev/null)" || _die "create failed"
     # Print ONLY the id. A caller capturing `$(tracker.sh create …)` must get something it can
     # use as an id without parsing.
@@ -352,6 +355,10 @@ case "$VERB" in
       case "$1" in
         --status)   ARGS+=(--status "${2:-}");   shift 2 || _die "option '$1' needs a value" ;;
         --priority) ARGS+=(--priority "${2:-}"); shift 2 || _die "option '$1' needs a value" ;;
+        # An empty value clears it: bd stores the empty string, which `get` reads back as null.
+        --external-ref)
+          [ $# -ge 2 ] || _die "option '$1' needs a value"
+          ARGS+=(--external-ref "$2"); shift 2 ;;
         --title)
           [ -n "${2:-}" ] || _die "update: --title must not be empty"
           ARGS+=(--title "$2"); shift 2 || _die "option '$1' needs a value" ;;
@@ -558,7 +565,7 @@ case "$VERB" in
       registry_substrate: "comments",
       decisions: true,
       tools: [$bin, "jq"],
-      update_fields: ["status","priority","title","description"],
+      update_fields: ["status","priority","title","description","external_ref"],
       verbs: ["get","list","ready","children","deps","label-list","whoami",
               "create","update","claim","close","reopen",
               "label-add","label-remove","link","note","state",

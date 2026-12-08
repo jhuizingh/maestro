@@ -181,6 +181,23 @@ pub fn task(
         priority: t.task.priority,
         labels: t.task.labels.clone(),
         parent: t.task.parent.clone(),
+        ancestors: t
+            .task
+            .ancestors
+            .iter()
+            .map(|a| api::Ancestor {
+                id: a.id.clone(),
+                title: a.title.clone(),
+                kind: a.kind.clone(),
+                status: a.status.clone(),
+                external_ref: a.external_ref.clone(),
+            })
+            .collect(),
+        ancestors_truncated: t.task.ancestors_truncated,
+        remote: t.task.remote.as_ref().map(|r| api::Remote {
+            reference: r.reference.clone(),
+            from: r.from.clone(),
+        }),
         badge: badge(t.badge),
         badge_text: t.badge_text(),
         rank,
@@ -244,6 +261,16 @@ pub fn task(
                 title: e.title.clone(),
                 url: e.url.clone(),
             }),
+            ancestors: i
+                .ancestors
+                .iter()
+                .map(|a| api::TicketAncestor {
+                    key: a.key.clone(),
+                    title: a.title.clone(),
+                    url: a.url.clone(),
+                    kind: a.kind.clone(),
+                })
+                .collect(),
             extra_links: i
                 .extra_links
                 .iter()

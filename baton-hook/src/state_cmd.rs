@@ -280,7 +280,7 @@ fn observe(o: &Opts, store: &Store, leaf: &str) -> Result<Value, String> {
     let written = store
         .update_task(leaf, create, |t| {
             if let Some(tr) = tracker {
-                t.tracker = Some(tr);
+                t.tracker = Some(tr.keep_ancestry(t.tracker.as_ref()));
             }
             if let Some(d) = decisions {
                 t.decisions = Some(d);
@@ -335,7 +335,7 @@ fn write(o: &Opts, store: &Store, leaf: &str) -> Result<Value, String> {
                 }
             }
             if let Some(tr) = tracker {
-                t.tracker = Some(tr);
+                t.tracker = Some(tr.keep_ancestry(t.tracker.as_ref()));
             }
             t.last_activity = baton_state::Activity {
                 at: now.clone(),

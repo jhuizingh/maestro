@@ -127,8 +127,8 @@ argument after the verb.
 
 | verb | does |
 |---|---|
-| `create <title> [--description <t>] [--parent <id>] [--labels a,b] [--priority <n>]` | creates a task; prints **only the new id**. |
-| `update <id> [--status <s>] [--priority <n>] [--title <t>] [--description <t> \| --description-file <path\|->]` | updates fields. The text flags **replace** — see below. |
+| `create <title> [--description <t>] [--parent <id>] [--labels a,b] [--priority <n>] [--external-ref <ref>]` | creates a task; prints **only the new id**. |
+| `update <id> [--status <s>] [--priority <n>] [--title <t>] [--description <t> \| --description-file <path\|->] [--external-ref <ref>]` | updates fields. The text flags **replace** — see below. `--external-ref ''` clears the external ref. |
 | `claim <id>` | assign to the current user **and** set `in_progress`. One verb because every backend does both, and callers always want both. |
 | `close <id> --reason <text>` | closes with a reason. |
 | `reopen <id>` | reopens. |
@@ -500,6 +500,7 @@ tolerate that rather than assume a backend is beads.
   "assignee": "…",
   "labels": ["architecture", "baton"],
   "parent": "jbh-sh5",
+  "external_ref": null,
   "created_at": "2026-08-18T18:27:33Z",
   "updated_at": "2026-08-28T18:26:05Z",
   "closed_at": null,
@@ -508,6 +509,19 @@ tolerate that rather than assume a backend is beads.
             "next": null, "by": "…", "at": "2026-08-28T18:26:05Z"}
 }
 ```
+
+**`parent` is the one task directly above this one, or `null`.** A backend reports only that; the
+whole chain (parent, grandparent, …) is walked by baton when it writes the state directory
+(`state.md`, `tracker.ancestors`), so no backend has to, and no `get` turns into one call per
+level.
+
+**`external_ref` is this task's id in an outside tracker that is the official record, or
+`null`.** A context that tracks its work in Jira, say, keeps a local task that mirrors the ticket
+and records the ticket there (`jira-ABC-123`, or a URL: the value is opaque to baton, and a
+context's frontend adapter reads it). Local tasks split under that one carry none of their own:
+they inherit it through their ancestors (`state.md`, `tracker.remote`), so the outside tracker
+never learns of them. beads maps bd's own `external_ref` field; an empty value reads as `null`. A
+backend that *is* the official tracker (a `jira` backend) has no outside ref and emits `null`.
 
 **`state` is the declared state, or `null`** when none was declared. Its `state` names one of the
 closed vocabulary in [declared-state.md](./declared-state.md); a stored value that cannot be read,
@@ -847,7 +861,7 @@ Proof the verb set is sufficient without building it.
 | `get` | `GET /rest/api/3/issue/{key}` → `fields.summary`→`title`, `fields.description`→`description`, `fields.labels`→`labels`, `fields.parent.key`→`parent`. `acceptance_criteria` is a custom field (`customfield_NNNNN`), configured per context. |
 | `status` mapping | Jira statuses are per-workflow, so the context configures the map: `To Do`→`open`, `In Progress`→`in_progress`, `Blocked`→`blocked`, anything in the `Done` **status category**→`closed`, else `unknown`. |
 | `list` / `ready` | JQL — `project = X AND status = "To Do"`; `ready` is JQL plus a blocked-by-open-issue filter. |
-| `create` | `POST /rest/api/3/issue`; `--parent` sets `fields.parent`. |
+| `create` | `POST /rest/api/3/issue`; `--parent` sets `fields.parent`. `--external-ref` is refused (exit 2): Jira is the official tracker here, so `external_ref` is always `null`. |
 | `update --title/--description` | `PUT /rest/api/3/issue/{key}` with `fields.summary` / `fields.description` (ADF). Both are ordinary edits under a normal project role, so `update_fields` lists them. |
 | `claim` | `PUT .../assignee` + a transition to In Progress. Two calls behind one verb — exactly why `claim` is a verb rather than two `update`s. |
 | `close` | a transition; the reason goes in a comment (Jira has no close-reason field). |

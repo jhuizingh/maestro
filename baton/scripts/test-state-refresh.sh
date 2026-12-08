@@ -251,6 +251,43 @@ REFRESH --task t-6 >/dev/null
 _eq "the reviews unreadable: whether it was pushed is unknown" "$(jq -r '.review.pushed_since' "$SD/tasks/t-6.json")" unknown
 rm -f "$TMP/forge/login"
 
+echo "== ancestry: the local tree and the inherited external ref (jbh-py07)"
+# t-90 (closed, so not in the list) > t-91 (open epic, in the list) > t-92 (active) > t-93 (active)
+jq '. + [
+  {id: "t-90", title: "Root stream", type: "epic", status: "closed", labels: [], parent: null},
+  {id: "t-91", title: "Billing", type: "epic", status: "open", labels: [], parent: "t-90", external_ref: "jira-ABC-100"},
+  {id: "t-92", title: "Retry exports", status: "in_progress", labels: [], parent: "t-91", external_ref: "jira-ABC-110"},
+  {id: "t-93", title: "Retry queue", status: "in_progress", labels: [], parent: "t-92", external_ref: ""},
+  {id: "t-94", title: "Loop a", status: "in_progress", labels: [], parent: "t-95"},
+  {id: "t-95", title: "Loop b", status: "open", labels: [], parent: "t-94"},
+  {id: "t-96", title: "Orphan", status: "in_progress", labels: [], parent: "t-gone"}
+]' "$DB/tasks.json" >"$DB/x" && mv "$DB/x" "$DB/tasks.json"
+: >"$DB/calls"
+REFRESH >/dev/null
+_eq "ancestors, nearest first, through a closed one the list lacks" \
+  "$(jq -c '[.tracker.ancestors[] | [.id, .title, .status]]' "$SD/tasks/t-93.json")" \
+  '[["t-92","Retry exports","in_progress"],["t-91","Billing","open"],["t-90","Root stream","closed"]]'
+_eq "…the closed one read with one get" "$(grep -c '^get t-90$' "$DB/calls")" 1
+_eq "an empty external_ref inherits the nearest ancestor's" \
+  "$(jq -c '[.tracker.external_ref, .tracker.remote]' "$SD/tasks/t-93.json")" '[null,{"ref":"jira-ABC-110","from":"t-92"}]'
+_eq "its own external_ref is its remote" "$(jq -c .tracker.remote "$SD/tasks/t-92.json")" '{"ref":"jira-ABC-110","from":null}'
+_eq "a top-level task has no ancestors and no remote" "$(jq -c '[.tracker.ancestors, .tracker.remote]' "$SD/tasks/t-1.json" 2>/dev/null || jq -c '[.tracker.ancestors, .tracker.remote]' "$SD/tasks/t-4.json")" '[[],null]'
+_eq "a loop stops and says so" "$(jq -c '[[.tracker.ancestors[].id], .tracker.ancestors_truncated]' "$SD/tasks/t-94.json")" '[["t-95"],true]'
+_eq "an unreadable parent ends the walk with its id alone" "$(jq -c '.tracker.ancestors' "$SD/tasks/t-96.json")" \
+  '[{"id":"t-gone","title":null,"type":null,"status":null,"external_ref":null}]'
+_eq "the backlog's parents are not read" "$(grep -c '^get t-gone$' "$DB/calls")" 1
+: >"$DB/calls"
+REFRESH --task t-93 >/dev/null
+_eq "--task walks the chain with a get per level" \
+  "$(jq -c '[.tracker.ancestors[].id]' "$SD/tasks/t-93.json")/$(grep -c '^get t-9[012]$' "$DB/calls")" '["t-92","t-91","t-90"]/3'
+"$BATON_HOOK_BIN" state write --context t --leaf t-93 --step resume \
+  --tracker "$(jq -c '.[] | select(.id == "t-93")' "$DB/tasks.json")" >/dev/null
+_eq "a skill's tracker write keeps the walk while the parent is the same" \
+  "$(jq -c '[[.tracker.ancestors[].id], .tracker.remote.ref]' "$SD/tasks/t-93.json")" '[["t-92","t-91","t-90"],"jira-ABC-110"]'
+"$BATON_HOOK_BIN" state write --context t --leaf t-93 --step resume \
+  --tracker "$(jq -c '.[] | select(.id == "t-93") | .parent = "t-91"' "$DB/tasks.json")" >/dev/null
+_eq "…and drops it when the parent changed, until the next refresh" "$(jq -c '.tracker.ancestors' "$SD/tasks/t-93.json")" '[]'
+
 echo "== skipped"
 _eq "BATON_STATE_REFRESH=off" "$(BATON_STATE_REFRESH=off REFRESH | jq -r .result)" skipped
 _eq "no binary: reads nothing" \

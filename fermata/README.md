@@ -98,6 +98,7 @@ could not tell who you are on the tracker, fermata shows everyone, saying so in 
 | Decisions | `j`/`k` · `1`-`9` pre-fill option · `a` answer · `Q` ask a question · `Enter` detail, or on a prompt open in a pane, go to that pane |
 | Sessions | `Enter` jump · `0`–`9`, `M-a`…`M-z` jump to the row with that key (`M-` needs Option sent as Meta) · `r` quick reply · `e` describe · `x` close (asks: `y` kill claude + pane, `k` claude only) · `X` closed list (`Enter` reopens, asks first) · `B` save snapshot (backup) · `L` restore snapshot (asks first) · `l` session log · `v` transcript · `o` the session's task |
 | Tasks, Decisions, Sessions | `/` filter as you type (k9s-style) · `Enter` lock it · `Esc` (typing or locked) back to the whole list |
+| Tasks, Decisions | `T` tree ↔ flat: tasks nest under their epics and parent tasks (any depth), decisions under their task · `space` fold or unfold the row under the cursor (`Enter` too, on an epic row) · `z` fold all · `Z` unfold all. A folded row keeps its count of what needs you |
 | Tasks, Decisions, Sessions | `S` then a highlighted column letter: sort by that column (the same letter flips it) · `S` `S` back to the default order |
 | Viewer | `j`/`k` · `Space`/`b` page · `g`/`G` · `Enter` expand tool call · `/` search · `n`/`N` · `t` the transcript behind the entry |
 

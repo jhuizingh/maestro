@@ -27,8 +27,8 @@ pub mod workflow;
 pub use launch::{Launch, LaunchState};
 pub use model::{Activity, Event, Session, Task, Tmux, Waiting, Workflow};
 pub use observed::{
-    BranchEntry, Checks, Counts, Decision, Observed, ObservedChange, Review, Run, Summary,
-    TaskList, TrackerTask, Whoami,
+    Ancestor, BranchEntry, Checks, Counts, Decision, Observed, ObservedChange, Remote, Review, Run,
+    Summary, TaskList, TrackerTask, Whoami,
 };
 pub use store::{Store, Written};
 
