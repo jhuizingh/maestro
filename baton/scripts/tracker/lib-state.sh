@@ -16,6 +16,33 @@ STATE_VALUES="waiting-on-me waiting-on-action working waiting-on-review blocked 
 
 _state_die() { echo "tracker[${BATON_TRACKER_TYPE:-?}]: $*" >&2; exit 1; }
 
+# Takes -f/--force out of a `state` call's arguments (anywhere after the id), so the rest can go
+# to _state_build unchanged. Sets STATE_FORCE (yes|no) and STATE_ARGS. A value-taking option keeps
+# its value, so `--why -f` is a reason that reads "-f", not a force.
+_state_split_force() {
+  STATE_FORCE=no; STATE_ARGS=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -f|--force) STATE_FORCE=yes; shift ;;
+      --on|--until|--why|--next|--by)
+        STATE_ARGS+=("$1"); [ $# -ge 2 ] && { STATE_ARGS+=("$2"); shift; }; shift ;;
+      *) STATE_ARGS+=("$1"); shift ;;
+    esac
+  done
+}
+
+# A closed task refuses a declared-state write unless --force was given: closing makes the state
+# irrelevant, so a write there is nearly always a caller running late (references/declared-state.md,
+# "Closed tasks"). Exit 5, distinct from a refused value (1), so a caller can tell it apart and
+# decide whether to retry with --force. $1 = id, $2 = the requested state or `clear`.
+STATE_EXIT_CLOSED=5
+_state_refuse_closed() {
+  local what="set its declared state to '$2'"
+  [ "$2" = clear ] && what="clear its declared state"
+  echo "tracker[${BATON_TRACKER_TYPE:-?}]: WARNING $1 is closed: refused to $what, and nothing was changed. Pass -f/--force to apply it to the closed task anyway." >&2
+  exit "$STATE_EXIT_CLOSED"
+}
+
 _state_known() { # $1 = state name
   local s
   for s in $STATE_VALUES; do [ "$s" = "$1" ] && return 0; done

@@ -92,9 +92,13 @@ skipped with `BATON_STATE_WRITE_THROUGH=off`, which tests not about it set.
 | 1 | usage error, unknown verb, unreadable context, missing backend |
 | 3 | **not found** — the id does not exist in this tracker |
 | 4 | **unsupported** — this backend does not implement this verb |
+| 5 | **closed** — the task is closed and this verb refuses a closed task unless given `-f`/`--force` (today only `state`). Nothing was changed; stderr carries a `WARNING` naming the task, that it is closed, what was refused, and that `--force` applies it. |
 
-3 and 4 are distinct from 1 on purpose: a caller may reasonably continue past either
-("no such bead in this context", "this backend has no registry"), and neither is a bug.
+3, 4 and 5 are distinct from 1 on purpose: a caller may reasonably continue past each
+("no such bead in this context", "this backend has no registry", "that task already closed"),
+and none is a bug. 5 refuses rather than applying with a warning, so a write that arrives after
+the close (a skill running late, a relay replay) changes nothing unless its caller says it means
+it.
 
 **A missing tracker directory is a 1, and it has to be checked before the verb runs.** An
 explicitly-passed `--context` that is unreadable or not JSON fails in `tracker.sh`; a context that
@@ -135,7 +139,7 @@ argument after the verb.
 | `label-add <id> <label>` / `label-remove <id> <label>` | one label per call. |
 | `link <from> <to> --type <blocks\|parent-child\|relates-to\|discovered-from>` | records a dependency edge. |
 | `note <id> <text>` | appends to the task's long-form notes. |
-| `state <id> <state> [--on <t>] [--until YYYY-MM-DD] [--why <t>] [--next <t>] [--by <who>]` / `state <id> clear` | sets (or clears) the task's **declared state** from a closed vocabulary, stamped with when and by whom; prints the stored object. `waiting-on-me` and `waiting-on-action` claim an open task, and leaving `waiting-on-me` removes `needs-decision`. Refused on a closed task. The vocabulary, required fields and bookkeeping are in [declared-state.md](./declared-state.md). |
+| `state <id> [-f\|--force] <state> [--on <t>] [--until YYYY-MM-DD] [--why <t>] [--next <t>] [--by <who>]` / `state <id> [-f\|--force] clear` | sets (or clears) the task's **declared state** from a closed vocabulary, stamped with when and by whom; prints the stored object. `waiting-on-me` and `waiting-on-action` claim an open task, and leaving `waiting-on-me` removes `needs-decision`. On a closed task it is refused with exit 5 and a warning unless `-f`/`--force` is given, which applies it (and never reopens or claims the task). The vocabulary, required fields and bookkeeping are in [declared-state.md](./declared-state.md). |
 
 **`--priority` is a number, and `0` is the highest.** A backend maps it onto its own scale (beads
 is `0`–`4` already, and passes it through).
@@ -801,7 +805,7 @@ older baton (or a hand inspection with `bd label list`) working.
 | `baton:resume` | `get`, `state` (`working`, unless the declared state still holds); `label-add` + `note` only for a user-directed `autonomous-safe` grant, then `tracker-sync.sh push` |
 | `baton:status` | `get`, `deps`, **`list-branches`** (read-only: never `claim`, `sync`, or any write) — read through `scripts/branch-readiness.sh` |
 | `baton:pr` | `get`, **`update-branch`** (`status=pr-open`, `pr=<n>`), `state` (`waiting-on-review`); `label-add` + `note` only for a user-directed `autonomous-safe` grant; then `tracker-sync.sh push` |
-| `baton:finish` | `get`, `close`, `label-add`, `state` (`waiting-until` or `done-pending-cleanup` when the leaf stays open, `waiting-on-action` when a criterion waits on the user), `note` (a user-directed `autonomous-safe` grant only), **`update-branch`** (`status=merged\|no-change\|reviewed`, `ready=yes`, `review_state`, …), **`list-branches`** (a review's `pr_url`); then `tracker-sync.sh push` |
+| `baton:finish` | `get`, `close`, `label-add`, `state` (`clear` just before `close`, `waiting-until` or `done-pending-cleanup` when the leaf stays open, `waiting-on-action` when a criterion waits on the user), `note` (a user-directed `autonomous-safe` grant only), **`update-branch`** (`status=merged\|no-change\|reviewed`, `ready=yes`, `review_state`, …), **`list-branches`** (a review's `pr_url`); then `tracker-sync.sh push` |
 | `baton:cleanup-worktrees` | `get`, **`list-branches`** — read through `scripts/branch-readiness.sh` |
 | `baton:split` | `get`, `create`, `link`, `update`, `label-add`, `note`; then `tracker-sync.sh push` |
 | `baton:task-add` | `create`, `note` (the `autonomous-safe` provenance note); then `tracker-sync.sh push` |

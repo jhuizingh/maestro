@@ -826,7 +826,31 @@ _eq "…and removes the state"                 "$(_t get st-1 | jq -c .state)" "
 _eq "clear takes no options"                 "$(_t state st-1 clear --why x >/dev/null 2>&1; echo $?)" "1"
 
 _mkissue st-2 closed
-_eq "a closed task takes no state"           "$(_t state st-2 working >/dev/null 2>&1; echo $?)" "1"
+jq -c '.metadata = {baton_state: "{\"state\":\"waiting-on-review\",\"on\":\"#131\"}"}' "$STUBDB/st-2.json" >"$STUBDB/st-2.t" && mv "$STUBDB/st-2.t" "$STUBDB/st-2.json"
+ERR="$(_t state st-2 working 2>&1 >/dev/null)"; RC=$?
+_eq  "a closed task refuses a state write with exit 5 (CLOSED), not 1" "$RC" "5"
+_has "…warning that names the task and that it is closed" "$ERR" "WARNING st-2 is closed"
+_has "…says what was refused"                "$ERR" "refused to set its declared state to 'working'"
+_has "…and how to apply it anyway"           "$ERR" "-f/--force"
+_eq  "…and changes nothing"                  "$(_t get st-2 | jq -r .state.state)" "waiting-on-review"
+ERR="$(_t state st-2 clear 2>&1 >/dev/null)"; RC=$?
+_eq  "an unforced clear is refused the same way" "$RC" "5"
+_has "…naming the clear"                     "$ERR" "refused to clear its declared state"
+_eq  "a bad state name on a closed task is still a refused value (1)" \
+     "$(_t state st-2 snoozing >/dev/null 2>&1; echo $?)" "1"
+_eq  "--force applies a state to a closed task" \
+     "$(_t state st-2 --force done-pending-cleanup | jq -r .state)" "done-pending-cleanup"
+_eq  "…and it reads back"                    "$(_t get st-2 | jq -r .state.state)" "done-pending-cleanup"
+_eq  "…without reopening the task"           "$(_t get st-2 | jq -r .status)" "closed"
+_t state st-2 waiting-on-action --on "x" -f >/dev/null
+_eq  "-f works after the options too, and never claims a closed task" "$(_t get st-2 | jq -r .status)" "closed"
+_eq  "clear --force settles a stale state"   "$(_t state st-2 clear --force)" "null"
+_eq  "…and removes it"                       "$(_t get st-2 | jq -c .state)" "null"
+_mkissue st-5 open
+_t state st-5 paused --why -f >/dev/null
+_eq  "--why -f is a reason, not a force"     "$(_t get st-5 | jq -r .state.why)" "-f"
+_eq  "--force on an open task is harmless"   "$(_t state st-5 -f working | jq -r .state)" "working"
+_eq  "an open task needs no --force"         "$(_t state st-5 blocked --on y >/dev/null 2>&1; echo $?)" "0"
 _mkissue st-3 open
 jq -c '.metadata = {baton_state: "not json"}' "$STUBDB/st-3.json" >"$STUBDB/st-3.t" && mv "$STUBDB/st-3.t" "$STUBDB/st-3.json"
 _eq "an unreadable stored state is unknown, never none" "$(_t get st-3 | jq -r .state.state)" "unknown"

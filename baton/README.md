@@ -337,7 +337,9 @@ a session sets the rest, including `waiting-on-action --on "<what to do>"` when 
 user to do something. At each turn end the session hook records whether the turn declared it, so
 a reader can show "state not declared" instead of guessing from the pane. A reader such as fermata then shows the declared state instead of
 guessing it, and flags it when the world disagrees (a "working" task nobody has touched for
-hours). The vocabulary, the bookkeeping the verb does, and the cross-checks are in
+hours). `baton:finish` clears it just before closing; a write to an already-closed task is
+refused (exit 5, with a warning) unless given `--force`. The vocabulary, the bookkeeping the verb
+does, the closed-task rule and the cross-checks are in
 [`references/declared-state.md`](./references/declared-state.md).
 
 ### A sweep finds what has quietly stopped
