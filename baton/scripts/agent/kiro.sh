@@ -247,6 +247,7 @@ _freshness() {
   jq -cn --arg i "$installed" --arg l "$latest" --arg s "$state" --arg a "$action" --arg c "$cmd" \
     --arg w "$(printf '%s\n' ${warns[@]+"${warns[@]}"})" '
     {running: $i, installed: $i, latest: $l, state: $s, action: $a, command: $c,
+     running_drift: (if $i == "" then "unknown" else "none" end),
      warnings: ($w | split("\n") | map(select(. != "")))}'
 }
 
@@ -320,7 +321,12 @@ case "$VERB" in
   freshness)
     FETCH=yes
     while [ $# -gt 0 ]; do
-      case "$1" in --no-fetch) FETCH=no; shift ;; *) _die "freshness: unknown argument '$1'" ;; esac
+      case "$1" in
+        --no-fetch) FETCH=no; shift ;;
+        # Accepted and ignored: a kiro session runs the installed power, so RUNNING is INSTALLED.
+        --running) [ $# -ge 2 ] || _die "freshness: --running needs a value"; shift 2 ;;
+        *) _die "freshness: unknown argument '$1'" ;;
+      esac
     done
     _freshness "$FETCH"
     ;;

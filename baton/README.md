@@ -576,6 +576,20 @@ branch, with a working tree advertising 0.1.2 against the channel's 0.4.1. A nam
 calls that second state clean, so the warning compares the checkout to the ref by commit —
 an update installs from the checkout, so a wrong one can install something never released.
 
+**Saying it again where it matters.** `align` reports `restart-needed` once, at session start, and
+a long session that never restarts keeps following the old skills. That is harmless for most
+skills, but not for the ones that write on-disk identity. In one case a session ran 0.4.2's
+`baton:start` twice after 0.6.0 had landed, and minted two worktrees without the identity carrier
+0.6.0 introduced. So `baton:start` and `baton:resume` call
+[`scripts/running-check.sh`](./scripts/running-check.sh) before acting. It prints one `baton:`
+warning naming both versions when the skill being run is not the installed one: older (restart
+to pick up the update), or newer than a stale install record (the scripts found through the
+record are then older than the skill calling them). It reads `RUNNING` from where the skill's
+own text was loaded (`${CLAUDE_SKILL_DIR}`), because a skill's Bash shell finds scripts through
+the install record, and asking from there would always answer "current". It reuses
+`agent.sh freshness --no-fetch`, so it reads only local files. It warns and never blocks: see
+`running_drift` in [references/agent.md](./references/agent.md) for why.
+
 ### Which cached copy the shell runs
 The zsh integration ([`shell/baton.zsh`](./shell/baton.zsh)) has to find a copy of
 `scripts/resolve-context.sh` on its own — it is sourced by your shell, not loaded by the plugin
@@ -595,6 +609,18 @@ So the selection compares the **version component** with zsh's version-aware `is
 boundary — every wrong shape above passes a casual eyeball, and the symptom of getting it wrong
 is silence: a fix that merged weeks ago sitting in the cache, unused, while the chpwd hook
 points `BEADS_DIR` using an older release's context resolution.
+
+Claude Code's own plugin loader, which serves skills, does not have this defect: it never globs
+the cache. It loads each plugin from the `installPath` in `installed_plugins.json`, and a missing
+directory there is a `plugin-cache-miss` error rather than a fall-back to some other cached
+version (checked against Claude Code 2.1.337, `jbh-6wkn`). A session served an older release's
+`SKILL.md` while a newer one sits in the cache is the `RUNNING` < `INSTALLED` case under
+[Is the plugin actually current?](#is-the-plugin-actually-current) instead. The loader reads
+`installPath` once, at session start, so `align` updating the plugin mid-session leaves that
+session's later steps, `cleanup` included, on the old skills until a restart or
+`/reload-plugins`, which `align` reports as `restart-needed`. A `baton:cleanup-worktrees` run once
+served 0.10.0's skill with 0.10.1 cached, and that fits this case. The run's transcript is gone,
+so this cannot be confirmed, but the cache-glob explanation is ruled out.
 
 ### The agent is behind a seam too
 baton opens sessions in a coding agent, and which agent is a per-context setting: `agent.type`
