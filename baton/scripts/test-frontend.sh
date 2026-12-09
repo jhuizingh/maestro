@@ -128,6 +128,10 @@ _reset
 "$F" --context alpha reply t-1 d1 --kind question --text '?' --via fermata --by me >/dev/null
 _has "reply --via/--by" "$(_log)" "--by me --via fermata"
 "$F" --context alpha reply t-1 d1 --kind response --text x 2>/dev/null; _eq "reply --kind response refused" "$?" "1"
+_reset
+OUT="$("$F" --context alpha reply t-1 d1 --kind reopen --text 'not an answer' --via fermata)"
+_eq "reply --kind reopen result" "$(jq -r '.result + " " + .kind' <<<"$OUT")" "recorded reopen"
+_has "reply --kind reopen argv" "$(_log)" "reply t-1 d1 --kind reopen --text not an answer --by user --via fermata"
 "$F" --context alpha reply t-1 d1 --kind answer 2>/dev/null; _eq "reply without --text refused" "$?" "1"
 _reset
 "$F" --context alpha reply t-1 d1 --kind answer --text '' >/dev/null; _eq "an empty answer is allowed" "$?" "0"

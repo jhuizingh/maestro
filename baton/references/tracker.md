@@ -195,7 +195,7 @@ flag on `update`.
 | verb | does |
 |---|---|
 | `decide <id> --question <q> [--option <o>]… [--rec <n\|text>] [--by <who>] [--id <did>]` | opens a decision on the task; prints **only the new decision id** (`d` + hex, e.g. `d4f2a91`). Adds `needs-decision`. `--rec` is an option number (refused if it names no option) or free text. `--id` exists for relay replay; a normal caller leaves it out. Exit 3 for an unknown task. |
-| `reply <id> <did> --kind answer\|question\|response --text <t> [--by <who>] [--via <channel>]` | records input on one decision. `answer`: the user's answer (the decision becomes `answered`). `question`: the user asked something about it (it stays `open`, with a pending question). `response`: the orchestrator answering that question (clears the pending question; the decision is the user's again). Exit 3 for an unknown decision; exit 1 for a resolved one. |
+| `reply <id> <did> --kind answer\|question\|response\|reopen --text <t> [--by <who>] [--via <channel>]` | records input on one decision. `answer`: the user's answer (the decision becomes `answered`). `question`: the user asked something about it (it stays `open`, with a pending question). `response`: the orchestrator answering that question (clears the pending question; the decision is the user's again). `reopen`: sends an `answered` decision back to `open` because its answer did not address the question; the text says why, and the earlier answer stays in `replies`. A `reopen` on an `open` decision changes nothing and exits 0, so a re-run or relay replay is harmless. Exit 3 for an unknown decision; exit 1 for a resolved one. |
 | `resolve <id> <did> [--outcome <text>] [--by <who>]` | closes a decision: the orchestrator acted on it, or withdrew it. Idempotent. Resolving the task's last unresolved decision removes `needs-decision`. |
 | `decisions <id> [--all]` | array of **decision objects** (below), oldest first: the unresolved ones, or every one with `--all`. |
 
@@ -216,6 +216,11 @@ start of a line, a missing label, a hand-typed timestamp). Now:
   `frontend.sh reply`).
 - **Answered is not resolved.** `answered` means the user is done and the orchestrator has not
   acted yet, which a reader can show with its age so an answer nobody picked up becomes visible.
+- **An answer that answers nothing can be taken back.** Any `reply --kind answer` makes a
+  decision `answered`, even when the text was about something else (the user typed "open the
+  kiosk in my browser" into a decision's reply box). `reply --kind reopen` returns it to `open`,
+  from the orchestrator that noticed or from a frontend at the user's word. `resolve` would be
+  wrong there: the question still stands.
 
 **`needs-decision` is maintained by the verbs**, as an index: `decide` adds it, and `resolve`
 removes it once nothing unresolved is left. A reader that wants to know cheaply whether any
@@ -578,7 +583,8 @@ cleanup run. That normalization now happens once, here.
 
 **`status` is a closed vocabulary**: `open` (waiting on the user), `answered` (the user's latest
 reply is an answer; waiting on the orchestrator), `resolved`. It is decided by the user's latest
-`answer` or `question`: a question after an answer puts the decision back to `open`.
+`answer`, `question` or `reopen`: a question or a reopen after an answer puts the decision back
+to `open`. `answer` stays the latest answer given even then; `status` says whether it stands.
 `pending_question` is that question while no `response` has followed it. `recommendation` is the
 string given: a number names an option (1-based), anything else is free text. `by` and `via`
 are whatever the writer passed (`null` when nothing was).
@@ -809,7 +815,7 @@ older baton (or a hand inspection with `bd label list`) working.
 | `baton-hook session-start` | `get` |
 | `scripts/frontend.sh` (`frontend.md`) | through `state.sh refresh` for `refresh`; `reply` (input on a decision) or `note` (any other input) only when the user sends input; `decide --id … --by session` and `resolve` for a question a task session asks in its own pane (`AskUserQuestion`), so one open there is a decision here too, resolved when the session moves past it |
 | fermata (`../fermata`) and any other frontend | **none.** It reads the state directory (`state.md`) and calls `frontend.sh` for everything else; a test fails the build if its source runs `tracker.sh`, `forge.sh`, `bd` or `gh` |
-| the orchestrator (`orchestrator-replies.md`, per-context guidance) | `decide` to ask the user, `reply --kind response` to answer their question (`--kind answer` for an answer given in the chat), `resolve` once it has acted |
+| the orchestrator (`orchestrator-replies.md`, per-context guidance) | `decide` to ask the user, `reply --kind response` to answer their question (`--kind reopen` for an answer that did not address it, `--kind answer` for an answer given in the chat), `resolve` once it has acted |
 
 `baton:beads` is the exception and is *supposed* to be: it is the beads backend's own audit
 skill, so it runs `bd` directly and says so. A second backend would get its own equivalent.

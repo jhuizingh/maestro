@@ -16,8 +16,8 @@ work (Claude Code, kiro).
   `pr-review.sh`, `bd`, `gh` or any other baton script. A field fermata needs that the files lack
   is added to the state format and written by baton. `baton/scripts/test-fermata-frontend.sh`
   enforces it.
-- Tracker writes are baton's: fermata asks for them through `frontend.sh` (`Frontend` in `src/baton.rs`): `note` and `reply`,
-  only when the user sends input, and `decide` and `resolve`, only for questions a session asks
+- Tracker writes are baton's: fermata asks for them through `frontend.sh` (`Frontend` in `src/baton.rs`): `note` and `reply`
+  (a `reopen` reply on `U` included), only when the user sends input, and `decide` and `resolve`, only for questions a session asks
   in its own pane (`prompts.rs`).
 - Sessions come only from baton's state directory, read through the `baton-state` crate
   (`src/state.rs`). fermata registers no hooks of its own and opens no agent's files except a

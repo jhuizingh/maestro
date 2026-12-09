@@ -230,7 +230,7 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
             "o/e/p/c open · w session · v conversation · a/: answer · Q ask · A resend · 1-9 option · j/k timeline · J/K item text · Enter open item · r refresh · * / + pin · Esc back"
         }
         View::Decisions => {
-            "j/k move · / filter · S sort · T tree · space fold · z/Z fold/unfold all · 1-9 pick option · a answer · Q ask · Enter detail · o/p open · Esc back"
+            "j/k move · / filter · S sort · T tree · space fold · z/Z fold/unfold all · 1-9 pick option · a answer · Q ask · U reopen answered · Enter detail · o/p open · Esc back"
         }
         View::Sessions => {
             "0-9/M-a..z jump · / filter · S sort · Enter jump/reopen · r reply · e describe · x close · X closed list · B snapshot · L restore · l log · v transcript · o task"
@@ -1653,7 +1653,7 @@ Detail:  same open keys · a answer · 1-9 pre-fill an option · j/k timeline ·
          A resend the latest answer that failed or was not received
          J/K scroll the highlighted item's full text (the panel under the timeline)
          wide (140+ cols): list beside detail · j/k move the list · Tab/Enter timeline · Tab list
-Decide:  1-9 pre-fill option N into the input bar · a free-form answer · Enter detail
+Decide:  1-9 pre-fill option N into the input bar · a free-form answer · U reopen an answered one · Enter detail
          on a prompt open in a pane (question, permission, waiting session): Enter goes to the pane
 Session: Enter jump (tmux switch-client) · r quick reply · l session log · v transcript · o its task
          0-9, M-a..M-z  act on the row with that key, as Enter (M- needs Option sent as Meta)

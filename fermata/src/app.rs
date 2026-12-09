@@ -2035,6 +2035,7 @@ impl App {
             KeyCode::Up | KeyCode::Char('k') => self.dsel = self.dsel.saturating_sub(1),
             KeyCode::Char('a') => self.start_input(String::new()),
             KeyCode::Char('Q') => self.start_input_as(String::new(), true),
+            KeyCode::Char('U') => self.reopen_decision(),
             KeyCode::Char(c) if c.is_ascii_digit() => self.pick_option(c),
             KeyCode::Char('T') => self.toggle_tree(),
             KeyCode::Char(' ') => self.toggle_fold(),
@@ -2061,6 +2062,34 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// `U` on an answered decision: its answer did not address it, so it is yours again.
+    fn reopen_decision(&mut self) {
+        let rows = self.decision_rows();
+        let Some(RowItem::Decision(r)) = rows.get(self.dsel).map(|r| &r.item) else {
+            return;
+        };
+        let (task, d) = (r.task.task_ref(), r.decision);
+        let verb = match (&d.id, d.status) {
+            (Some(id), DecisionStatus::Answered) => Verb::ReopenDecision {
+                task,
+                decision: id.clone(),
+            },
+            (None, _) => {
+                drop(rows);
+                self.status = "only a tracker decision can be reopened".into();
+                return;
+            }
+            _ => {
+                drop(rows);
+                self.status = "not answered: nothing to reopen".into();
+                return;
+            }
+        };
+        drop(rows);
+        self.status = "reopening…".into();
+        self.run_cmd(verb, After::Say("reopen failed: "));
     }
 
     /// An index key: select that row and act as `Enter` would on it.
