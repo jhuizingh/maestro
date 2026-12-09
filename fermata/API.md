@@ -319,7 +319,7 @@ trust prompt, or hung) or `failed` (its process or its pane is gone); it is work
 | `worktree`, `branch`? | |
 | `status` | a word, such as `working` or `idle` |
 | `status_message`?, `needs_input` | |
-| `waiting_on`? | while idle at its input, what it waits on: its task's newest DECISION, WAITING or FINDING note since the session began, else Claude Code's recap, else `asked a question` or `finished, nothing pending`. Null otherwise, and while its task has an open decision |
+| `waiting_on`? | while idle at its input with no dialog open, what it waits on: its task's declared state, as one line; `idle, state not declared` (plus `(declared earlier: …)`) when baton's turn-end marker says the turn ended without declaring one; for a session with no marker and no declared state, Claude Code's recap. Never read from the session's last message. Null otherwise, and while its task has an open decision |
 | `dialog`? | a dialog open in its pane: an answer waits until it closes |
 | `description`?, `last_activity`?, `tool_calls`? | |
 | `tmux` | where it was recorded as running; may be out of date |

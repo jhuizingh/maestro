@@ -417,9 +417,9 @@ impl Decision {
         self.id.is_none() && self.prompt.is_some()
     }
 
-    /// A dialog only its pane can answer.
+    /// A dialog only its pane can answer: every prompt row is one.
     pub fn pane_only(&self) -> bool {
-        self.is_prompt_row() && self.prompt.as_deref() != Some(crate::prompts::INPUT)
+        self.is_prompt_row()
     }
 
     pub fn is_open(&self) -> bool {
@@ -563,6 +563,9 @@ pub struct Session {
     pub last_message: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     pub idle_since: Option<String>,
+    /// baton's turn-end marker: `current`, `stale` or `none`; null mid-turn and for a home session.
+    #[serde(default, deserialize_with = "lenient")]
+    pub declared_state: Option<String>,
     #[serde(skip_deserializing, default)]
     pub closed: bool,
     /// Claude Code's recap of the idle session, read from its transcript; never stored.

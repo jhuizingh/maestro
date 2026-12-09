@@ -539,11 +539,10 @@ fn decision_state(d: &Decision, now: chrono::DateTime<Utc>) -> (String, Style) {
             let a = ago(&d.asked_at)
                 .map(|a| format!(", asked{a}"))
                 .unwrap_or_default();
-            let what = match d.prompt.as_deref() {
-                Some("input") => "waiting at its input",
-                _ => "open in the pane",
-            };
-            (format!("{what}{a} · Enter goes there"), theme::alert())
+            (
+                format!("open in the pane{a} · Enter goes there"),
+                theme::alert(),
+            )
         }
         DecisionStatus::Open if d.pending_question.is_some() => (
             "open · your question is waiting on a response".into(),
