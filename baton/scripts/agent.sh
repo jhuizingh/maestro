@@ -114,6 +114,7 @@ if [ "$VERB" = freshness ]; then
        and all(.running, .installed, .latest, .command; type == "string")
        and ([.state] | inside(["current","update-available","restart-needed","not-installed","unknown"]))
        and ([.action] | inside(["none","update","restart","install","investigate"]))
+       and ([.running_drift] | inside(["none","behind","ahead","unknown"]))
        and (.warnings | type == "array" and all(.[]; type == "string"))
     then . else error("bad freshness object") end' 2>/dev/null <<<"$OUT")" \
     || _die "backend '$TYPE' returned a malformed freshness object"
@@ -123,7 +124,8 @@ if [ "$VERB" = freshness ]; then
     def q: "\u0027" + gsub("\u0027"; "\u0027\\\u0027\u0027") + "\u0027";
     [ ["RUNNING_VERSION", .running], ["INSTALLED_VERSION", .installed],
       ["LATEST_VERSION", .latest], ["PLUGIN_STATE", .state], ["PLUGIN_ACTION", .action],
-      ["PLUGIN_COMMAND", .command], ["PLUGIN_WARNINGS", (.warnings | join("\n"))] ]
+      ["PLUGIN_COMMAND", .command], ["RUNNING_DRIFT", .running_drift],
+      ["PLUGIN_WARNINGS", (.warnings | join("\n"))] ]
     | .[] | "export \(.[0])=\(.[1] | q)"' <<<"$OBJ"
   exit 0
 fi

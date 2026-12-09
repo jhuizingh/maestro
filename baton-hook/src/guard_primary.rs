@@ -1,8 +1,16 @@
 //! Keep member repos' primary clones on their default branch (was hooks/guard-primary-clone.sh).
 //!
-//! Refuses branch-creating git commands (`checkout -b`, `switch -c`, `branch <name>`) in the
+//! Refuses branch-creating git commands (`checkout -b`, `switch -c`, `--track`, `branch <name>`) in the
 //! PRIMARY clone of a registered context's member repo. Allowed: anything in a linked worktree,
-//! `git worktree add -b` anywhere, and repos no context manages. Fails open.
+//! `git worktree add -b` anywhere, and repos no context manages.
+//!
+//! What counts is what the command would run, read by scripts/git-invocations.sh: text inside
+//! quotes, heredoc bodies and comments is not a command, so prose that quotes `git checkout -b` is
+//! never refused. Where the parser can't see what runs, the guard falls back to matching the raw
+//! text, as it always did: when the parser itself is missing or fails, and for an `eval`, `sh -c`,
+//! `xargs` or the like (`--opaque`). A branch-creating invocation in a directory the parser can't
+//! resolve is checked against `git -C`'s target or the call's cwd. Beyond that it fails open: a
+//! target that is not a member's primary clone, or a question git can't answer, allows the call.
 
 use crate::proc::{git, run as run_prog, script};
 use crate::{Hook, Outcome, glob};
@@ -33,7 +41,8 @@ fn tilde(p: &str) -> String {
     }
 }
 
-/// Whether `cmd` creates a branch outside `git worktree`.
+/// Whether the raw text of `cmd` looks like it creates a branch outside `git worktree`. The
+/// fallback for commands the parser can't read.
 pub fn creates_branch(cmd: &str) -> bool {
     if cmd.lines().any(|l| WORKTREE.is_match(l)) {
         return false;
@@ -47,27 +56,124 @@ pub fn dash_c_target(cmd: &str) -> Option<String> {
         .find_map(|l| DASH_C.captures(l).map(|c| c[1].to_string()))
 }
 
+/// Whether `git <sub> <args>` creates a branch. An empty argument is one the parser couldn't
+/// resolve.
+pub fn creates(sub: &str, args: &[&str]) -> bool {
+    let opts = || args.iter().take_while(|a| **a != "--");
+    let short = |a: &str, set: &[char]| {
+        a.strip_prefix('-')
+            .filter(|o| !o.starts_with('-'))
+            .is_some_and(|o| o.chars().any(|c| set.contains(&c)))
+    };
+    let long = |a: &str, names: &[&str]| {
+        a.strip_prefix("--")
+            .is_some_and(|o| names.contains(&o.split('=').next().unwrap_or(o)))
+    };
+    match sub {
+        // `--track <remote>/<name>` makes a local <name>, as `-b` does.
+        "checkout" => opts().any(|a| short(a, &['b', 'B', 't']) || long(a, &["orphan", "track"])),
+        "switch" => opts().any(|a| {
+            short(a, &['c', 'C', 't']) || long(a, &["create", "force-create", "orphan", "track"])
+        }),
+        "branch" => {
+            // Any mode flag makes it something other than creation; otherwise a name creates one.
+            // An unresolved argument counts as a name.
+            let mode = opts().any(|a| {
+                short(a, &['d', 'D', 'm', 'M', 'c', 'C', 'l', 'a', 'r', 'u'])
+                    || long(
+                        a,
+                        &[
+                            "delete",
+                            "move",
+                            "copy",
+                            "list",
+                            "all",
+                            "remotes",
+                            "show-current",
+                            "set-upstream-to",
+                            "set-upstream",
+                            "unset-upstream",
+                            "edit-description",
+                            "contains",
+                            "no-contains",
+                            "merged",
+                            "no-merged",
+                            "points-at",
+                            "sort",
+                            "format",
+                        ],
+                    )
+            });
+            !mode && args.iter().any(|a| a.is_empty() || !a.starts_with('-'))
+        }
+        _ => false,
+    }
+}
+
+/// The directories `cmd` would create a branch in. `invocations` is git-invocations.sh's output
+/// (`--args --opaque`), `None` when it couldn't be had. A directory the parser couldn't resolve
+/// is `git -C`'s target or `cwd`, as the raw-text match always took it.
+pub fn targets(cmd: &str, cwd: &str, invocations: Option<&str>) -> Vec<String> {
+    let fallback = || dash_c_target(cmd).unwrap_or_else(|| cwd.to_string());
+    let Some(lines) = invocations else {
+        return if creates_branch(cmd) {
+            vec![fallback()]
+        } else {
+            vec![]
+        };
+    };
+    let mut out: Vec<String> = Vec::new();
+    for line in lines.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        let (sub, dir) = (f[0], f.get(1).copied().unwrap_or(""));
+        let hit = if sub == "!" {
+            creates_branch(cmd)
+        } else {
+            creates(sub, f.get(3..).unwrap_or(&[]))
+        };
+        if !hit {
+            continue;
+        }
+        let t = if dir.is_empty() {
+            fallback()
+        } else {
+            dir.to_string()
+        };
+        if !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    out
+}
+
 pub fn run(hook: &Hook) -> Outcome {
     let Some(call) = hook.agent.shell_call(&hook.payload) else {
         return Outcome::Allow;
     };
-    // Every shell call pays for this check, so it is a substring test before any regex.
+    // Every shell call pays for this check, so it is a substring test before any subprocess.
     let cmd = &call.command;
     if !(cmd.contains("checkout") || cmd.contains("switch") || cmd.contains("branch")) {
         return Outcome::Allow;
     }
-    if !creates_branch(cmd) {
-        return Outcome::Allow;
-    }
-    check(hook, &call.command, &call.cwd).unwrap_or(Outcome::Allow)
+    let lines = script(&hook.baton, "git-invocations.sh").and_then(|p| {
+        run_prog(
+            &p,
+            &["--cwd", &call.cwd, "--args", "--opaque"],
+            None,
+            Some(cmd),
+        )
+    });
+    targets(cmd, &call.cwd, lines.as_deref())
+        .iter()
+        .find_map(|t| check(hook, t))
+        .unwrap_or(Outcome::Allow)
 }
 
-fn check(hook: &Hook, cmd: &str, cwd: &str) -> Option<Outcome> {
-    let target = dash_c_target(cmd).unwrap_or_else(|| cwd.to_string());
+fn check(hook: &Hook, target: &str) -> Option<Outcome> {
     if target.is_empty() {
         return None;
     }
-    let target = tilde(&target);
+    let target = tilde(target);
     let target = Path::new(&target);
     if !target.is_dir() {
         return None;
@@ -159,6 +265,66 @@ mod tests {
         ] {
             assert!(!creates_branch(c), "{c}");
         }
+    }
+
+    #[test]
+    fn creating_invocations() {
+        let yes: [(&str, &[&str]); 13] = [
+            ("checkout", &["--track", "origin/x"]),
+            ("checkout", &["-b", "x"]),
+            ("checkout", &["-B", "x", "origin/main"]),
+            ("checkout", &["-qb", "x"]),
+            ("checkout", &["-bx"]),
+            ("checkout", &["--orphan", "x"]),
+            ("switch", &["-c", "x"]),
+            ("switch", &["--create=x"]),
+            ("switch", &["--force-create", "x"]),
+            ("branch", &["x"]),
+            ("branch", &["-f", "x", "origin/main"]),
+            ("branch", &["--track", "x", "origin/x"]),
+            ("branch", &[""]),
+        ];
+        for (sub, args) in yes {
+            assert!(creates(sub, args), "{sub} {args:?}");
+        }
+        let no: [(&str, &[&str]); 14] = [
+            ("checkout", &["main"]),
+            ("checkout", &["--", "-b"]),
+            ("checkout", &[""]),
+            ("switch", &["main"]),
+            ("switch", &["-d", "HEAD~1"]),
+            ("branch", &[]),
+            ("branch", &["-a"]),
+            ("branch", &["-d", "x"]),
+            ("branch", &["-D", ""]),
+            ("branch", &["--delete", "x"]),
+            ("branch", &["-m", "x", "y"]),
+            ("branch", &["--contains", "abc"]),
+            ("branch", &["--format", "%(refname)"]),
+            ("worktree", &["add", "../x", "-b", "x"]),
+        ];
+        for (sub, args) in no {
+            assert!(!creates(sub, args), "{sub} {args:?}");
+        }
+    }
+
+    #[test]
+    fn targets_follow_the_parser() {
+        // Prose: the parser saw no creating invocation, so nothing is checked.
+        let prose = "cat > f <<'EOF'\ngit checkout -b x\nEOF\nbd create --body-file f";
+        assert!(targets(prose, "/c", Some("")).is_empty());
+        assert!(targets("bd create -d 'git branch x'", "/c", Some("")).is_empty());
+        // A creating invocation is checked where it runs, or at the cwd when that is unknown.
+        assert_eq!(targets("x", "/c", Some("checkout\t/r\t\t-b\tx\n")), ["/r"]);
+        assert_eq!(targets("x", "/c", Some("branch\t\t\tx\n")), ["/c"]);
+        assert!(targets("x", "/c", Some("branch\t/r\t\t-d\tx\n")).is_empty());
+        // Opaque: the raw text decides.
+        let ev = "eval 'git checkout -b x'";
+        assert_eq!(targets(ev, "/c", Some("!\t/r\t\n")), ["/r"]);
+        assert!(targets("eval x", "/c", Some("!\t/r\t\n")).is_empty());
+        // No parser: the raw text decides, at git -C's target or the cwd.
+        assert_eq!(targets("git -C /r checkout -b x", "/c", None), ["/r"]);
+        assert!(targets("git checkout main", "/c", None).is_empty());
     }
 
     #[test]

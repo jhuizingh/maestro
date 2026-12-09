@@ -3,38 +3,47 @@
 #
 # Reads a command on stdin and prints one line per git invocation, in order:
 #
-#   <subcommand> TAB <directory> TAB <value of --var>
+#   <subcommand> TAB <directory> TAB <value of --var> [TAB <argument>]…
 #
-# The directory follows `cd`, `pushd`, subshells and `git -C`; it is EMPTY when it can't be known
-# without running the command. Text that is not executed — quoted arguments, heredoc bodies,
-# comments — never produces a line.
+# The directory follows `cd`, `pushd`, subshells, backticks and `git -C`; it is EMPTY when it can't
+# be known without running the command. Text that is not executed — quoted arguments, heredoc
+# bodies, comments — never produces a line.
 #
 # Usage:
-#   git-invocations.sh --cwd <dir> [--var <NAME>]
+#   git-invocations.sh --cwd <dir> [--var <NAME>] [--args] [--opaque]
 #
-#   --cwd   the directory the command starts in
-#   --var   report the value this variable was given IN THE COMMAND (as a prefix, an assignment or
-#           an export) when the invocation runs; the caller's own environment does not count
+#   --cwd     the directory the command starts in
+#   --var     report the value this variable was given IN THE COMMAND (as a prefix, an assignment
+#             or an export) when the invocation runs; the caller's own environment does not count
+#   --args    append the invocation's arguments after the subcommand, one field each; an argument
+#             whose value can't be known statically is an EMPTY field
+#   --opaque  also print a line whose subcommand is `!` wherever the command runs text this parser
+#             does not follow as shell code: `eval`, `sh`/`bash`/`zsh`/`ksh`/`dash` with `-c`, `su -c`,
+#             `xargs`, `parallel`, `watch`, `find -exec`, and `git` with a subcommand that can't be
+#             known. Its directory is where that runs, as for an invocation
 #
-# Not followed: `bash -c`, `eval`, `xargs`, backticks, scripts and aliases; `--git-dir`, `GIT_DIR`
-# and `--work-tree` do not move the reported directory. Callers that guard something should treat
-# this as "no invocation seen". Runs under bash 3.2 and any POSIX awk.
+# Not followed: the cases --opaque reports, scripts and aliases; `--git-dir`, `GIT_DIR` and
+# `--work-tree` do not move the reported directory. Callers that guard something should treat
+# this as "no invocation seen", or ask for --opaque and decide what an opaque line means to them.
+# Runs under bash 3.2 and any POSIX awk.
 
 set -u
 
-CWD=""; VAR=""
+CWD=""; VAR=""; ARGS=""; OPAQUE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --cwd) CWD="${2:-}"; shift; [ $# -eq 0 ] || shift ;;
     --var) VAR="${2:-}"; shift; [ $# -eq 0 ] || shift ;;
-    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+    --args) ARGS=1; shift ;;
+    --opaque) OPAQUE=1; shift ;;
+    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
     *) echo "git-invocations: unknown argument '$1'" >&2; exit 1 ;;
   esac
 done
 
-GI_CWD="$CWD" GI_VAR="$VAR" LC_ALL=C awk '
+GI_CWD="$CWD" GI_VAR="$VAR" GI_ARGS="$ARGS" GI_OPAQUE="$OPAQUE" LC_ALL=C awk '
 # UNK inside a word marks a part whose value is not known statically.
-BEGIN { UNK = "\001"; S = "" }
+BEGIN { UNK = "\001"; S = ""; ARGS = ENVIRON["GI_ARGS"] != ""; OPAQUE = ENVIRON["GI_OPAQUE"] != "" }
 { S = S $0 "\n" }
 END {
   N = split(S, C, "")
@@ -47,7 +56,7 @@ function known(s) { return index(s, UNK) == 0 }
 function lookup(name) {
   if (name in VARS) return VARS[name]
   if (name == "PWD") return DIR
-  if (name in ENVIRON && name !~ /^(GI_CWD|GI_VAR|LC_ALL)$/) return ENVIRON[name]
+  if (name in ENVIRON && name !~ /^(GI_CWD|GI_VAR|GI_ARGS|GI_OPAQUE|LC_ALL)$/) return ENVIRON[name]
   return UNK
 }
 
@@ -75,7 +84,10 @@ function parse_list(end,    W, n, c, word, has, quoted, skip, cases, op) {
     }
     if (c == "\"") { word = word dquoted(); has = 1; quoted = 1; continue }
     if (c == "$") { word = word dollar(0); has = 1; continue }
-    if (c == "`") { backtick(); word = word UNK; has = 1; continue }
+    if (c == "`") {
+      if (end == "`") { P++; if (has && !skip) W[++n] = word; run(W, n, op); return }
+      backtick(); word = word UNK; has = 1; continue
+    }
     if (c == "#" && !has) { while (P <= N && C[P] != "\n") P++; continue }
 
     if (c == "~" && !has && (C[P+1] ~ /^[\/ \t\n;&|)]$/)) {
@@ -145,11 +157,8 @@ function arith(    depth) {
   }
 }
 
-function backtick() {
-  P++
-  while (P <= N && C[P] != "`") { if (C[P] == "\\") P++; P++ }
-  P++
-}
+# At "`": parse up to the closing backtick, in a subshell of its own.
+function backtick(    d, o) { P++; d = DIR; o = OLD; parse_list("`"); DIR = d; OLD = o }
 
 function dquoted(    s, c) {
   s = ""; P++
@@ -239,7 +248,7 @@ function skip_heredocs(    i, line) {
 function assign(w,    i) { i = index(w, "="); VARS[substr(w, 1, i - 1)] = substr(w, i + 1) }
 function is_assign(w) { return w ~ /^[A-Za-z_][A-Za-z0-9_]*=/ }
 
-function run(W, n, op,    i, w, PRE, np, j, dir, ov) {
+function run(W, n, op,    i, w, PRE, np, j, dir, ov, line, a) {
   if (n == 0 || QUIET) return
   i = 1; np = 0
   while (i <= n) {
@@ -285,6 +294,12 @@ function run(W, n, op,    i, w, PRE, np, j, dir, ov) {
   if (w == "popd") { OLD = DIR; DIR = UNK; return }
 
   sub(/^.*\//, "", w)
+  if (w ~ /^(eval|xargs|parallel|watch)$/) { opaque(DIR); return }
+  if (w ~ /^(sh|bash|zsh|ksh|dash|su)$/ || w == "find") {
+    for (j = i + 1; j <= n; j++)
+      if ((w == "find" && W[j] ~ /^-(exec|execdir|ok|okdir)$/) || (w != "find" && W[j] ~ /^-[A-Za-z]*c/)) { opaque(DIR); return }
+    return
+  }
   if (w != "git") return
   dir = DIR
   for (i++; i <= n; i++) {
@@ -303,13 +318,24 @@ function run(W, n, op,    i, w, PRE, np, j, dir, ov) {
     if (w ~ /^-/) continue
     break
   }
-  if (i > n || !known(W[i])) return
+  if (i > n) return
+  if (!known(W[i])) { opaque(dir); return }
   ov = (VARNAME != "" && VARNAME in VARS) ? VARS[VARNAME] : ""
   for (j = 1; j <= np; j++) if (VARNAME != "" && index(PRE[j], VARNAME "=") == 1) ov = substr(PRE[j], length(VARNAME) + 2)
   if (!known(dir)) dir = ""
   if (!known(ov)) ov = ""
   gsub(/[\t\n]/, " ", ov)
   if (dir ~ /[\t\n]/) dir = ""
-  if (W[i] !~ /[\t\n]/) printf "%s\t%s\t%s\n", W[i], dir, ov
+  if (W[i] ~ /[\t\n]/) return
+  line = W[i] "\t" dir "\t" ov
+  if (ARGS) for (j = i + 1; j <= n; j++) { a = known(W[j]) ? W[j] : ""; gsub(/[\t\n]/, " ", a); line = line "\t" a }
+  print line
+}
+
+# A command whose arguments run as shell code this parser does not follow, run in `dir`.
+function opaque(dir) {
+  if (!OPAQUE || QUIET) return
+  if (!known(dir) || dir ~ /[\t\n]/) dir = ""
+  printf "!\t%s\t\n", dir
 }
 '

@@ -27,7 +27,14 @@ IDENT="$BATON/scripts/task-identity.sh"
 ID="$("$IDENT" --worktree "$PWD" --backfill --format env)" || { echo "Not a baton worktree — nothing to resume."; exit 0; }
 eval "$ID"          # capture first: `eval "$(cmd)"` would swallow cmd's exit status
 echo "Worktree: $DIR  branch: $BR  → leaf: $LEAF ($IDENTITY_SOURCE)  session: $SESSION_NAME"
+# Is this session running the installed baton? Warns, never blocks (references/agent.md, freshness).
+_RCK="${CLAUDE_SKILL_DIR}/../../scripts/running-check.sh"; [ -x "$_RCK" ] || _RCK="$BATON/scripts/running-check.sh"
+[ -x "$_RCK" ] && "$_RCK" --skill-dir "${CLAUDE_SKILL_DIR}"
 ```
+
+A `baton:` line about the running version (the backfill above writes the identity carrier, and
+the rest of this skill follows the running version's steps) is a warning: repeat it to the user
+word for word and carry on. The user decides whether to restart.
 
 `--worktree` reads the identity carrier `baton:start` wrote into this worktree's git dir. If
 there isn't one — a worktree created before baton 0.5.0 — it falls back to parsing the directory
