@@ -2020,8 +2020,10 @@ impl App {
             self.status = PANE_ONLY.into();
             return;
         }
+        // No options yet (a plain-text question before its decision arrives): the digit is the reply.
         match d.options.get(n.wrapping_sub(1)) {
             Some(o) => self.start_input(format!("Option {n}: {o}")),
+            None if d.options.is_empty() => self.start_input(n.to_string()),
             None => self.status = format!("no option {n}"),
         }
     }
@@ -3201,6 +3203,52 @@ pub mod tests {
         press(&mut app, KeyCode::Enter);
         assert_eq!(*calls.lock().unwrap(), ["switch-client %1"]);
         assert_eq!(app.view, View::Decisions);
+    }
+
+    /// A plain-text question shows an options-less prompt row until its decision arrives: a
+    /// digit pre-fills itself as the reply to the task's session, in Decisions and in detail.
+    #[test]
+    fn a_digit_on_an_options_less_prompt_is_the_reply() {
+        let mut app = fix();
+        let mut t = crate::core::tests::jt("a");
+        t.session = Some(model::Session {
+            session_id: "s".into(),
+            worktree: "/wt/a".into(),
+            tmux_target: Some("a:1.1".into()),
+            claude_pid: Some(11),
+            status: "needs_input".into(),
+            last_message: Some("Which one?\n1. this\n2. that".into()),
+            ..Default::default()
+        });
+        crate::prompts::apply(&mut t);
+        assert!(t.decisions[0].options.is_empty() && !t.decisions[0].pane_only());
+        app.m.sessions = t.session.iter().cloned().collect();
+        app.m.tasks = vec![t];
+        app.load();
+        for view in [View::Decisions, View::Detail] {
+            app.view = View::Decisions;
+            app.dsel = 0;
+            if view == View::Detail {
+                app.open_detail("a".into());
+            }
+            app.on_key(key('2'));
+            let input = app
+                .input
+                .take()
+                .unwrap_or_else(|| panic!("{view:?}: {}", app.status));
+            assert_eq!(input.buf, "2", "{view:?}");
+            assert!(
+                matches!(
+                    input.target,
+                    InputTarget::Task {
+                        decision: None,
+                        ask: false,
+                        ..
+                    }
+                ),
+                "{view:?}"
+            );
+        }
     }
 
     /// Two legacy notes on one task: two rows, and input on either names the one it is on.
