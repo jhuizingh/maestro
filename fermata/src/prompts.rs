@@ -7,7 +7,7 @@
 use crate::baton::{Frontend, NewDecision};
 use crate::delivery;
 use crate::log;
-use crate::model::{Decision, DecisionStatus, JoinedTask, Prompt, Session};
+use crate::model::{Decision, DecisionStatus, JoinedTask, Prompt, Session, TaskState};
 use crate::store::{Store, now, parse_record};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -486,120 +486,67 @@ pub fn sync_real(store: &Store, wait: bool) -> Result<Vec<String>> {
     )
 }
 
-/// What the session is asking, as far as its record says.
+/// The dialog open in the session's pane, as far as its record says. An idle session with no
+/// dialog asks nothing here: what it waits on is its task's declared state (`waiting_on`).
 fn shown(s: &Session) -> Option<Prompt> {
     if s.status == "dead" {
         return None;
     }
-    let dialog = delivery::open_prompt(s);
+    let d = delivery::open_prompt(s)?;
     if let Some(p) = s.prompt.as_ref().filter(|p| !p.text.trim().is_empty()) {
         return Some(p.clone());
     }
-    let msg = s.status_message.clone().unwrap_or_default();
-    if let Some(d) = dialog {
-        let kind = match s.prompt_open.as_deref() {
-            Some("AskUserQuestion") => "question",
-            Some("ExitPlanMode") => "plan",
-            Some("elicitation") => "elicitation",
-            _ => "permission",
-        };
-        let text = match msg.trim() {
-            "" => format!("{d} is open in the pane"),
-            m => m.to_string(),
-        };
-        return Some(Prompt {
-            kind: kind.into(),
-            text,
-            ..Default::default()
-        });
-    }
-    if !s.needs_input() {
-        return None;
-    }
-    let mut text = match msg.trim() {
-        "" => "The session is waiting for your input".to_string(),
-        m => m.to_string(),
+    let kind = match s.prompt_open.as_deref() {
+        Some("AskUserQuestion") => "question",
+        Some("ExitPlanMode") => "plan",
+        Some("elicitation") => "elicitation",
+        _ => "permission",
     };
-    if let Some(l) = s.last_message.as_deref().filter(|l| !l.trim().is_empty()) {
-        text = format!("{text}\n{}", l.trim());
-    }
+    let text = match s.status_message.as_deref().map(str::trim) {
+        Some(m) if !m.is_empty() => m.to_string(),
+        _ => format!("{d} is open in the pane"),
+    };
     Some(Prompt {
-        kind: INPUT.into(),
+        kind: kind.into(),
         text,
-        at: s.idle_since.clone().unwrap_or_default(),
         ..Default::default()
     })
 }
 
-/// A session waiting at its input line: not a dialog, so it can be typed to.
-pub const INPUT: &str = "input";
+/// Shown for an idle worker whose turn ended without declaring a state.
+pub const UNDECLARED: &str = "idle, state not declared";
 
-/// What an idle session is waiting on, in one line: the task's newest standing note since the
-/// session began, else its recap, else what its last message reads as. None when not idle.
-pub fn waiting_on(s: &Session, notes: Option<&str>) -> Option<String> {
+/// What an idle session is waiting on, in one line, from baton's records alone: its task's
+/// declared state, verbatim, unless the turn-end marker says the turn ended without declaring
+/// one (then `UNDECLARED`, beside the older state). A session with no marker (a home session)
+/// falls back to its recap. None when not idle, or a dialog is open.
+pub fn waiting_on(s: &Session, state: Option<&TaskState>) -> Option<String> {
     if !s.is_idle() || delivery::open_prompt(s).is_some() {
         return None;
     }
-    let since = s.session_start.as_deref();
-    if let Some(n) = notes.and_then(|n| crate::notes::standing(n, since)) {
-        return Some(cut(&n, LEAD_MAX));
-    }
-    if let Some(r) = s.recap.as_deref().map(crate::util::one_line) {
-        return Some(cut(&r, LEAD_MAX));
-    }
-    let last = s.last_message.as_deref().map(str::trim).unwrap_or_default();
-    (!last.is_empty()).then(|| {
-        if asks(last) {
-            "asked a question"
-        } else {
-            "finished, nothing pending"
-        }
-        .to_string()
-    })
+    let state = state.filter(|t| !t.state.is_empty()).map(TaskState::text);
+    let line = match (s.declared_state.as_deref(), state) {
+        (Some("stale" | "none"), Some(t)) => format!("{UNDECLARED} (declared earlier: {t})"),
+        (Some("stale" | "none"), None) => UNDECLARED.to_string(),
+        (_, Some(t)) => t,
+        (Some(_), None) => return None,
+        (None, None) => crate::util::one_line(s.recap.as_deref()?),
+    };
+    Some(cut(&line, LEAD_MAX))
 }
 
 const LEAD_MAX: usize = 160;
 
-/// Whether a message ends by asking: a question mark, or a numbered list of options.
-fn asks(msg: &str) -> bool {
-    let lines: Vec<&str> = msg
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
-    let Some(last) = lines.last() else {
-        return false;
-    };
-    let numbered = |l: &&&str| {
-        let d = l.trim_start_matches(|c: char| c.is_ascii_digit());
-        d.len() < l.len() && (d.starts_with(". ") || d.starts_with(") "))
-    };
-    last.ends_with('?') || lines.iter().rev().take(6).filter(numbered).count() >= 2
-}
-
-/// Put the session's open prompt among the task's decisions: mark the mirrored ones, and add a
+/// Put the session's open dialog among the task's decisions: mark the mirrored ones, and add a
 /// row when nothing in the tracker stands for it. Safe to repeat; call when `session` changes.
 pub fn apply(j: &mut JoinedTask) {
     j.decisions.retain(|d| !d.is_prompt_row());
     for d in &mut j.decisions {
         d.prompt = None;
     }
-    let Some(s) = j.session.as_ref() else {
+    let Some(p) = j.session.as_ref().and_then(shown) else {
         return;
     };
-    let Some(mut p) = shown(s) else {
-        return;
-    };
-    // The generic notification says nothing about the task, so lead with what it waits on.
-    if let Some(lead) = (p.kind == INPUT)
-        .then(|| waiting_on(s, Some(&j.task.notes)))
-        .flatten()
-    {
-        p.text = match s.last_message.as_deref().map(str::trim) {
-            Some(l) if !l.is_empty() => format!("{lead}\n{l}"),
-            _ => lead,
-        };
-    }
     let mut open = 0;
     for d in &mut j.decisions {
         if d.id.as_ref().is_some_and(|id| p.decisions.contains(id)) {
@@ -607,8 +554,7 @@ pub fn apply(j: &mut JoinedTask) {
             open += usize::from(d.is_open());
         }
     }
-    let mirrored = !p.decisions.is_empty() && open == p.decisions.len();
-    if mirrored || (p.kind == INPUT && j.open_decisions().next().is_some()) {
+    if !p.decisions.is_empty() && open == p.decisions.len() {
         return;
     }
     j.decisions.push(Decision {
@@ -938,83 +884,83 @@ pub mod tests {
     }
 
     #[test]
-    fn apply_shows_waits() {
+    fn an_idle_session_is_never_a_decision() {
         let mut j = jt("t-1");
-        j.session = session(json!({"session_id":"s","status":"needs_input",
-            "status_message":"Claude is waiting","last_message":"Shall I?"}));
-        apply(&mut j);
-        assert_eq!(j.decisions[0].text, "asked a question\nShall I?");
-        assert!(!j.decisions[0].pane_only(), "can be typed to");
-        j.decisions.push(Decision {
-            id: Some("d1".into()),
-            ..Default::default()
-        });
-        apply(&mut j);
-        assert_eq!(j.decisions.len(), 1, "another decision covers the wait");
-        // A record from before `prompt` was kept.
+        for st in ["idle", "needs_input"] {
+            j.session = session(json!({"session_id":"s","status":st,
+                "status_message":"Claude is waiting for your input","last_message":"Shall I?"}));
+            apply(&mut j);
+            assert!(j.decisions.is_empty(), "{st}: no dialog, no decision");
+        }
+        // A permission dialog from a record before `prompt` was kept still shows.
         j.session = session(json!({"session_id":"s","status":"needs_permission",
             "status_message":"may I"}));
         apply(&mut j);
-        assert_eq!(j.decisions.len(), 2);
-        assert_eq!(j.decisions[1].text, "may I");
+        assert_eq!(j.decisions.len(), 1);
+        assert_eq!(j.decisions[0].text, "may I");
+        assert!(j.decisions[0].pane_only());
         j.session.as_mut().unwrap().status = "dead".into();
         apply(&mut j);
-        assert_eq!(j.decisions.len(), 1);
+        assert!(j.decisions.is_empty());
     }
 
-    /// The idle line leads with what the task waits on, never the generic notification.
+    /// An idle worker shows its task's declared state verbatim, or that it declared none.
     #[test]
-    fn idle_text_leads_with_what_it_waits_on() {
-        let idle = |extra: Value| {
-            let mut v = json!({"session_id":"s","status":"needs_input",
-                "session_start":"2026-11-25T08:00:00Z",
-                "status_message":"Claude is waiting for your input"});
-            v.as_object_mut()
-                .unwrap()
-                .extend(extra.as_object().unwrap().clone());
-            session(v)
+    fn idle_shows_the_declared_state() {
+        let idle = |marker: Value| {
+            serde_json::from_value::<Session>(json!({"session_id":"s","status":"idle",
+                "declared_state": marker, "last_message":"Options:\n1. a\n2. b",
+                "status_message":"Claude is waiting for your input"}))
+            .unwrap()
         };
-        let text = |j: &mut JoinedTask| {
-            apply(j);
-            j.decisions.last().map(|d| d.text.clone())
+        let action = TaskState {
+            state: "waiting-on-action".into(),
+            on: Some("restart the router".into()),
+            ..Default::default()
         };
-        let mut j = jt("t-1");
-        j.session = idle(json!({}));
+        let review = TaskState {
+            state: "waiting-on-review".into(),
+            on: Some("PR #4".into()),
+            ..Default::default()
+        };
+        let cur = idle(json!("current"));
         assert_eq!(
-            text(&mut j).as_deref(),
-            Some("Claude is waiting for your input")
+            waiting_on(&cur, Some(&action)).as_deref(),
+            Some("waiting on you: restart the router")
         );
-        j.session = idle(json!({"last_message":"Opened PR 4. Done."}));
         assert_eq!(
-            text(&mut j).as_deref(),
-            Some("finished, nothing pending\nOpened PR 4. Done.")
+            waiting_on(&cur, Some(&review)).as_deref(),
+            Some("waiting-on-review PR #4")
         );
-        j.session = idle(json!({"last_message":"Options:\n1. revert\n2. hand over"}));
-        assert!(text(&mut j).unwrap().starts_with("asked a question\n"));
-        j.session.as_mut().unwrap().recap = Some("Fixed the\nparser.".into());
-        assert!(text(&mut j).unwrap().starts_with("Fixed the parser.\n"));
-        j.task.notes = "WAITING (2026-11-24): stale\n\
-                        WAITING (2026-11-25T09:00Z): revert commit X or hand the branch over"
-            .into();
-        assert!(
-            text(&mut j)
-                .unwrap()
-                .starts_with("waiting on: revert commit X or hand the branch over\n")
-        );
-        let s = j.session.clone().unwrap();
         assert_eq!(
-            waiting_on(&s, Some(&j.task.notes)).as_deref(),
-            Some("waiting on: revert commit X or hand the branch over")
+            waiting_on(&idle(json!("stale")), Some(&review)).as_deref(),
+            Some("idle, state not declared (declared earlier: waiting-on-review PR #4)")
+        );
+        assert_eq!(
+            waiting_on(&idle(json!("none")), None).as_deref(),
+            Some(UNDECLARED)
+        );
+        // No marker (a home session, an older baton): the declared state, else the recap.
+        let mut home = idle(Value::Null);
+        assert_eq!(waiting_on(&home, None), None, "never read from the message");
+        home.recap = Some("Fixed the\nparser.".into());
+        assert_eq!(
+            waiting_on(&home, None).as_deref(),
+            Some("Fixed the parser.")
+        );
+        assert_eq!(
+            waiting_on(&home, Some(&review)).as_deref(),
+            Some("waiting-on-review PR #4")
         );
         let working = Session {
             status: "working".into(),
-            ..s.clone()
+            ..cur.clone()
         };
-        assert_eq!(waiting_on(&working, Some(&j.task.notes)), None);
+        assert_eq!(waiting_on(&working, Some(&action)), None);
         let dialog = Session {
             prompt_open: Some("permission".into()),
-            ..s
+            ..cur
         };
-        assert_eq!(waiting_on(&dialog, None), None);
+        assert_eq!(waiting_on(&dialog, Some(&action)), None);
     }
 }
