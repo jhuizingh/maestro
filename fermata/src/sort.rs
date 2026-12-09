@@ -141,8 +141,8 @@ pub const TASKS: &[Column<Task>] = &[
         },
     },
     Column {
-        name: "age",
-        key: |t| age(t.last_change.as_deref()),
+        name: "active",
+        key: |t| age(t.last_activity.as_ref().map(|a| a.at.as_str())),
     },
 ];
 
@@ -236,6 +236,14 @@ mod tests {
         assert_eq!(at("age"), Some('a'));
         assert_eq!(at("task"), Some('k'));
         assert_eq!(at("tmux"), Some('t'));
+        let t = letters(&names(TASKS));
+        let at = |n: &str| t[TASKS.iter().position(|c| c.name == n).unwrap()];
+        assert_eq!(
+            at("active"),
+            Some('a'),
+            "the last-activity column kept age's letter"
+        );
+        assert_eq!(at("parent"), Some('r'));
         let d = letters(DECISIONS);
         assert_eq!(d, [Some('t'), Some('q'), Some('s'), Some('a')]);
     }

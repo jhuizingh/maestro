@@ -208,6 +208,11 @@
         "labels": [
           "x"
         ],
+        "last_activity": {
+          "at": "2026-01-02T03:04:05Z",
+          "source": "hook:claude-code",
+          "what": "tool: Bash"
+        },
         "last_change": "2026-01-02T03:04:05Z",
         "launch": {
           "agent": "claude-code",
@@ -418,6 +423,11 @@
       "labels": [
         "x"
       ],
+      "last_activity": {
+        "at": "2026-01-02T03:04:05Z",
+        "source": "hook:claude-code",
+        "what": "tool: Bash"
+      },
       "last_change": "2026-01-02T03:04:05Z",
       "launch": {
         "agent": "claude-code",

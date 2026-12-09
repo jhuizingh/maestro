@@ -159,13 +159,21 @@ always starts on mine.
   (needs you / review requested / review ? / overdue / worker running / interactive / waiting on CI / ready to merge / parked),
   task id, title (plus "waiting on X until D" on a parked or overdue row), ticket, PR number with
   check summary, parent (the parent task's id and title, from the task file's
-  `tracker.ancestors`), checklist progress, and age of the last change. The parent column sits
+  `tracker.ancestors`), checklist progress, and `active`: how long ago the task last had activity
+  (below). The parent column sits
   after PR so the sort letters stay where they were (`P`R keeps `p`; parent takes `r`). In tree
   mode (`T`, see "Tree mode") the parent column is left out, since the tree shows the parent;
   its sort letter still works.
   - Sort order (within each context's block in all-contexts mode): reviews of other people's PRs that are waiting on you (or whose state is unknown), then needs-you in a
     pinned stream (by pin order), then any other needs-you, then overdue parked tasks, then the
     rest of the pinned streams, then everything else by most recent change.
+  - **Last activity** (`active`, sort letter `a`; it replaced `age`, which mixed tracker writes,
+    branch updates, session and worker times inside fermata). It is baton's data, read as written:
+    the task file's `last_activity` (the newest local work, set by baton's hooks and skills, with
+    `what` and `source`), or the tracker's `updated_at` when that is newer (a change made on
+    another machine or by another tool: `tracker updated`). A file the tracker owner made
+    (`what: created`, no `source`) is not activity. `-` when neither is known. The default order
+    still uses the newest change of any kind (`last_change`), as the API does.
 - **Task detail** (Enter on a task).
   - Header: ticket (key, title, status), epic, PR (state, review decision, checks).
     Two trails sit under the title when there is something to show:
@@ -177,6 +185,8 @@ always starts on mine.
       `TicketInfo.ancestors`, ending at the ticket; `· inherited from <id>` when the ref the key
       came from is an ancestor's (`tracker.remote.from`). Local and remote never mix: the remote
       tracker never sees the local tasks split under its ticket.
+    An `active` line then says when the task last had activity and what it was
+    (`5m ago — tool: Bash (hook:claude-code)`), above the `read` ages.
   - Keys: `o` ticket, `e` epic, `p` PR, `c` failing or latest CI run, `w` go to the task's session,
     `W` open the worktree in a new tmux window.
   - `w` (also on the Tasks and Decisions lists) switches the client to the pane an answer to the

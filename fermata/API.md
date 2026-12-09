@@ -260,12 +260,16 @@ worktrees are in the data.
 | `review_waiting`? | why a review of somebody else's PR waits on you |
 | `review_unknown`? | why that could not be told: it may be waiting |
 | `review_stale`? | always null (see `observed`) |
-| `last_change`? | |
+| `last_change`? | the newest change of any kind: the tracker, a branch, local work, a session or a worker |
+| `last_activity`? | when the task last had activity, and what it was (an Activity): the task file's `last_activity`, or the tracker's `updated_at` when newer. Null when nothing is known |
 | `observed` | when baton last read each part: `tracker` (the task), `decisions`, `branches`, `pr`, `review`; each null when not read yet |
 
 `badge` is one of `needs-you`, `review-requested`, `review-unknown`, `overdue`, `ci-failing`,
 `ready-to-merge`, `waiting-on-ci`, `state-stale`, `stalled`, `worker-running`, `interactive`,
 `working`, `in-review`, `blocked`, `waiting-until`, `paused`, `done-cleanup`, `parked`, `unknown`.
+
+**Activity**: `at`, `what` (short text: `tool: Bash`, `turn end`, `resume`, `tracker updated`),
+`source` (`hook:<agent>`, `skill:<name>`, `refresh`, or `tracker` for the tracker's `updated_at`).
 
 **Launch**: an agent launched for the task whose session hasn't started (baton's `launches/`).
 `state` is `starting` (launched under 90 s ago), `not-started` (older, its process still there: a
