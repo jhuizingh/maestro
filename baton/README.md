@@ -824,10 +824,18 @@ the primary is holding `main`. Let the primary wander onto a feature branch and 
 checkout-able elsewhere, so a worktree can silently land on it with no error at all.
 
 baton enforces this with a `PreToolUse` hook rather than trusting anyone to remember it. Branch
-creation (`git checkout -b`, `git switch -c`, `git branch <name>`) is **blocked** in a member
-repo's primary clone, with a message pointing at the worktree command to run instead. Explicitly
-not blocked: anything inside a worktree, `git worktree add -b` itself, read-only forms like
-`git branch -a`/`--merged`, and any repo that isn't a member of a registered context.
+creation (`git checkout -b`, `git switch -c`, `--track`, `git branch <name>`) is **blocked** in a
+member repo's primary clone, with a message pointing at the worktree command to run instead.
+Explicitly not blocked: anything inside a worktree, `git worktree add -b` itself, read-only and
+other non-creating forms like `git branch -a`/`--merged`/`-d`/`-m`, and any repo that isn't a
+member of a registered context.
+
+It judges what the command would **run**, not its text. The command is read by the same parser as
+the guard below (`scripts/git-invocations.sh`), so prose that merely quotes `git checkout -b` — a
+heredoc body, a quoted `bd create` description, a commit message — is not a branch being created.
+Where the parser can't see what runs (`eval`, `bash -c`, `xargs`, `find -exec`, a `git` whose
+subcommand is a variable, or the parser itself missing), the guard falls back to matching the raw
+text, so those still fail closed — prose in the same command as an `eval` included.
 
 The hook **fails open** — a missing `jq`, an unreadable registry, or an unresolvable context
 allows the command through. A guard that breaks ordinary work would be worse than one that
@@ -850,7 +858,8 @@ change would land on B's branch and in B's PR. The same `PreToolUse` hook
   `BATON_FOREIGN_WORKTREE_OK=<leaf> git commit …`. A session uses it only when the user says so.
 
 It fails open like the other guard. It reads the command without running it, so a write inside a
-script, `bash -c`, `eval`, or a directory held in an unknown variable is not seen. The parser is
+script, `bash -c`, `eval`, or a directory held in an unknown variable is not seen (backticks and
+`$( )` are followed). The parser is
 `scripts/git-invocations.sh`, which lists its limits.
 
 ### The hook binary
