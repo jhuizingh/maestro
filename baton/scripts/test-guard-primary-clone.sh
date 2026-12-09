@@ -63,6 +63,16 @@ _blocks "after another command"  "git fetch && git checkout -b x"
 _blocks "a member by glob"       "git -C $TMP/code/lib-x checkout -b x"
 _blocks "git -C, quoted"         "git -C \"$TMP/code/app\" switch -c x"
 _blocks "git -C with ~"          "git -C ~/code/app checkout -b x"
+_blocks "checkout --track"       "git checkout --track origin/x"
+_blocks "a name in a variable"   'git branch "$NEW_BRANCH"'
+_blocks "over a line break"      $'git checkout \\\n  -b x'
+_blocks "inside backticks"       'echo `git checkout -b x`'
+_blocks "inside \$( )"           'echo "$(git switch -c x)"'
+_blocks "after git worktree"     "git worktree list; git checkout -b x"
+# The parser can't follow these, so the raw text decides: fail closed.
+_blocks "eval"                   "eval 'git checkout -b x'"
+_blocks "bash -c"                "bash -c 'git branch x'"
+_blocks "eval next to prose"     "eval true; echo 'git checkout -b x'"
 CWD="$TMP/plain"
 _blocks "git -C from elsewhere"  "git -C $TMP/code/app branch x"
 CWD="$TMP/code/app"
@@ -82,6 +92,19 @@ _allows "listing branches"       "git branch -a && git branch --show-current"
 _allows "deleting a branch"      "git branch -d old"
 _allows "a pipe after git"       "git log | grep branch x"
 _allows "prose"                  "echo checkout switch branch"
+_allows "prose in an argument"   "bd create -d 'run git checkout -b x, then git branch y'"
+_allows "prose in a heredoc"     "$(cat <<'CMD'
+cat > /dev/null <<'EOF'
+The carrier is read with `git rev-parse --git-dir`; never `git checkout -b x` in the primary.
+git switch -c y && git branch z
+EOF
+bd create --title t --body-file /dev/null
+CMD
+)"
+_allows "a commit message"       'git commit --allow-empty -m "git switch -c x"'
+_allows "deleting, -D"           'git branch -D "$OLD_BRANCH"'
+_allows "deleting, git -C"       "git -C $TMP/code/app branch --delete old"
+_allows "renaming"               "git branch -m old new"
 _allows "a linked worktree"      "git -C $TMP/code/app-worktrees/w checkout -b y"
 _allows "not a member"           "git -C $TMP/code/other checkout -b x"
 _allows "the workspace"          "git -C $TMP/ws checkout -b x"
