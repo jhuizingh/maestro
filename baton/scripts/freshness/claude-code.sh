@@ -67,6 +67,8 @@
 #   state               PLUGIN_STATE         current | update-available | restart-needed
 #                                            | not-installed | unknown
 #   action              PLUGIN_ACTION        none | update | restart | install | investigate
+#   running_drift       RUNNING_DRIFT        none | behind | ahead | unknown — RUNNING against
+#                                            INSTALLED alone, whatever `state` says (below)
 #   command             PLUGIN_COMMAND       the shell command for `action`, "" for none/restart
 #   warnings            PLUGIN_WARNINGS      newline-separated; each one is meant to be shown
 #
@@ -74,6 +76,14 @@
 # (the restart is implied by taking the update), which outranks `current`. `warnings` is
 # where everything else lands, and is independent of `state` — a `current` plugin with a
 # branch-parked marketplace still warns.
+#
+# `running_drift` is the RUNNING-vs-INSTALLED relation on its own, so a caller that cares only
+# about "are these skills the installed ones?" is not hidden behind a worse `state`:
+#   none     they are the same version
+#   behind   RUNNING is older: an update landed after this session started (restart picks it up)
+#   ahead    RUNNING is newer than the install record — the record is stale, so a script
+#            located through it is older than the skill calling it (jbh-oyt's second case)
+#   unknown  either version could not be read (a working clone, nothing installed)
 #
 # Exit status: 0 whenever the question could be asked, INCLUDING when the answer is "unknown"
 # — a missing marketplace or an offline machine is a degraded reading, not a failure, and a
@@ -299,6 +309,17 @@ else
   STATE=current; ACTION=none; COMMAND=""
 fi
 
+# --- running vs installed, on its own (see the header) --------------------------------------
+if [ -z "$RUNNING_VERSION" ] || [ -z "$INSTALLED_VERSION" ]; then
+  DRIFT=unknown
+elif [ "$RUNNING_VERSION" = "$INSTALLED_VERSION" ]; then
+  DRIFT=none
+elif [ "$(printf '%s\n' "$RUNNING_VERSION" "$INSTALLED_VERSION" | sort -V | head -1)" = "$RUNNING_VERSION" ]; then
+  DRIFT=behind
+else
+  DRIFT=ahead
+fi
+
 # --- render ---------------------------------------------------------------------------------
 case "$FORMAT" in
   json)
@@ -310,13 +331,14 @@ case "$FORMAT" in
       --arg mp_dir "$MARKETPLACE_DIR" --arg mp_branch "$MARKETPLACE_BRANCH" \
       --arg mp_default "$MARKETPLACE_DEFAULT" \
       --arg state "$STATE" --arg action "$ACTION" --arg command "$COMMAND" \
+      --arg drift "$DRIFT" \
       --arg warnings "$WARNINGS" \
       '{plugin:$plugin, running:$running, running_source:$running_source,
         installed:$installed, installed_source:$installed_source,
         latest:$latest, latest_source:$latest_source,
         marketplace_dir:$mp_dir, marketplace_branch:$mp_branch,
         marketplace_default:$mp_default,
-        state:$state, action:$action, command:$command,
+        state:$state, action:$action, command:$command, running_drift:$drift,
         warnings:($warnings | if . == "" then [] else split("\n") end)}'
     ;;
   env)
@@ -334,6 +356,7 @@ case "$FORMAT" in
     printf 'export PLUGIN_STATE=%s\n'         "$(_q "$STATE")"
     printf 'export PLUGIN_ACTION=%s\n'        "$(_q "$ACTION")"
     printf 'export PLUGIN_COMMAND=%s\n'       "$(_q "$COMMAND")"
+    printf 'export RUNNING_DRIFT=%s\n'        "$(_q "$DRIFT")"
     printf 'export PLUGIN_WARNINGS=%s\n'      "$(_q "$WARNINGS")"
     ;;
 esac

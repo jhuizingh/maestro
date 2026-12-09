@@ -576,6 +576,20 @@ branch, with a working tree advertising 0.1.2 against the channel's 0.4.1. A nam
 calls that second state clean, so the warning compares the checkout to the ref by commit —
 an update installs from the checkout, so a wrong one can install something never released.
 
+**Saying it again where it matters.** `align` reports `restart-needed` once, at session start, and
+a long session that never restarts keeps following the old skills. That is harmless for most
+skills, but not for the ones that write on-disk identity. In one case a session ran 0.4.2's
+`baton:start` twice after 0.6.0 had landed, and minted two worktrees without the identity carrier
+0.6.0 introduced. So `baton:start` and `baton:resume` call
+[`scripts/running-check.sh`](./scripts/running-check.sh) before acting. It prints one `baton:`
+warning naming both versions when the skill being run is not the installed one: older (restart
+to pick up the update), or newer than a stale install record (the scripts found through the
+record are then older than the skill calling them). It reads `RUNNING` from where the skill's
+own text was loaded (`${CLAUDE_SKILL_DIR}`), because a skill's Bash shell finds scripts through
+the install record, and asking from there would always answer "current". It reuses
+`agent.sh freshness --no-fetch`, so it reads only local files. It warns and never blocks: see
+`running_drift` in [references/agent.md](./references/agent.md) for why.
+
 ### Which cached copy the shell runs
 The zsh integration ([`shell/baton.zsh`](./shell/baton.zsh)) has to find a copy of
 `scripts/resolve-context.sh` on its own — it is sourced by your shell, not loaded by the plugin
