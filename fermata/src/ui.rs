@@ -35,6 +35,11 @@ fn age(ts: Option<&str>) -> String {
         .unwrap_or_else(|| "-".into())
 }
 
+/// A task's last activity: "5m ago — tool: Bash (hook:claude-code)".
+fn activity_text(a: &crate::api::Activity) -> String {
+    format!("{} ago — {} ({})", age(Some(&a.at)), a.what, a.source)
+}
+
 /// When baton last read each part of a task, as ages: "task 3m · decisions 3m · PR 5m".
 fn read_ages(o: &crate::api::Observed) -> String {
     let one = |name: &str, at: &Option<String>| match at {
@@ -708,7 +713,10 @@ fn draw_tasks(f: &mut Frame, app: &App, area: Rect) {
             cells.push(Cell::from(parent_cell(t)).style(theme::muted()));
         }
         cells.push(Cell::from(check));
-        cells.push(Cell::from(age(t.last_change.as_deref())));
+        cells.push(Cell::from(age(t
+            .last_activity
+            .as_ref()
+            .map(|a| a.at.as_str()))));
         Row::new(cells)
     };
     let node_row = |b: &tree::Branch, r: &ListRow| {
@@ -764,8 +772,8 @@ fn draw_tasks(f: &mut Frame, app: &App, area: Rect) {
         widths.push(Constraint::Length(24));
         names.push("parent");
     }
-    widths.extend([Constraint::Length(6), Constraint::Length(4)]);
-    names.extend(["list", "age"]);
+    widths.extend([Constraint::Length(6), Constraint::Length(6)]);
+    names.extend(["list", "active"]);
     let header = sort_header(app, &names);
     let name = sorted(app, View::Tasks, format!("Tasks · {}", scope_label(app)));
     let name = tree_name(app, View::Tasks, name, &rows);
@@ -921,6 +929,9 @@ fn detail_lines(
     }
     if let Some(trail) = remote_trail(t) {
         l.push(kv("remote", trail, plain));
+    }
+    if let Some(a) = &t.last_activity {
+        l.push(kv("active", activity_text(a), theme::muted()));
     }
     l.push(kv("read", read_ages(&t.observed), theme::muted()));
     if let Some(st) = &t.state {
@@ -1801,7 +1812,7 @@ mod tests {
         });
         let s = screen(&mut app, 120);
         assert!(
-            s.contains("age ▲") && s.contains("Tasks · all contexts · by age ▲"),
+            s.contains("active ▲") && s.contains("Tasks · all contexts · by active ▲"),
             "{s}"
         );
         app.view = View::Decisions;

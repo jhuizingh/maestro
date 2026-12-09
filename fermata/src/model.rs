@@ -655,6 +655,17 @@ impl Launch {
     }
 }
 
+/// When a task last had activity, and what it was, from baton's data: the task file's
+/// `last_activity` (local work: hooks and skills) or, when newer, the tracker's `updated_at`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Activity {
+    pub at: String,
+    /// Short text: `tool: Bash`, `turn end`, `resume`, `tracker updated`.
+    pub what: String,
+    /// As in baton's events: `hook:<agent>`, `skill:<name>`, `refresh`; `tracker` for the tracker.
+    pub source: String,
+}
+
 /// A background worker (subagent) whose description names a task.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Worker {
@@ -710,6 +721,8 @@ pub struct JoinedTask {
     pub badge: Badge,
     pub pin_rank: Option<usize>,
     pub last_change: Option<String>,
+    /// The task's last activity and what it was (see [`Activity`]); None if nothing is known.
+    pub last_activity: Option<Activity>,
     /// Why a review of somebody else's PR is waiting on you (the task file's `review`, baton's
     /// `pr-review.sh rank` verdict); None if not.
     pub review_waiting: Option<String>,
