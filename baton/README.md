@@ -703,6 +703,12 @@ tracker and the forge after a tracker pull, on each sweep, when a session's hook
 15 minutes old (in the background, never blocking the session), and when a frontend asks. Every copied part carries the time it was observed, so a frontend shows its age rather than
 passing it off as now, and keeps working with the tracker unreachable and no network.
 
+A refresh reads the tracker in one batch (`tracker.sh get-many --with decisions,branches`): from
+0.66.0 that is one bd process for a beads context's whole active list, where it used to be up to
+six per task, every one of them holding the tracker's lock while other sessions' reads waited. The
+beads backend also caches each binary's version (`~/.cache/baton/bd-versions`), so the version pin
+no longer costs a bd process on every tracker call.
+
 The `baton-hook` binary writes the files, through the `baton-state` library that Rust readers use
 too: `baton-hook <agent> event` on every session hook (`claude-code` or `kiro`), and
 `baton-hook state …` from `baton:start`, `resume`, `pr`, `finish`, `cleanup-worktrees`, the

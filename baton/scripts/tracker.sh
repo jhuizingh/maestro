@@ -159,11 +159,25 @@ _write_through() { # $1 = verb, $2 = the verb's output, then the verb's args
     *) leaf="${1:-}" ;;
   esac
   [ -n "$leaf" ] || return 0
-  get="$(bash "$BACKEND" get "$leaf" </dev/null 2>/dev/null)" || get=""
+  # One read where the backend can (get-many: the task and the part the verb touched together),
+  # else get plus decisions or list-branches.
+  local with="" many rc
   case "$verb" in
-    decide|reply|resolve) dec="$(bash "$BACKEND" decisions "$leaf" --all </dev/null 2>/dev/null)" || dec="" ;;
-    record-branch|update-branch|rename-branch) br="$(bash "$BACKEND" list-branches "$leaf" </dev/null 2>/dev/null)" || br="" ;;
+    decide|reply|resolve) with=decisions ;;
+    record-branch|update-branch|rename-branch) with=branches ;;
   esac
+  many="$(bash "$BACKEND" get-many "$leaf" ${with:+--with} ${with:+"$with"} </dev/null 2>/dev/null)"; rc=$?
+  if [ "$rc" -eq 0 ] && jq -e 'type == "array" and length == 1' >/dev/null 2>&1 <<<"$many"; then
+    get="$(jq -c '.[0].task' <<<"$many")"
+    [ "$with" = decisions ] && dec="$(jq -c '.[0].decisions // empty' <<<"$many")"
+    [ "$with" = branches ] && br="$(jq -c '.[0].branches // empty' <<<"$many")"
+  else
+    get="$(bash "$BACKEND" get "$leaf" </dev/null 2>/dev/null)" || get=""
+    case "$with" in
+      decisions) dec="$(bash "$BACKEND" decisions "$leaf" --all </dev/null 2>/dev/null)" || dec="" ;;
+      branches) br="$(bash "$BACKEND" list-branches "$leaf" </dev/null 2>/dev/null)" || br="" ;;
+    esac
+  fi
   [ -n "$get$dec$br" ] || { echo "tracker: state write-through for $leaf skipped: could not read it back" >&2; return 0; }
   parts=()
   [ -n "$get" ] && parts+=(--tracker "$get")
@@ -228,5 +242,49 @@ case "$WRITE_VERBS" in
     exit $?
     ;;
 esac
+
+# get-many, COMPOSED WHEN A BACKEND LACKS IT. The verb exists so a backend can answer many tasks,
+# with their decisions and branches, in one round trip (beads: one bd process instead of up to six
+# per task). Its answer is fully defined by get, decisions --all and list-branches, so a backend
+# that exits 4 gets it built from those here, exactly, and a caller never needs a fallback path.
+# A part a backend cannot give (exit 4) is left out of that entry, as the verb itself would.
+if [ "$1" = get-many ]; then
+  OUT="$(bash "$BACKEND" "$@")"; RC=$?
+  [ "$RC" -eq 4 ] || { [ -n "$OUT" ] && printf '%s\n' "$OUT"; exit "$RC"; }
+  shift
+  WITH=""; IDS=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --with) WITH="${2:-}"; shift 2 || _die "option '$1' needs a value" ;;
+      -*) _die "get-many: unknown option '$1'" ;;
+      *) IDS+=("$1"); shift ;;
+    esac
+  done
+  for W in ${WITH//,/ }; do
+    case "$W" in decisions|branches) ;; *) _die "get-many: --with takes decisions and/or branches (got '$W')" ;; esac
+  done
+  SEEN=" "
+  RES="$(for ID in ${IDS[@]+"${IDS[@]}"}; do
+    case "$SEEN" in *" $ID "*) continue ;; esac
+    SEEN="$SEEN$ID "
+    T="$(bash "$BACKEND" get "$ID" </dev/null)"; RC=$?
+    [ "$RC" -eq 3 ] && continue
+    [ "$RC" -eq 0 ] || _die "get-many: get $ID failed"
+    E="$(jq -c --arg id "$ID" '{id: $id, task: .}' <<<"$T")" || _die "get-many: get $ID was not JSON"
+    case ",$WITH," in *,decisions,*)
+      D="$(bash "$BACKEND" decisions "$ID" --all </dev/null)"; RC=$?
+      if [ "$RC" -eq 0 ]; then E="$(jq -c --argjson d "$D" '. + {decisions: $d}' <<<"$E")" || _die "get-many: decisions of $ID were not JSON"
+      elif [ "$RC" -ne 4 ]; then _die "get-many: decisions $ID failed"; fi ;;
+    esac
+    case ",$WITH," in *,branches,*)
+      B="$(bash "$BACKEND" list-branches "$ID" </dev/null)"; RC=$?
+      if [ "$RC" -eq 0 ]; then E="$(jq -c --argjson b "$B" '. + {branches: $b}' <<<"$E")" || _die "get-many: branches of $ID were not JSON"
+      elif [ "$RC" -ne 4 ]; then _die "get-many: list-branches $ID failed"; fi ;;
+    esac
+    printf '%s\n' "$E"
+  done)" || exit 1
+  jq -cs . <<<"$RES"
+  exit $?
+fi
 
 exec bash "$BACKEND" "$@"

@@ -50,6 +50,18 @@ case "$verb" in
   whoami) [ -f "$D/whoami" ] || exit 4; cat "$D/whoami" ;;
   decisions) [ "${2:-}" = --all ] || exit 1; cat "$D/$1.decisions" 2>/dev/null || echo '[]' ;;
   list-branches) cat "$D/$1.registry" 2>/dev/null || echo '[]' ;;
+  # Native get-many only when $D/batch exists; otherwise exit 4, and tracker.sh composes it from
+  # get, decisions and list-branches.
+  get-many)
+    [ -f "$D/batch" ] || exit 4
+    [ "${1:-}" = --with ] && shift 2
+    for id in "$@"; do
+      jq -ce --arg id "$id" '[.[] | select(.id == $id)][0] // empty' "$D/tasks.json" >/dev/null || continue
+      jq -cn --arg id "$id" --slurpfile t "$D/tasks.json" \
+        --argjson d "$(cat "$D/$id.decisions" 2>/dev/null || echo '[]')" \
+        --argjson b "$(cat "$D/$id.registry" 2>/dev/null || echo '[]')" \
+        '{id: $id, task: ([$t[0][] | select(.id == $id)][0]), decisions: $d, branches: $b}'
+    done | jq -cs . ;;
   *) echo "memo: write verb $verb" >&2; exit 1 ;;
 esac
 EOF2
@@ -112,7 +124,7 @@ _eq "change by pr number, through repo-resolve (no worktree on disk)" \
 _has "the forge was asked for checks and reviews" "$(cat "$TMP/forge/calls")" "change-get 7 --repo acme/widgets --with checks,reviews"
 _eq "change by pr_url" "$(jq -r '.branches.items[0].change.number' "$SD/tasks/t-2.json")" 8
 _eq "backlog and closed tasks have no file" "$(ls "$SD/tasks")" "$(printf 't-1.json\nt-2.json\nt-3.json')"
-_eq "the tracker was only read" "$(grep -cvE '^(list|get|whoami|decisions|list-branches)( |$)' "$DB/calls")" 0
+_eq "the tracker was only read" "$(grep -cvE '^(list|get|get-many|whoami|decisions|list-branches)( |$)' "$DB/calls")" 0
 
 echo "== other machines' writes arrive"
 jq '(.[] | select(.id == "t-1")) |= (.status = "closed") | (.[] | select(.id == "t-4")) |= (.status = "in_progress")' \
@@ -287,6 +299,27 @@ _eq "a skill's tracker write keeps the walk while the parent is the same" \
 "$BATON_HOOK_BIN" state write --context t --leaf t-93 --step resume \
   --tracker "$(jq -c '.[] | select(.id == "t-93") | .parent = "t-91"' "$DB/tasks.json")" >/dev/null
 _eq "…and drops it when the parent changed, until the next refresh" "$(jq -c '.tracker.ancestors' "$SD/tasks/t-93.json")" '[]'
+
+echo "== one batched read (get-many, jbh-3pif)"
+# The same refresh with the backend answering get-many itself must write the same files, and read
+# every fetched task in one call rather than three per task.
+_snap() { for f in "$SD"/tasks/*.json; do printf '%s ' "$(basename "$f")"
+  jq -cS 'walk(if type == "object" then del(.observed_at, .updated_at) else . end)' "$f"; done; }
+REFRESH >/dev/null; COMPOSED="$(_snap)"
+touch "$DB/batch"; : >"$DB/calls"
+REFRESH >/dev/null
+_eq "the same files as the composed reads" "$(_snap)" "$COMPOSED"
+_eq "one get-many with decisions and branches" "$(grep -c '^get-many --with decisions,branches ' "$DB/calls")" 1
+_eq "no per-task reads" "$(grep -cE '^(get|decisions|list-branches) ' "$DB/calls")" 0
+_eq "tracker calls: list, whoami, get-many, and one per ancestor generation" \
+  "$(grep -c . "$DB/calls")" "$((3 + $(grep -c '^get-many [^-]' "$DB/calls")))"
+: >"$DB/calls"; REFRESH --task t-2 >/dev/null
+_eq "--task: one read" "$(cat "$DB/calls" | grep -v '^get-many t-' )" "get-many --with decisions,branches t-2"
+echo get-many >"$DB/fail"
+OUT="$(REFRESH 2>/dev/null)"; RC=$?
+_eq "a failed get-many still refreshes" "$RC/$(jq -r .result <<<"$OUT")" "0/refreshed"
+_eq "…and the decisions keep what they had" "$(jq -r '.decisions.items[0].id' "$SD/tasks/t-3.json")" d1
+rm -f "$DB/fail" "$DB/batch"
 
 echo "== skipped"
 _eq "BATON_STATE_REFRESH=off" "$(BATON_STATE_REFRESH=off REFRESH | jq -r .result)" skipped

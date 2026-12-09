@@ -345,7 +345,7 @@ The task object `tracker.sh get` returns (`tracker.md`, "Task object"), without 
 | `assignee` | string \| null | null when unassigned |
 | `parent` | string \| null | the parent task (an epic) |
 | `external_ref` | string \| null | the task's id in an outside tracker that is the official record (`tracker.md`, "Task object") |
-| `ancestors` | list of objects | the local tree above the task, **nearest first**: `[0]` is the parent, `[1]` the grandparent, to any depth. Each is `id`, `title`, `type`, `status`, `external_ref`, as the tracker last showed that task. `[]` for a top-level task. Walked by the writer at each refresh, not by a backend: from the refresh's own task list, plus one `get` for each task above that the list lacks (a closed epic). A task that cannot be read ends the walk as an entry with only its `id` (the rest null). A tracker write between refreshes (a skill's `state write --tracker`) keeps the walk while `parent` is unchanged, and empties it when `parent` changed, until the next refresh |
+| `ancestors` | list of objects | the local tree above the task, **nearest first**: `[0]` is the parent, `[1]` the grandparent, to any depth. Each is `id`, `title`, `type`, `status`, `external_ref`, as the tracker last showed that task. `[]` for a top-level task. Walked by the writer at each refresh, not by a backend: from the refresh's own task list, plus one `get-many` per generation for the tasks above that the list lacks (a closed epic). A task that cannot be read ends the walk as an entry with only its `id` (the rest null). A tracker write between refreshes (a skill's `state write --tracker`) keeps the walk while `parent` is unchanged, and empties it when `parent` changed, until the next refresh |
 | `ancestors_truncated` | `true` \| absent | the walk stopped at a repeated id (a loop) or at depth 16, so `ancestors` is not the whole chain |
 | `remote` | object \| null | the outside ref the task goes by: `ref`, its own `external_ref`, else the nearest ancestor's; `from`, null when the task carries it itself, else the ancestor it is inherited from. So local tasks split under one that mirrors an outside ticket show that ticket, without the outside tracker knowing of them. The outside tracker's own hierarchy (epic, story, …) is not baton's: a frontend gets it from its own adapter, keyed by `ref` |
 | `labels` | list of strings | every label, as the tracker holds them |
@@ -705,7 +705,7 @@ and a refresh brings in everything else.
 `rename-branch`, `decide`, `reply`, `resolve`) writes through: once the verb has succeeded,
 `tracker.sh` reads the task back and runs `hooks/run state observe` with its `get` as the
 `tracker` part, plus `decisions --all` after a decision verb and `list-branches` after a registry
-verb. It is in the dispatcher, so every backend and every caller (a skill, a relay replay, an
+verb (one `get-many` read where the backend has it). It is in the dispatcher, so every backend and every caller (a skill, a relay replay, an
 answer sent through baton) gets it. `observe` creates the task file only when the tracker shows
 the task active, and otherwise updates a file that already exists; it keeps each branch's
 `change` (the forge is not read on a tracker write) and touches neither `last_activity` nor the
@@ -722,8 +722,11 @@ change-get`) for each change request, and `Whoami::from_whoami`; `Store::update_
 
 **Refresh.** `scripts/state.sh refresh` is the tracker owner's rebuild, and how writes made on
 other machines and by other tools reach this machine's files. It reads through the seams only
-(`tracker.sh list --status active`, `whoami`, then for each task to refresh `get`,
-`decisions --all`, `list-branches`, and `forge.sh change-get --with checks,reviews` for every
+(`tracker.sh list --status active`, `whoami`, then one `get-many --with decisions,branches` for
+every task to refresh, giving each its `get`, `decisions --all` and `list-branches` in a single
+tracker read — on beads one bd process for the whole context rather than up to six per task, each
+holding the tracker's lock (jbh-3pif) — and the tasks above them with one `get-many` per
+generation; then `forge.sh change-get --with checks,reviews` for every
 branch with a change request, each change's `checks.runs` kept, and `pr-review.sh rank` over the tasks labelled
 `pr-review`, whose verdict becomes the task's `review` part; `--no-forge` skips both) and writes through `baton-hook state refresh`, which owns the
 active rule, the counts and the format:

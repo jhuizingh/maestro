@@ -181,15 +181,13 @@ _changes() {
   done < <(jq -c '.[] | select(((.pr // "") | tostring) != "" or (.pr_url // "") != "")' <<<"$1")
 }
 
-# _review <leaf> <get json>: the verdict of `pr-review.sh rank` for a task labelled pr-review, as
-# {pending, why, state, pushed_since, author}; nothing for any other task, and nothing when rank fails (the part keeps what it
-# had). The list's own object may lack the description the PR link lives in, so the task is read
-# in full first. rank reads the forge itself, through the same context file.
+# _review <leaf> <task json>: the verdict of `pr-review.sh rank` for a task labelled pr-review, as
+# {pending, why, state, pushed_since, author}; nothing for any other task, and nothing when rank
+# fails (the part keeps what it had). <task json> is the task read in full (get-many), since the
+# PR link lives in its description. rank reads the forge itself, through the same context file.
 _review() {
-  local leaf="$1" get="$2" full ranked
-  jq -e '(.labels // []) | index("pr-review")' >/dev/null 2>&1 <<<"$get" || return 0
-  full="$(_T get "$leaf")"
-  jq -e 'type == "object"' >/dev/null 2>&1 <<<"$full" || full="$get"
+  local full="$2" ranked
+  jq -e '(.labels // []) | index("pr-review")' >/dev/null 2>&1 <<<"$full" || return 0
   ranked="$("$HERE/pr-review.sh" rank --context "$CTXF" 2>/dev/null <<<"[$full]")" || return 0
   jq -ce 'select(type == "array" and length == 1) | .[0]
     | select(.review_pending | IN("yes", "no", "unknown"))
@@ -197,18 +195,24 @@ _review() {
        pushed_since: (.review_pushed_since // null), author: (.review_author // null)}' <<<"$ranked" 2>/dev/null
 }
 
-# _task <leaf> [<get json>]: one bundle entry. A part whose read failed is null.
+# _read <ids…>: every task named, with its decisions and branches, in ONE tracker call
+# (`get-many`; references/tracker.md): a JSON array of {id, task, decisions?, branches?}, ids the
+# tracker does not have left out. Fails as a whole, and then every part it would have given keeps
+# what it had. One call rather than three per task is the point: each tracker read can be a
+# process holding the tracker's lock, so a per-task fan-out stalled every other reader (jbh-3pif).
+_read() { _T get-many --with decisions,branches "$@"; }
+
+# _task <leaf> <fallback get json|""> <read json|"">: one bundle entry from the task's get-many
+# entry (<read>), else the fallback object (the list's). A part whose read failed is null; a
+# backend that keeps no decision records gives [] for them.
 _task() {
-  local leaf="$1" get="${2:-}" dec br rc ch rv
-  if [ -z "$get" ]; then
-    get="$(_T get "$leaf")"; rc=$?
-    { [ "$rc" -eq 0 ] && jq -e 'type == "object"' >/dev/null 2>&1 <<<"$get"; } || get=null
+  local leaf="$1" get="$2" rd="$3" dec=null br=null ch rv
+  if [ -n "$rd" ]; then
+    get="$(jq -c '.task' <<<"$rd")"
+    dec="$(jq -c '.decisions // [] | if type == "array" then . else null end' <<<"$rd")"
+    br="$(jq -c '.branches // null | if type == "array" then . else null end' <<<"$rd")"
   fi
-  dec="$(_T decisions "$leaf" --all)"; rc=$?
-  if [ "$rc" -eq 4 ]; then dec='[]'      # no decision records on this backend
-  elif [ "$rc" -ne 0 ] || ! jq -e 'type == "array"' >/dev/null 2>&1 <<<"$dec"; then dec=null; fi
-  br="$(_T list-branches "$leaf")"; rc=$?
-  { [ "$rc" -eq 0 ] && jq -e 'type == "array"' >/dev/null 2>&1 <<<"$br"; } || br=null
+  jq -e 'type == "object"' >/dev/null 2>&1 <<<"${get:-null}" || get=null
   ch='[]'
   if [ -z "$NO_FORGE" ] && [ "$br" != null ]; then ch="$(_changes "$br" | jq -cs .)" || ch='[]'; fi
   rv=""
@@ -220,10 +224,11 @@ _task() {
 }
 
 # _above <starts file> <known file>: the tasks above <starts> (a JSON array of task objects) that
-# neither they nor <known> (another) hold, read one `get` each, as a JSON array: what the writer needs to walk each task's
-# ancestors (state.md, "tracker"). An unreadable one is left out, which ends that walk there.
+# neither they nor <known> (another) hold, read with one `get-many` per generation, as a JSON array:
+# what the writer needs to walk each task's ancestors (state.md, "tracker"). An unreadable one is
+# left out, which ends that walk there.
 _above() {
-  local starts="$1" known="$2" extra='[]' tried='[]' miss id g round
+  local starts="$1" known="$2" extra='[]' tried='[]' miss got round
   for round in $(seq 1 16); do
     miss="$(jq -rn --slurpfile s "$starts" --slurpfile k "$known" --argjson x "$extra" --argjson t "$tried" '
       ($s[0]) as $s | (($k[0] + $s + $x) | map(select(type == "object" and (.id | type) == "string")) | map({key: .id, value: .}) | from_entries) as $m
@@ -232,19 +237,23 @@ _above() {
           | .p | select(. != null and . != "" and $m[.] == null) | . as $id
           | select(($t | index($id)) == null) ] | unique | .[]')" || break
     [ -n "$miss" ] || break
-    while IFS= read -r id; do
-      tried="$(jq -c --arg i "$id" '. + [$i]' <<<"$tried")"
-      g="$(_T get "$id")" || continue
-      jq -e 'type == "object"' >/dev/null 2>&1 <<<"$g" || continue
-      extra="$(jq -c --argjson g "$g" --arg i "$id" '. + [$g + {id: $i}]' <<<"$extra")"
-    done <<<"$miss"
+    tried="$(jq -c --arg m "$miss" '. + ($m | split("\n") | map(select(. != "")))' <<<"$tried")"
+    # A bash array would do, but zsh-safe word handling is not needed here: ids carry no spaces.
+    # shellcheck disable=SC2086
+    got="$(_T get-many $miss)" || continue
+    jq -e 'type == "array"' >/dev/null 2>&1 <<<"$got" || continue
+    extra="$(jq -c --argjson g "$got" '. + [$g[] | select((.task | type) == "object") | .task + {id: .id}]' <<<"$extra")"
   done
   printf '%s' "$extra"
 }
 
 # --- one task ---------------------------------------------------------------------------------
 if [ -n "$TASK" ]; then
-  ENTRY="$(_task "$TASK")" || _die "could not assemble $TASK"
+  RD="$(_read "$TASK")" && jq -e 'type == "array"' >/dev/null 2>&1 <<<"$RD" \
+    || _die "task $TASK could not be read"
+  RD="$(jq -c --arg id "$TASK" '[.[] | select(.id == $id)][0] // empty' <<<"$RD")"
+  [ -n "$RD" ] || _die "task $TASK could not be read"
+  ENTRY="$(_task "$TASK" "" "$RD")" || _die "could not assemble $TASK"
   [ "$(jq -r '.get == null' <<<"$ENTRY")" = false ] || _die "task $TASK could not be read"
   jq -c '[.get]' <<<"$ENTRY" >"$TMPD/starts"; echo '[]' >"$TMPD/known"
   ABOVE="$(_above "$TMPD/starts" "$TMPD/known")" || ABOVE='[]'
@@ -266,12 +275,20 @@ fi
 printf '%s' "$LIST" >"$TMPD/list"
 PLAN="$(jq -c '{list: .}' "$TMPD/list" | _W --plan)" || _die "could not plan the refresh: $PLAN"
 
+jq -r '.fetch[]' <<<"$PLAN" >"$TMPD/fetch"
+READ='[]'
+if [ -s "$TMPD/fetch" ]; then
+  # shellcheck disable=SC2046
+  READ="$(_read $(cat "$TMPD/fetch"))" && jq -e 'type == "array"' >/dev/null 2>&1 <<<"$READ" \
+    || { echo "state: the tasks could not be read; their decisions and branches keep what they had" >&2; READ='[]'; }
+fi
 : >"$TMPD/tasks"
 while IFS= read -r LEAF; do
   [ -n "$LEAF" ] || continue
   GET="$(jq -c --arg id "$LEAF" '[.[] | select(.id == $id)][0] // empty' "$TMPD/list")"
-  _task "$LEAF" "$GET" >>"$TMPD/tasks" || echo "state: could not read $LEAF; it keeps what it had" >&2
-done < <(jq -r '.fetch[]' <<<"$PLAN")
+  RD="$(jq -c --arg id "$LEAF" '[.[] | select(.id == $id)][0] // empty' <<<"$READ")"
+  _task "$LEAF" "$GET" "$RD" >>"$TMPD/tasks" || echo "state: could not read $LEAF; it keeps what it had" >&2
+done <"$TMPD/fetch"
 
 jq -cs 'map(.get)' "$TMPD/tasks" >"$TMPD/starts"
 ABOVE="$(_above "$TMPD/starts" "$TMPD/list")" || ABOVE='[]'
