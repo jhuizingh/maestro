@@ -770,7 +770,8 @@ Refinements made while building M1–M4. These are the current behaviour.
   `space` folds there while the list has focus; `Tab` or Enter focuses the timeline, `Tab` the
   list again. See "Layout and colour".
 - Decisions and detail: `1`–`9` **pre-fill** `Option N: <text>` into the input bar instead of
-  sending immediately, so a stray key never answers a decision; `a` free-form; `Q` the same,
+  sending immediately, so a stray key never answers a decision. On a decision with no options
+  (its choices only in its text) the digit pre-fills itself as the answer. `a` free-form; `Q` the same,
   but recorded as a question. Decisions: `U` reopens an answered decision (see "Views"). `Enter` on a decision that is open as a prompt in a pane jumps to
   that pane; on any other it opens the task's detail. A dialog that is not a decision in the
   tracker (a permission prompt, a plan approval) can only be answered in its pane, so there the

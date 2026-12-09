@@ -2020,8 +2020,10 @@ impl App {
             self.status = PANE_ONLY.into();
             return;
         }
+        // No options (its choices only in its text): the digit is the answer.
         match d.options.get(n.wrapping_sub(1)) {
             Some(o) => self.start_input(format!("Option {n}: {o}")),
+            None if d.options.is_empty() => self.start_input(n.to_string()),
             None => self.status = format!("no option {n}"),
         }
     }
@@ -3278,6 +3280,39 @@ pub mod tests {
         press(&mut app, KeyCode::Enter);
         assert_eq!(*calls.lock().unwrap(), ["switch-client %1"]);
         assert_eq!(app.view, View::Decisions);
+    }
+
+    /// A decision with no options (its choices only in its text): a digit pre-fills itself as
+    /// the answer to that decision, in Decisions and in detail, rather than "no option N".
+    #[test]
+    fn a_digit_on_an_options_less_decision_is_the_answer() {
+        let mut app = fix();
+        let mut t = crate::core::tests::jt("a");
+        t.decisions = vec![model::Decision {
+            id: Some("d1".into()),
+            text: "Which one?\n1. this\n2. that".into(),
+            ..Default::default()
+        }];
+        assert!(t.decisions[0].is_open());
+        app.m.tasks = vec![t];
+        app.load();
+        for view in [View::Decisions, View::Detail] {
+            app.view = View::Decisions;
+            app.dsel = 0;
+            if view == View::Detail {
+                app.open_detail("a".into());
+            }
+            app.on_key(key('2'));
+            let input = app
+                .input
+                .take()
+                .unwrap_or_else(|| panic!("{view:?}: {}", app.status));
+            assert_eq!(input.buf, "2", "{view:?}");
+            assert!(
+                matches!(input.target, InputTarget::Task { decision: Some(ref d), ask: false, .. } if d == "d1"),
+                "{view:?}"
+            );
+        }
     }
 
     /// Two legacy notes on one task: two rows, and input on either names the one it is on.
