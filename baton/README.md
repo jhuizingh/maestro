@@ -596,6 +596,18 @@ boundary — every wrong shape above passes a casual eyeball, and the symptom of
 is silence: a fix that merged weeks ago sitting in the cache, unused, while the chpwd hook
 points `BEADS_DIR` using an older release's context resolution.
 
+Claude Code's own plugin loader, which serves skills, does not have this defect: it never globs
+the cache. It loads each plugin from the `installPath` in `installed_plugins.json`, and a missing
+directory there is a `plugin-cache-miss` error rather than a fall-back to some other cached
+version (checked against Claude Code 2.1.337, `jbh-6wkn`). A session served an older release's
+`SKILL.md` while a newer one sits in the cache is the `RUNNING` < `INSTALLED` case under
+[Is the plugin actually current?](#is-the-plugin-actually-current) instead. The loader reads
+`installPath` once, at session start, so `align` updating the plugin mid-session leaves that
+session's later steps, `cleanup` included, on the old skills until a restart or
+`/reload-plugins`, which `align` reports as `restart-needed`. A `baton:cleanup-worktrees` run once
+served 0.10.0's skill with 0.10.1 cached, and that fits this case. The run's transcript is gone,
+so this cannot be confirmed, but the cache-glob explanation is ruled out.
+
 ### The agent is behind a seam too
 baton opens sessions in a coding agent, and which agent is a per-context setting: `agent.type`
 selects a backend under [`scripts/agent/`](./scripts/agent/), reached only through
