@@ -285,6 +285,7 @@ pub fn convert(
         prompt: if ended || dead { None } else { prompt },
         last_message: s.last_message.clone(),
         idle_since: s.idle_since.clone(),
+        declared_state: s.declared_state.clone(),
         closed: ended || dead,
         recap: None,
     }
