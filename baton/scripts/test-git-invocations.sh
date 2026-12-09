@@ -57,6 +57,8 @@ _is "wrappers"                  "push /a;push /a;push /a" <<<'timeout -k 5 60 gi
 _is "absolute git"              "push /a"                <<<'/usr/bin/git push'
 _is "inside \$( )"              "commit /b;push /a"      <<<'x="$(cd /b; git commit)"; git push'
 _is "inside <( )"               "log /a"                 <<<'diff <(git log) x'
+_is "inside backticks"          "commit /b;push /a"      <<<'echo `cd /b; git commit`; git push'
+_is "backticks in quotes"       "log /a;push /a"         <<<'echo "x `git log` y"; git push'
 _is "line continuation"         "commit /b"              <<<$'git -C /b \\\n  commit'
 _is "arithmetic is not a heredoc" "commit /a"            <<<$'x=$((1<<2)); (( x << 2 ))\ngit commit'
 _is "array literal"             "push /b"                <<<'a=(git commit); cd /b; git push'
@@ -101,7 +103,6 @@ EOF
 )" && git push
 CMD
 _is "single-quoted ANSI" "push /a" <<<"echo \$'it\\'s; git commit'; git push"
-_is "backticks"          "push /a" <<<'echo `git commit`; git push'
 _is "default expansion"  "push /a" <<<'echo "${x:-a; git commit "q"}"; git push'
 _is "unterminated quote" ""        <<<"echo 'git commit"
 _is "unterminated heredoc" ""      <<<$'cat <<EOF\ngit commit'
@@ -122,6 +123,34 @@ _is "a large heredoc" "push /a" <<<"cat <<'EOF'
 $BIG
 EOF
 git push"
+
+# $1 = what, $2 = expected lines joined by ";" with fields joined by "|", command on stdin
+_raw() {
+  local got
+  got="$(HOME=/home/me "$GI" --cwd /a --args --opaque | tr '\t' '|' | paste -sd ';' -)"
+  if [ "$got" = "$2" ]; then PASS=$((PASS+1)); printf '  ✅ %s\n' "$1"
+  else FAIL=$((FAIL+1)); printf '  ❌ %s\n     want: %s\n     got:  %s\n' "$1" "$2" "$got"; fi
+}
+
+echo "--args"
+_raw "arguments follow the override"  "checkout|/a||-b|x"          <<<'git checkout -b x'
+_raw "quoted arguments are unquoted"  "commit|/a||-m|a b"          <<<'git commit -m "a b"'
+_raw "an unknown argument is empty"   "branch|/a||-D|"             <<<'git branch -D "$NO_SUCH_VAR_X"'
+_raw "no arguments"                   "status|/a|"                 <<<'git status'
+_raw "a known variable"               "switch|/b||-c|t"            <<<'B=t; cd /b && git switch -c $B'
+
+echo "--opaque"
+_raw "eval"                 "!|/b|"            <<<'cd /b && eval "git checkout -b x"'
+_raw "bash -c"              "!|/a|"            <<<"bash -c 'git checkout -b x'"
+_raw "sh -ec"               "!|/a|"            <<<"sh -ec 'git checkout -b x'"
+_raw "zsh -lc via env"      "!|/a|"            <<<"env A=b zsh -lc 'git checkout -b x'"
+_raw "xargs"                "!|/a|"            <<<'echo x | xargs git branch'
+_raw "find -exec"           "!|/a|"            <<<'find . -name x -exec git add {} \;'
+_raw "unknown subcommand"   "!|/a|"            <<<'git $SUB -b x'
+_raw "unknown directory"    "!||"              <<<'cd "$NO_SUCH_VAR_X" && eval x'
+_raw "a script is not"      ""                 <<<'bash ./x.sh; sh -e y.sh'
+_raw "find without -exec"   ""                 <<<'find . -name x -print'
+_raw "prose is not"         ""                 <<<'bd create -d "use eval or bash -c, or xargs git branch"'
 
 echo
 echo "$PASS passed, $FAIL failed"

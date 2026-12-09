@@ -250,22 +250,28 @@ A backend may add fields; a caller treats a missing field as false or empty.
 
 | verb | returns |
 |---|---|
-| `freshness [--no-fetch] [--format json\|env]` | a **freshness object** (below): is the baton this agent runs the latest published one? |
+| `freshness [--no-fetch] [--running <version\|root>] [--format json\|env]` | a **freshness object** (below): is the baton this agent runs the latest published one? |
 
 It **reports**; it never decides whether to update. `align` runs `update` unconditionally and then
 asks `freshness` what happened, so `update-available` after an update means the update did not
 take. `--no-fetch` skips refreshing the release channel, for a caller that just did.
 
+`--running` names the copy being run, as a version or a plugin root. The default is the backend
+script's own location, which is the copy a skill's shell located, usually the installed one, so
+a caller that knows where its skill text came from passes that (`scripts/running-check.sh` does).
+A backend whose sessions always run the installed copy accepts it and ignores it.
+
 `--format env` prints `export K='V'` lines for `eval`, rendered by `agent.sh` (one quoting rule):
 `RUNNING_VERSION`, `INSTALLED_VERSION`, `LATEST_VERSION`, `PLUGIN_STATE`, `PLUGIN_ACTION`,
-`PLUGIN_COMMAND` and `PLUGIN_WARNINGS` (newline-joined). `agent.sh` checks the object's shape and
+`PLUGIN_COMMAND`, `RUNNING_DRIFT` and `PLUGIN_WARNINGS` (newline-joined). `agent.sh` checks the object's shape and
 exits 1 on a malformed one.
 
 #### Freshness object
 
 ```json
 {"running": "0.34.0", "installed": "0.35.0", "latest": "0.35.0",
- "state": "restart-needed", "action": "restart", "command": "", "warnings": []}
+ "state": "restart-needed", "action": "restart", "command": "", "running_drift": "behind",
+ "warnings": []}
 ```
 
 | field | meaning |
@@ -276,8 +282,26 @@ exits 1 on a malformed one.
 | `state` | one finding, worst first: `update-available`, `restart-needed`, `not-installed`, `unknown`, `current`. **Never `current` when `latest` is unknown.** |
 | `action` | `update`, `restart`, `install`, `investigate` or `none` |
 | `command` | the shell command for `action`, `""` for `none`, `restart` and `investigate` |
+| `running_drift` | `running` against `installed` alone, whatever `state` says: `none`, `behind` (an update landed after the session started), `ahead` (the install record is older than the running copy) or `unknown` |
 | `warnings` | strings, each meant to be shown, independent of `state` |
 
+`state` reports the worst finding only, so `update-available` hides a restart that is also needed.
+`running_drift` answers that question alone. `scripts/running-check.sh` uses it for the warning
+that `baton:start` and `baton:resume` print before they write a worktree's identity carrier.
+
+**That warning never asks for confirmation (jbh-oyt).** A stale running copy is worth saying, but
+not worth stopping for:
+- The damage is recoverable. A carrier an old baton failed to write is backfilled by the next
+  `baton:resume`, which runs in a fresh session on the installed version. That is how the case
+  that prompted this healed on its own.
+- The fix costs more than the risk. A restart loses the session's context, and only the user can
+  weigh that.
+- A confirm would stall the unattended paths, such as home-session dispatch and `autonomous-safe`
+  work.
+- The check can be wrong in the cautious direction. An install record that is itself stale shows
+  as `ahead`.
+
+The skills repeat the line word for word and carry on.
 A backend may add fields. `claude-code` is `scripts/freshness/claude-code.sh` (its header says
 where each value may and may not be read from, and why); `latest` comes from the marketplace
 clone's origin default-branch ref, and it adds the `*_source` and `marketplace_*` fields. `kiro`

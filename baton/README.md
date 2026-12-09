@@ -576,6 +576,20 @@ branch, with a working tree advertising 0.1.2 against the channel's 0.4.1. A nam
 calls that second state clean, so the warning compares the checkout to the ref by commit —
 an update installs from the checkout, so a wrong one can install something never released.
 
+**Saying it again where it matters.** `align` reports `restart-needed` once, at session start, and
+a long session that never restarts keeps following the old skills. That is harmless for most
+skills, but not for the ones that write on-disk identity. In one case a session ran 0.4.2's
+`baton:start` twice after 0.6.0 had landed, and minted two worktrees without the identity carrier
+0.6.0 introduced. So `baton:start` and `baton:resume` call
+[`scripts/running-check.sh`](./scripts/running-check.sh) before acting. It prints one `baton:`
+warning naming both versions when the skill being run is not the installed one: older (restart
+to pick up the update), or newer than a stale install record (the scripts found through the
+record are then older than the skill calling them). It reads `RUNNING` from where the skill's
+own text was loaded (`${CLAUDE_SKILL_DIR}`), because a skill's Bash shell finds scripts through
+the install record, and asking from there would always answer "current". It reuses
+`agent.sh freshness --no-fetch`, so it reads only local files. It warns and never blocks: see
+`running_drift` in [references/agent.md](./references/agent.md) for why.
+
 ### Which cached copy the shell runs
 The zsh integration ([`shell/baton.zsh`](./shell/baton.zsh)) has to find a copy of
 `scripts/resolve-context.sh` on its own — it is sourced by your shell, not loaded by the plugin
@@ -595,6 +609,18 @@ So the selection compares the **version component** with zsh's version-aware `is
 boundary — every wrong shape above passes a casual eyeball, and the symptom of getting it wrong
 is silence: a fix that merged weeks ago sitting in the cache, unused, while the chpwd hook
 points `BEADS_DIR` using an older release's context resolution.
+
+Claude Code's own plugin loader, which serves skills, does not have this defect: it never globs
+the cache. It loads each plugin from the `installPath` in `installed_plugins.json`, and a missing
+directory there is a `plugin-cache-miss` error rather than a fall-back to some other cached
+version (checked against Claude Code 2.1.337, `jbh-6wkn`). A session served an older release's
+`SKILL.md` while a newer one sits in the cache is the `RUNNING` < `INSTALLED` case under
+[Is the plugin actually current?](#is-the-plugin-actually-current) instead. The loader reads
+`installPath` once, at session start, so `align` updating the plugin mid-session leaves that
+session's later steps, `cleanup` included, on the old skills until a restart or
+`/reload-plugins`, which `align` reports as `restart-needed`. A `baton:cleanup-worktrees` run once
+served 0.10.0's skill with 0.10.1 cached, and that fits this case. The run's transcript is gone,
+so this cannot be confirmed, but the cache-glob explanation is ruled out.
 
 ### The agent is behind a seam too
 baton opens sessions in a coding agent, and which agent is a per-context setting: `agent.type`
@@ -676,7 +702,7 @@ tracker and the forge after a tracker pull, on each sweep, when a session's hook
 passing it off as now, and keeps working with the tracker unreachable and no network.
 
 A refresh reads the tracker in one batch (`tracker.sh get-many --with decisions,branches`): from
-0.61.0 that is one bd process for a beads context's whole active list, where it used to be up to
+0.63.0 that is one bd process for a beads context's whole active list, where it used to be up to
 six per task, every one of them holding the tracker's lock while other sessions' reads waited. The
 beads backend also caches each binary's version (`~/.cache/baton/bd-versions`), so the version pin
 no longer costs a bd process on every tracker call.
@@ -830,10 +856,18 @@ the primary is holding `main`. Let the primary wander onto a feature branch and 
 checkout-able elsewhere, so a worktree can silently land on it with no error at all.
 
 baton enforces this with a `PreToolUse` hook rather than trusting anyone to remember it. Branch
-creation (`git checkout -b`, `git switch -c`, `git branch <name>`) is **blocked** in a member
-repo's primary clone, with a message pointing at the worktree command to run instead. Explicitly
-not blocked: anything inside a worktree, `git worktree add -b` itself, read-only forms like
-`git branch -a`/`--merged`, and any repo that isn't a member of a registered context.
+creation (`git checkout -b`, `git switch -c`, `--track`, `git branch <name>`) is **blocked** in a
+member repo's primary clone, with a message pointing at the worktree command to run instead.
+Explicitly not blocked: anything inside a worktree, `git worktree add -b` itself, read-only and
+other non-creating forms like `git branch -a`/`--merged`/`-d`/`-m`, and any repo that isn't a
+member of a registered context.
+
+It judges what the command would **run**, not its text. The command is read by the same parser as
+the guard below (`scripts/git-invocations.sh`), so prose that merely quotes `git checkout -b` — a
+heredoc body, a quoted `bd create` description, a commit message — is not a branch being created.
+Where the parser can't see what runs (`eval`, `bash -c`, `xargs`, `find -exec`, a `git` whose
+subcommand is a variable, or the parser itself missing), the guard falls back to matching the raw
+text, so those still fail closed — prose in the same command as an `eval` included.
 
 The hook **fails open** — a missing `jq`, an unreadable registry, or an unresolvable context
 allows the command through. A guard that breaks ordinary work would be worse than one that
@@ -856,7 +890,8 @@ change would land on B's branch and in B's PR. The same `PreToolUse` hook
   `BATON_FOREIGN_WORKTREE_OK=<leaf> git commit …`. A session uses it only when the user says so.
 
 It fails open like the other guard. It reads the command without running it, so a write inside a
-script, `bash -c`, `eval`, or a directory held in an unknown variable is not seen. The parser is
+script, `bash -c`, `eval`, or a directory held in an unknown variable is not seen (backticks and
+`$( )` are followed). The parser is
 `scripts/git-invocations.sh`, which lists its limits.
 
 ### The hook binary
