@@ -350,7 +350,10 @@ fn router(s: Arc<Server>) -> Router {
         .route("/tasks/{context}/{id}/conversation", get(conversation))
         .route("/tasks/{context}/{id}/answer", post(answer))
         .route("/tasks/{context}/{id}/pin", post(pin))
-        .route("/tasks/{context}/{id}/reopen-decision", post(reopen_decision))
+        .route(
+            "/tasks/{context}/{id}/reopen-decision",
+            post(reopen_decision),
+        )
         .route("/sessions", get(sessions))
         .route("/sessions/{id}/log", get(log))
         .route("/sessions/{id}/pane", get(pane))

@@ -918,7 +918,10 @@ impl Engine {
             let t = i.task(task).ok_or_else(|| no_task(task))?;
             let d = unresolved(t, key)?;
             let Some(did) = d.id.clone() else {
-                return Err(Error::new(Code::BadRequest, "only a tracker decision can be reopened"));
+                return Err(Error::new(
+                    Code::BadRequest,
+                    "only a tracker decision can be reopened",
+                ));
             };
             if d.status != DecisionStatus::Answered {
                 let what = format!("decision {did} is not answered: nothing to reopen");
@@ -928,7 +931,12 @@ impl Engine {
                 .context(&task.context)
                 .cloned()
                 .ok_or_else(|| Error::new(Code::NotFound, "unknown context"))?;
-            (self.0.loader.frontend(&c.name), c, i.snap.sessions.clone(), did)
+            (
+                self.0.loader.frontend(&c.name),
+                c,
+                i.snap.sessions.clone(),
+                did,
+            )
         };
         if self.0.dry_run {
             return Ok(Reply::new(format!("dry-run: would reopen {did}")));
@@ -1724,10 +1732,7 @@ pub mod tests {
         }
         assert!(r.tr.replies.lock().unwrap().is_empty());
         r.run(reopen("a", "d1"), None).unwrap();
-        assert_eq!(
-            r.tr.replies.lock().unwrap()[0][..3],
-            ["a", "d1", "reopen"]
-        );
+        assert_eq!(r.tr.replies.lock().unwrap()[0][..3], ["a", "d1", "reopen"]);
         assert_eq!(r.typed(), 0);
         assert!(delivery::all(&r.sc.1).is_empty());
     }

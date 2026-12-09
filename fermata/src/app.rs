@@ -3196,6 +3196,52 @@ pub mod tests {
         assert!(calls.lock().unwrap().is_empty());
     }
 
+    /// `U` reopens an answered tracker decision and refuses an open one, sending nothing.
+    #[test]
+    fn u_reopens_only_an_answered_decision() {
+        let mut app = fix();
+        let mut t = crate::core::tests::jt("a");
+        let d = |id: &str, status| model::Decision {
+            id: Some(id.into()),
+            text: "which?".into(),
+            status,
+            ..Default::default()
+        };
+        t.decisions = vec![
+            d("d1", model::DecisionStatus::Open),
+            d("d2", model::DecisionStatus::Answered),
+        ];
+        app.m.tasks = vec![t];
+        app.load();
+        app.view = View::Decisions;
+        let pick = |app: &mut Fix, id: &str| {
+            let rows = app.decision_rows();
+            let i = rows.iter().position(|r| {
+                matches!(&r.item, RowItem::Decision(r) if r.decision.id.as_deref() == Some(id))
+            });
+            drop(rows);
+            app.dsel = i.unwrap();
+        };
+        let sent = |app: &Fix| -> Vec<Verb> {
+            let c = app.api.commands.lock().unwrap().clone();
+            let verbs = c.into_iter().map(|c| c.verb);
+            verbs.filter(|v| matches!(v, Verb::ReopenDecision { .. })).collect()
+        };
+        pick(&mut app, "d1");
+        app.on_key(key('U'));
+        assert!(app.status.contains("not answered"), "{}", app.status);
+        pick(&mut app, "d2");
+        app.on_key(key('U'));
+        while sent(&app).is_empty() {
+            app.land();
+        }
+        let want = Verb::ReopenDecision {
+            task: TaskRef::new("c", "a"),
+            decision: "d2".into(),
+        };
+        assert_eq!(sent(&app), [want]);
+    }
+
     #[test]
     fn prompt_rows_jump_to_their_pane() {
         let mut app = fix();
