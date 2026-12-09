@@ -70,6 +70,14 @@ only in the transcript:
 
 An `answer` is acted on and then resolved (`tracker.md`, "Decisions").
 
+An `answer` that does not address the question (the user typed something meant for elsewhere
+into the decision's reply box) is not resolved and not acted on as its answer. Do what the text
+asked, if anything, then send the decision back to the user, saying why:
+
+```bash
+"$TRK" reply <task-id> <decision-id> --kind reopen --text "<why it did not answer it>"
+```
+
 ## Declared state
 
 Keep each task's declared state current as it moves, from the home session and from workers

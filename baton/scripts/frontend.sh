@@ -153,10 +153,10 @@ refresh)
   ;;
 
 # --- reply -------------------------------------------------------------------------------------
-# The user's input on one decision, typed in a frontend. `response` is the orchestrator's kind and
-# is not a frontend's to send.
+# The user's input on one decision, typed in a frontend. `reopen` sends an answered one back to
+# open. `response` is the orchestrator's kind and is not a frontend's to send.
 reply)
-  [ $# -ge 2 ] || _die "reply: usage: reply <task> <decision> --kind answer|question --text <t> [--by <who>] [--via <name>]"
+  [ $# -ge 2 ] || _die "reply: usage: reply <task> <decision> --kind answer|question|reopen --text <t> [--by <who>] [--via <name>]"
   TASK="$1"; DID="$2"; shift 2
   KIND=""; TEXT=""; SEEN_TEXT=""; BY=user; VIA=frontend
   while [ $# -gt 0 ]; do
@@ -168,7 +168,7 @@ reply)
       *) _die "reply: unknown argument '$1'" ;;
     esac
   done
-  case "$KIND" in answer|question) ;; *) _die "reply: --kind must be answer or question" ;; esac
+  case "$KIND" in answer|question|reopen) ;; *) _die "reply: --kind must be answer, question or reopen" ;; esac
   [ -n "$SEEN_TEXT" ] || _die "reply: --text is required"
   _resolve
   _tracker reply "$TASK" "$DID" --kind "$KIND" --text "$TEXT" --by "$BY" --via "$VIA" >/dev/null

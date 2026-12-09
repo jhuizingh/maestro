@@ -322,7 +322,7 @@ with local work here, whichever writer gets to it first.
 | `last_prompt` | string \| null | hook | the last prompt a person (or a reader on their behalf) gave a session on this task |
 | `last_message` | string \| null | hook | the end of the last turn's final message |
 | `last_tool` | string \| null | hook | the agent's name for the last tool called |
-| `last_activity` | object | hook, skill | the newest local activity of any kind: `at`, `what` (short text), `source` (as in events) |
+| `last_activity` | object | hook, skill | the newest local activity of any kind: `at`, `what` (short text), `source` (as in events). A file the tracker owner created before any local activity carries `what: "created"` and an empty `source`: no activity yet, and `at` is only when the file was made |
 | `workflow` | object \| null | derive | phase, ball, flags and their dated inputs; null until the derivation writes it. Every `state refresh` writes it for each task it writes. Below |
 | `created_at`, `updated_at` | time | | when this file was created, and last rewritten |
 

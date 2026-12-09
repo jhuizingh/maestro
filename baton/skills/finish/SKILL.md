@@ -147,11 +147,21 @@ If `LEFT_OPEN=yes` from Step 3, skip this step entirely — do not close the bea
 `keep-task-open` label applied in Step 7 is what communicates "this worktree is done, the open
 bead is intentional" in its place.
 
-Otherwise:
+Otherwise, clear the declared state, then close:
 
 ```bash
+# Settle the declared state first: a closed task refuses a state write (exit 5) without --force,
+# so a `waiting-on-review` left from the PR would otherwise outlive the close.
+SERR="$("$TRK" state "$LEAF" clear 2>&1 >/dev/null)"; SRC=$?
+[ "$SRC" -eq 0 ] || [ "$SRC" -eq 4 ] || { [ -n "$SERR" ] && printf '%s\n' "$SERR" >&2
+  echo "baton:finish: could not clear the declared state of $LEAF (carrying on)"; }
 "$TRK" close "$LEAF" --reason "<one-line summary of what was done>"
 ```
+
+The clear is best-effort, like every declared-state write here: a failure is reported and the
+close goes ahead; a backend without the verb (exit 4) is skipped silently. If the leaf turns out
+to be closed already and still carries a state (exit 5), settle it with
+`"$TRK" state "$LEAF" clear --force`.
 
 If the work produced no commits — it happened against a live system, in a dashboard, or anywhere
 else outside this repo — **say so in the close reason**, along with where it did land. That
@@ -461,6 +471,7 @@ work, not the review. When the tree is clean and nothing is unpushed, ask nothin
 worktree", in which case skip the two readiness writes and say why):
 
 ```bash
+"$TRK" state "$LEAF" clear >/dev/null 2>&1 || true   # best-effort: a closed task keeps no state
 "$TRK" close "$LEAF" --reason "Review closed by the reviewer (our review: $REVIEW_STATE)"
 "$TRK" update-branch "$LEAF" "$BR" status=reviewed ready=yes "review_state=$REVIEW_STATE"
 "$TRK" label-add "$LEAF" ready-for-worktree-delete

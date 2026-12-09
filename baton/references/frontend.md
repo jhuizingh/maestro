@@ -121,7 +121,7 @@ which is not part of the state contract: a frontend never reads them.
 ### `reply`
 
 ```
-frontend.sh --context <name> reply <task> <decision> --kind answer|question --text <text> [--by <who>] [--via <name>]
+frontend.sh --context <name> reply <task> <decision> --kind answer|question|reopen --text <text> [--by <who>] [--via <name>]
 ```
 
 The person's input on one decision (a task file's `decisions.items[]`), typed in the frontend:
@@ -129,6 +129,9 @@ The person's input on one decision (a task file's `decisions.items[]`), typed in
 - `answer`: their answer. The decision becomes `answered`.
 - `question`: they asked something about it. It stays `open`, with a pending question, for the
   orchestrator to answer.
+- `reopen`: an `answered` decision goes back to `open`, because what was recorded as its answer
+  did not answer it (input meant for something else, typed into the decision). The text says why.
+  The earlier answer stays in `replies`. On a decision that is already `open` it changes nothing.
 
 `--by` is who answered (default `user`); `--via` names the frontend (default `frontend`, for
 example `fermata`), recorded with the reply. The text may be empty (an answer with nothing to

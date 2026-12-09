@@ -337,7 +337,9 @@ a session sets the rest, including `waiting-on-action --on "<what to do>"` when 
 user to do something. At each turn end the session hook records whether the turn declared it, so
 a reader can show "state not declared" instead of guessing from the pane. A reader such as fermata then shows the declared state instead of
 guessing it, and flags it when the world disagrees (a "working" task nobody has touched for
-hours). The vocabulary, the bookkeeping the verb does, and the cross-checks are in
+hours). `baton:finish` clears it just before closing; a write to an already-closed task is
+refused (exit 5, with a warning) unless given `--force`. The vocabulary, the bookkeeping the verb
+does, the closed-task rule and the cross-checks are in
 [`references/declared-state.md`](./references/declared-state.md).
 
 ### A sweep finds what has quietly stopped
@@ -702,7 +704,7 @@ tracker and the forge after a tracker pull, on each sweep, when a session's hook
 passing it off as now, and keeps working with the tracker unreachable and no network.
 
 A refresh reads the tracker in one batch (`tracker.sh get-many --with decisions,branches`): from
-0.63.0 that is one bd process for a beads context's whole active list, where it used to be up to
+0.66.0 that is one bd process for a beads context's whole active list, where it used to be up to
 six per task, every one of them holding the tracker's lock while other sessions' reads waited. The
 beads backend also caches each binary's version (`~/.cache/baton/bd-versions`), so the version pin
 no longer costs a bd process on every tracker call.
