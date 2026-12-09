@@ -20,7 +20,7 @@
 #   {"baton":"decision","v":1,"decision":"d4f2a91","event":"open",
 #    "question":"…","options":["…","…"],"recommendation":"2","by":"…","recorded":"…"}
 #   {"baton":"decision","v":1,"decision":"d4f2a91","event":"reply",
-#    "kind":"answer|question|response","text":"…","by":"…","via":"…","recorded":"…"}
+#    "kind":"answer|question|response|reopen","text":"…","by":"…","via":"…","recorded":"…"}
 #   {"baton":"decision","v":1,"decision":"d4f2a91","event":"resolve","outcome":"…","by":"…","recorded":"…"}
 #
 # `"baton":"decision"` is the discriminator. Anything else in the stream — prose, branch-registry
@@ -28,7 +28,7 @@
 #
 # Requires: jq, and lib-registry.sh already sourced.
 
-DEC_REPLY_KINDS="answer question response"
+DEC_REPLY_KINDS="answer question response reopen"
 
 # A decision id: `d` plus 6–12 lowercase hex. Short enough to type in a `[fermata …]` reply, and
 # validated wherever one is accepted so a typo is an error rather than a new decision.
@@ -46,13 +46,14 @@ _dec_mint_id() {
 # Pure and kept as one jq program so scripts/test-tracker.sh can pin it with hand-written streams.
 #
 # STATUS, which is the whole point:
-#   resolved   a resolve event exists. Nothing reopens a decision; pose a new one instead.
-#   answered   else, the user's latest reply (answer or question) is an answer: the user is done,
-#              and the orchestrator has not acted yet. "Answered, waiting on the orchestrator".
-#   open       else. Waiting on the user. `pending_question` is set when the user's latest reply
-#              is a question nobody has responded to since — "you asked …, awaiting reply".
+#   resolved   a resolve event exists. Nothing reopens a resolved decision; pose a new one instead.
+#   answered   else, the latest answer, question or reopen is an answer: the user is done, and
+#              the orchestrator has not acted yet. "Answered, waiting on the orchestrator".
+#   open       else. Waiting on the user. `pending_question` is set when the latest of those is a
+#              question nobody has responded to since — "you asked …, awaiting reply".
 # A `response` (the orchestrator answering the user's question) never changes status on its own:
-# it only clears pending_question, handing the decision back to the user.
+# it only clears pending_question, handing the decision back to the user. A `reopen` sends an
+# answered decision back to `open` (the answer did not address it); the answer stays in `replies`.
 _dec_fold() {
   jq -c '
     [ .[]
@@ -75,7 +76,7 @@ _dec_fold() {
         | ([ $g[] | select(.event == "resolve") ] | first) as $r
         # By position in the (stably sorted) stream, not by timestamp: a question and its response
         # can share a second.
-        | ([ $replies | to_entries[] | select(.value.kind == "answer" or .value.kind == "question") ] | last) as $ue
+        | ([ $replies | to_entries[] | select(.value.kind == "answer" or .value.kind == "question" or .value.kind == "reopen") ] | last) as $ue
         | ($ue.value // null) as $u
         | ([ $replies[] | select(.kind == "answer") ] | last) as $ans
         | ( if $u != null and $u.kind == "question"
@@ -177,7 +178,9 @@ _dec_decide() {
   printf '%s\n' "$did"
 }
 
-# reply <task> <did> --kind answer|question|response --text <t> [--by <who>] [--via <channel>]
+# reply <task> <did> --kind answer|question|response|reopen --text <t> [--by <who>] [--via <channel>]
+# `reopen` (the text says why) applies only to an answered decision; on an open one it is a no-op,
+# so a re-run or a relay replay is not an error.
 _dec_reply() {
   local tid="$1" did="${2:-}"; shift 2 || _reg_die "reply needs a task id and a decision id"
   local kind="" text="" by="" via=""
@@ -197,6 +200,10 @@ _dec_reply() {
   [ -n "$cur" ] || { echo "tracker[$BATON_TRACKER_TYPE]: no decision $did on $tid" >&2; exit 3; }
   [ "$(jq -r .status <<<"$cur")" != resolved ] \
     || _reg_die "reply: decision $did on $tid is already resolved — pose a new one"
+  if [ "$kind" = reopen ] && [ "$(jq -r .status <<<"$cur")" != answered ]; then
+    echo "tracker[$BATON_TRACKER_TYPE]: decision $did on $tid is already open" >&2
+    return 0
+  fi
   _dec_append "$tid" "$(jq -cn --arg d "$did" --arg k "$kind" --arg t "$text" --arg by "$by" --arg via "$via" \
     '{decision:$d, event:"reply", kind:$k, text:$t}
      + (if $by != "" then {by:$by} else {} end) + (if $via != "" then {via:$via} else {} end)')"

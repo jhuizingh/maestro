@@ -2035,6 +2035,7 @@ impl App {
             KeyCode::Up | KeyCode::Char('k') => self.dsel = self.dsel.saturating_sub(1),
             KeyCode::Char('a') => self.start_input(String::new()),
             KeyCode::Char('Q') => self.start_input_as(String::new(), true),
+            KeyCode::Char('U') => self.reopen_decision(),
             KeyCode::Char(c) if c.is_ascii_digit() => self.pick_option(c),
             KeyCode::Char('T') => self.toggle_tree(),
             KeyCode::Char(' ') => self.toggle_fold(),
@@ -2061,6 +2062,34 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// `U` on an answered decision: its answer did not address it, so it is yours again.
+    fn reopen_decision(&mut self) {
+        let rows = self.decision_rows();
+        let Some(RowItem::Decision(r)) = rows.get(self.dsel).map(|r| &r.item) else {
+            return;
+        };
+        let (task, d) = (r.task.task_ref(), r.decision);
+        let verb = match (&d.id, d.status) {
+            (Some(id), DecisionStatus::Answered) => Verb::ReopenDecision {
+                task,
+                decision: id.clone(),
+            },
+            (None, _) => {
+                drop(rows);
+                self.status = "only a tracker decision can be reopened".into();
+                return;
+            }
+            _ => {
+                drop(rows);
+                self.status = "not answered: nothing to reopen".into();
+                return;
+            }
+        };
+        drop(rows);
+        self.status = "reopening…".into();
+        self.run_cmd(verb, After::Say("reopen failed: "));
     }
 
     /// An index key: select that row and act as `Enter` would on it.
@@ -3165,6 +3194,54 @@ pub mod tests {
         app.on_key(key('0'));
         app.on_key(alt('s'));
         assert!(calls.lock().unwrap().is_empty());
+    }
+
+    /// `U` reopens an answered tracker decision and refuses an open one, sending nothing.
+    #[test]
+    fn u_reopens_only_an_answered_decision() {
+        let mut app = fix();
+        let mut t = crate::core::tests::jt("a");
+        let d = |id: &str, status| model::Decision {
+            id: Some(id.into()),
+            text: "which?".into(),
+            status,
+            ..Default::default()
+        };
+        t.decisions = vec![
+            d("d1", model::DecisionStatus::Open),
+            d("d2", model::DecisionStatus::Answered),
+        ];
+        app.m.tasks = vec![t];
+        app.load();
+        app.view = View::Decisions;
+        let pick = |app: &mut Fix, id: &str| {
+            let rows = app.decision_rows();
+            let i = rows.iter().position(
+                |r| matches!(&r.item, RowItem::Decision(r) if r.decision.id.as_deref() == Some(id)),
+            );
+            drop(rows);
+            app.dsel = i.unwrap();
+        };
+        let sent = |app: &Fix| -> Vec<Verb> {
+            let c = app.api.commands.lock().unwrap().clone();
+            let verbs = c.into_iter().map(|c| c.verb);
+            verbs
+                .filter(|v| matches!(v, Verb::ReopenDecision { .. }))
+                .collect()
+        };
+        pick(&mut app, "d1");
+        app.on_key(key('U'));
+        assert!(app.status.contains("not answered"), "{}", app.status);
+        pick(&mut app, "d2");
+        app.on_key(key('U'));
+        while sent(&app).is_empty() {
+            app.land();
+        }
+        let want = Verb::ReopenDecision {
+            task: TaskRef::new("c", "a"),
+            decision: "d2".into(),
+        };
+        assert_eq!(sent(&app), [want]);
     }
 
     #[test]

@@ -213,7 +213,11 @@ always starts on mine.
   wait for you) is a row too, with its text, and `Enter` goes to its pane (see "Prompts").
   Open ones need you. An answered one stays listed, dimmed, as "answered N ago, waiting on the
   orchestrator" (yellow after 30 minutes) until the orchestrator resolves it. Number keys pick an
-  option; `a` types a free-form answer; `Q` asks a question instead. In tree mode (`T`) each
+  option; `a` types a free-form answer; `Q` asks a question instead. `U` on an answered one
+  sends it back to open, when what was recorded as its answer was about something else (an
+  instruction typed while the row was selected): baton records a `reopen` reply through
+  `frontend.sh reply --kind reopen`, the earlier answer stays in its replies, and nothing is
+  typed into any pane. It is a tracker write on the user's key, like an answer. In tree mode (`T`) each
   decision nests under its task's row, which nests under the task's ancestors (see "Tree mode").
   **The count is the rows.** One definition (`App::decision_count`) counts the decisions the
   list would show under the same scope and mine/everyone setting, split into open (waiting on
@@ -767,7 +771,7 @@ Refinements made while building M1–M4. These are the current behaviour.
   list again. See "Layout and colour".
 - Decisions and detail: `1`–`9` **pre-fill** `Option N: <text>` into the input bar instead of
   sending immediately, so a stray key never answers a decision; `a` free-form; `Q` the same,
-  but recorded as a question. `Enter` on a decision that is open as a prompt in a pane jumps to
+  but recorded as a question. Decisions: `U` reopens an answered decision (see "Views"). `Enter` on a decision that is open as a prompt in a pane jumps to
   that pane; on any other it opens the task's detail. A dialog that is not a decision in the
   tracker (a permission prompt, a plan approval) can only be answered in its pane, so there the
   answer keys say so.

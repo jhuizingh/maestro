@@ -139,6 +139,7 @@ know is refused.
 |---|---|---|
 | `/refresh` | `force`, or `force` with `context` and `task` | reload everything, or one task, and ask baton to read the tracker and the forge again (for one task, only with `force`); `force` also skips the ticket cache |
 | `/tasks/{context}/{id}/answer` | `text`, `decision`, `ask` | send an answer or instruction; `decision` names the decision (its `key` or `id`; without it, input answers a task's only open legacy decision, else none), `ask` sends a question about it instead of an answer |
+| `/tasks/{context}/{id}/reopen-decision` | `decision` | send an `answered` decision (its `key` or `id`) back to `open`: what was recorded as its answer did not address it. The earlier answer stays in its replies; nothing is typed into a pane. 400 when it is not answered, 409 `gone` when it is no longer unresolved |
 | `/tasks/{context}/{id}/pin` | `target`, `pinned` | pin or unpin its `ticket` or `epic`; sets, does not toggle |
 | `/deliveries/{id}/resend` | | send a `resendable` delivery again: the latest of a task's answers that did not arrive |
 | `/sessions/{id}/send` | `text` | type into the session, with no task and no note |
@@ -149,7 +150,7 @@ know is refused.
 | `/snapshots/restore` | | start those of the latest snapshot that are not running; asks |
 
 `text` is one line without control characters, because those are keys in a terminal: join lines
-before sending. Only `text`, `target` and `pinned` are required. Every body may also hold:
+before sending. Only `text`, `target`, `pinned` and `decision` (for `reopen-decision`) are required. Every body may also hold:
 
 - `confirm`: the token from a `needs_confirm`. Any command may answer with one, not only those marked
   "asks": sending into a pane that does not run Claude Code does too, and so does `send` to a session

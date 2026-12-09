@@ -35,6 +35,8 @@ const NOTICES: usize = 20;
 const REQUEST_TTL: Duration = Duration::from_secs(600);
 const REQUESTS: usize = 256;
 const PANE_ONLY: &str = "only its pane can answer that";
+/// Recorded with a reopen from fermata: the key says only that the answer was not one.
+const REOPEN_WHY: &str = "reopened in fermata: the answer did not address the question";
 
 enum Msg {
     /// The cache-only first view; dropped once a real snapshot has landed.
@@ -908,6 +910,46 @@ impl Engine {
         self.deliver(c, &task, &d.text, reply, None, Some(d.id))
     }
 
+    /// An answered decision back to open, through baton: what was recorded as its answer was
+    /// input about something else. The earlier answer stays in its replies.
+    fn reopen_decision(&self, task: &TaskRef, key: &str) -> Result<Reply, Error> {
+        let (frontend, c, live, did) = {
+            let i = self.lock();
+            let t = i.task(task).ok_or_else(|| no_task(task))?;
+            let d = unresolved(t, key)?;
+            let Some(did) = d.id.clone() else {
+                return Err(Error::new(
+                    Code::BadRequest,
+                    "only a tracker decision can be reopened",
+                ));
+            };
+            if d.status != DecisionStatus::Answered {
+                let what = format!("decision {did} is not answered: nothing to reopen");
+                return Err(Error::new(Code::BadRequest, what));
+            }
+            let c = i
+                .context(&task.context)
+                .cloned()
+                .ok_or_else(|| Error::new(Code::NotFound, "unknown context"))?;
+            (
+                self.0.loader.frontend(&c.name),
+                c,
+                i.snap.sessions.clone(),
+                did,
+            )
+        };
+        if self.0.dry_run {
+            return Ok(Reply::new(format!("dry-run: would reopen {did}")));
+        }
+        frontend
+            .reply(&task.id, &did, "reopen", REOPEN_WHY)
+            .map_err(|e| Error::source(format!("reopen {did}: {e:#}")))?;
+        if let Some(j) = self.0.loader.reload_one(&c, &task.id, &live, false) {
+            self.replace(j);
+        }
+        Ok(Reply::new(format!("{did} reopened: waiting on you again")))
+    }
+
     fn pin(&self, task: &TaskRef, target: api::PinTarget, pinned: bool) -> Result<Reply, Error> {
         let mut i = self.lock();
         let t = i.task(task).ok_or_else(|| no_task(task))?;
@@ -1103,6 +1145,7 @@ impl Engine {
                 ask,
             } => self.answer(c, task, text, decision.as_deref(), *ask),
             Verb::Resend { delivery } => self.resend(c, delivery),
+            Verb::ReopenDecision { task, decision } => self.reopen_decision(task, decision),
             Verb::Pin {
                 task,
                 target,
@@ -1658,6 +1701,39 @@ pub mod tests {
         assert_eq!(r.typed(), 0);
         assert!(r.tr.replies.lock().unwrap().is_empty());
         assert!(r.tr.notes.lock().unwrap().is_empty());
+        assert!(delivery::all(&r.sc.1).is_empty());
+    }
+
+    /// Only an answered tracker decision goes back to open; nothing is typed into a pane.
+    #[test]
+    fn reopen_takes_an_answered_decision_only() {
+        let r = rig("reopen-decision");
+        r.session(ids("s-a", sess("/wt/a", "a:1.1", Some(11), "idle")));
+        let mut t = task("a", "/wt/a");
+        t.decisions[0].status = crate::model::DecisionStatus::Answered;
+        let mut open = t.decisions[0].clone();
+        open.id = Some("d2".into());
+        open.status = crate::model::DecisionStatus::Open;
+        t.decisions.push(open);
+        let mut legacy = jt("b");
+        legacy.decisions = vec![Decision::default()];
+        let key = legacy.decisions[0].key().to_string();
+        r.load(vec![t, legacy]);
+        let reopen = |task: &str, d: &str| Verb::ReopenDecision {
+            task: at(task),
+            decision: d.into(),
+        };
+        for (verb, want) in [
+            (reopen("a", "d2"), Code::BadRequest),
+            (reopen("a", "nope"), Code::Gone),
+            (reopen("b", &key), Code::BadRequest),
+        ] {
+            assert_eq!(code(r.run(verb.clone(), None)), want, "{verb:?}");
+        }
+        assert!(r.tr.replies.lock().unwrap().is_empty());
+        r.run(reopen("a", "d1"), None).unwrap();
+        assert_eq!(r.tr.replies.lock().unwrap()[0][..3], ["a", "d1", "reopen"]);
+        assert_eq!(r.typed(), 0);
         assert!(delivery::all(&r.sc.1).is_empty());
     }
 

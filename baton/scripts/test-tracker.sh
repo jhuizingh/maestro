@@ -881,6 +881,21 @@ _eq "…and leaves the other decision alone" \
 _eq "the reply records its channel" \
     "$(_t decisions task-dec | jq -r --arg d "$D1" '.[]|select(.id==$d)|.replies[-1].via')" "fermata"
 
+# An answer about something else is taken back: the decision is the user's again, history kept.
+_t reply task-dec "$D1" --kind reopen --text "that was about the kiosk" --by orchestrator
+_eq "a reopen sends an answered decision back to open" \
+    "$(_t decisions task-dec | jq -r --arg d "$D1" '.[]|select(.id==$d)|"\(.status)|\(.answered_at)|\(.pending_question)"')" "open|null|null"
+_eq "…keeping the answer and the reason in its replies" \
+    "$(_t decisions task-dec | jq -r --arg d "$D1" '.[]|select(.id==$d)|.replies[-2:]|map(.kind)|join(",")')" "answer,reopen"
+OUT="$(_t reply task-dec "$D1" --kind reopen --text again 2>&1)"; RC=$?
+_eq  "a reopen on an open decision is not an error" "$RC" "0"
+_has "…but says so" "$OUT" "already open"
+_eq "…and records nothing" \
+    "$(_t decisions task-dec | jq -r --arg d "$D1" '.[]|select(.id==$d)|.replies|length')" "4"
+_t reply task-dec "$D1" --kind answer --text "Option 1: merge and finish" --by user --via fermata
+_eq "a new answer after a reopen marks it answered again" \
+    "$(_t decisions task-dec | jq -r --arg d "$D1" '.[]|select(.id==$d)|.status')" "answered"
+
 _t resolve task-dec "$D1" --outcome "merged" --by orchestrator
 _eq "resolved decisions drop out of the default list" "$(_t decisions task-dec | jq -r 'map(.id)|join(",")')" "$D2"
 _eq "…but --all still has them, with the outcome" \
@@ -933,6 +948,12 @@ STREAM2="[$(_ev 2026-01-01T00:00:01Z '{"decision":"daaaaaa","event":"open","ques
   $(_ev 2026-01-01T00:00:03Z '{"decision":"daaaaaa","event":"reply","kind":"question","text":"wait, what about x?"}')]"
 _eq "a question after an answer reopens it" "$(_dfold "$STREAM2" | jq -r '.[0] | "\(.status)|\(.pending_question.text)|\(.answer.text)"')" \
     "open|wait, what about x?|yes"
+STREAM3="[$(_ev 2026-01-01T00:00:01Z '{"decision":"daaaaaa","event":"open","question":"q"}'),
+  $(_ev 2026-01-01T00:00:02Z '{"decision":"daaaaaa","event":"reply","kind":"question","text":"why?"}'),
+  $(_ev 2026-01-01T00:00:03Z '{"decision":"daaaaaa","event":"reply","kind":"answer","text":"open the kiosk"}'),
+  $(_ev 2026-01-01T00:00:03Z '{"decision":"daaaaaa","event":"reply","kind":"reopen","text":"not an answer"}')]"
+_eq "a reopen in the same second as the answer still reopens it, with no pending question" \
+    "$(_dfold "$STREAM3" | jq -r '.[0] | "\(.status)|\(.pending_question)|\(.answered_at)"')" "open|null|null"
 # =============================================================================================
 echo
 echo "state write-through: every write verb updates the task's file in the state directory"

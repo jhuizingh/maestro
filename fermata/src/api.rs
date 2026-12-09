@@ -86,6 +86,11 @@ pub enum Verb {
     Resend {
         delivery: String,
     },
+    /// Send an answered decision back to open: its answer did not address it.
+    ReopenDecision {
+        task: TaskRef,
+        decision: String,
+    },
     /// Sets, does not toggle.
     Pin {
         task: TaskRef,
@@ -128,6 +133,7 @@ impl Verb {
             Verb::Refresh { .. } => "refresh".into(),
             Verb::Answer { task, .. } => format!("answer {task}"),
             Verb::Resend { delivery } => format!("resend {delivery}"),
+            Verb::ReopenDecision { task, decision } => format!("reopen-decision {task} {decision}"),
             Verb::Pin { task, .. } => format!("pin {task}"),
             Verb::Send { session, .. } => format!("send {session}"),
             Verb::Describe { session, .. } => format!("describe {session}"),

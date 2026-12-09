@@ -108,6 +108,10 @@ and move the declared state on (`working`, or whatever the task now waits on): l
 If the answer came in the pane rather than through fermata, record it first, so the task carries
 it: `"$TRK" reply <task-id> <decision-id> --kind answer --by user --text "<the answer>"`.
 
+If an `answer` does not address the question at all (text meant for something else, typed into
+the decision), do not resolve it: the question still stands. Send it back to the user with
+`"$TRK" reply <task-id> <decision-id> --kind reopen --text "<why>"`, which returns it to `open`.
+
 ## What is not a question
 
 - **Permission prompts and plan approval** are Claude Code's own dialogs, not ours to replace.
