@@ -205,8 +205,33 @@ No fermata on the machine prints nothing; say nothing about it either. Below 0.5
 warning, never a failure: baton works without fermata. Its `fix` is a reinstall pinned like the
 hook binary's: `--rev` the commit this plugin was installed from. When the check's `pin` says no
 commit is recorded (a dev clone, a kiro install), the fix builds main HEAD: say so, as for the hook
-binary below. (The retired fermata *plugin*, still
+binary below. It is also a warning when fermata is **behind the plugin**: older than the fermata
+version at the commit this plugin was installed from (read from the marketplace clone at that
+commit). A newer fermata is fine. With no commit recorded, or a clone that lacks it, only the
+0.5.0 floor is checked. (The retired fermata *plugin*, still
 installed or enabled, is reported by the agent's own `health` in Step 3d.)
+
+Last, the two binaries together. The plugin updates itself on every session start, but neither
+binary does, and a worker that merges a change to either never reinstalls it; without this they
+drift release after release while each check above reads as a mere `warn`:
+
+```bash
+# Locate baton: harness env → locate pointer → install record → newest cached, then the dev clone unless older (references/locating-baton.md)
+BATON="${CLAUDE_PLUGIN_ROOT:-}"; _DEV=; [ -n "$BATON" ] && [ -d "$BATON/scripts" ] || { _DEV="$HOME/code/maestro/baton"; BATON="$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/baton/root" 2>/dev/null)"; }
+_BP="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
+[ -d "$BATON/scripts" ] || BATON="$(jq -r '.plugins["baton@maestro"] // [] | ((.[] | select(.scope=="user")) // .[0]) | .installPath // empty' "$_BP/installed_plugins.json" 2>/dev/null)"
+[ -d "$BATON/scripts" ] || BATON="$(ls -d "$_BP"/cache/maestro/baton/* 2>/dev/null | sort -V | tail -1)"
+[ -d "$_DEV/scripts" ] && { _IV="$(jq -r '.version // empty' "$BATON/.claude-plugin/plugin.json" 2>/dev/null)"; [ "$(printf '%s\n' "$_IV" "$(jq -r '.version // empty' "$_DEV/.claude-plugin/plugin.json" 2>/dev/null)" | sort -V | head -1)" = "$_IV" ]; } && BATON="$_DEV"
+[ -d "$BATON/scripts" ] || { echo "baton: cannot locate plugin scripts (set CLAUDE_PLUGIN_ROOT or install the plugin)" >&2; exit 1; }
+DRIFT="$("$BATON/scripts/hook-binary.sh" drift 2>/dev/null)"
+[ -n "$(jq -r '.command // empty' <<<"$DRIFT")" ] && jq -r '"⚠️ behind this plugin: \(.line)\n   rebuild: \(.command)"' <<<"$DRIFT"
+```
+
+Silent when nothing is behind (and about fermata entirely when it is not installed). Otherwise it
+is **one** line naming each binary's installed → wanted version, and **one** command that rebuilds
+every binary that is behind at the plugin's installed commit
+(`cargo install --locked --force --git <repo> --rev <commit> baton-hook fermata`). Step 4 offers
+that command in place of the separate baton-hook and fermata fixes.
 
 ### Step 3d — Check the agent
 
@@ -285,7 +310,10 @@ On `update-available`, say to update first: run its `command` (for Claude Code, 
 update baton@maestro`), restart the session (`restart-needed` asks for the restart alone), and run
 baton:doctor again there. A baton:doctor older than 0.37.0 knows nothing about `baton-hook`, so on
 such a plugin this step never comes up: the README's install steps say to update first for that
-reason. Any other state, offer the install.
+reason. Any other state, offer the install. **When Step 3c's drift line named anything**, offer its one
+combined `command` instead of `hook-binary.sh install` and fermata's `fix`, so both binaries are
+rebuilt at the same commit in one go, and run it only on a yes. Never install, update or rebuild
+either binary without one. Otherwise offer the install below.
 
 ```bash
 # Locate baton: harness env → locate pointer → install record → newest cached, then the dev clone unless older (references/locating-baton.md)
