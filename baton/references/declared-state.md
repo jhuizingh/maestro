@@ -29,8 +29,8 @@ on what was declared (see "Cross-checks" below).
 | the workflow state ([`workflow-state.md`](./workflow-state.md): phase, ball, flags) | where the task stands, derived from git, the PR, the tracker and this declared state | computed by `scripts/workflow-state.sh` |
 
 Declared state sits *inside* "not closed". It never changes the tracker status, with the one
-exception in "Bookkeeping" below, and closing a task makes its declared state irrelevant: the
-seam refuses to set one on a closed task.
+exception in "Bookkeeping" below, and closing a task makes its declared state irrelevant. The
+seam refuses to write one on a closed task unless the caller forces it ("Closed tasks" below).
 
 ## The vocabulary
 
@@ -62,8 +62,8 @@ than reading as "no state".
 ## The verb
 
 ```bash
-"$TRK" state <id> <state> [--on <text>] [--until YYYY-MM-DD] [--why <text>] [--next <text>] [--by <who>]
-"$TRK" state <id> clear
+"$TRK" state <id> [-f|--force] <state> [--on <text>] [--until YYYY-MM-DD] [--why <text>] [--next <text>] [--by <who>]
+"$TRK" state <id> [-f|--force] clear
 ```
 
 Prints the stored state object (or `null` for `clear`). The write records **when** (`at`, UTC)
@@ -72,7 +72,29 @@ one whole; there is no partial update, because a field from the old state (an `u
 `blocked`) silently surviving into the new one (`working`) would be wrong.
 
 Exit status follows the seam: 1 for a refused value (unknown state, missing required field, a
-non-ISO `until`, a closed task), 3 for an unknown id, 4 for a backend without the verb.
+non-ISO `until`), 3 for an unknown id, 4 for a backend without the verb, 5 for a closed task
+without `--force`.
+
+### Closed tasks
+
+A write to a closed task is **refused with exit 5** and a warning on stderr, and nothing changes:
+
+```
+tracker[beads]: WARNING jbh-2t9p is closed: refused to set its declared state to 'working', and nothing was changed. Pass -f/--force to apply it to the closed task anyway.
+```
+
+It refuses rather than applying with a warning because a write that lands after the close is
+nearly always a caller running late: a skill step after `close`, a relay replay, a hook. Letting
+it through would put a live-looking state (`working`, `waiting-on-review`) back on a finished
+task. The distinct exit status lets a caller tell this from a bad value and decide for itself.
+
+`-f`/`--force` (anywhere after the id) applies the write anyway. Use it to settle a closed task
+that still carries a stale state, typically `"$TRK" state <id> clear --force`. A forced write
+never reopens the task and never claims it; the claim in "Bookkeeping" applies only to an open
+task. A value-taking option keeps its value, so `--why -f` is a reason, not a force.
+
+The usual way to avoid needing it: **clear the state before closing**. `baton:finish` does
+(`state clear`, then `close`), so a merged and closed task never keeps `waiting-on-review`.
 
 ## Bookkeeping
 
@@ -101,6 +123,7 @@ writes the new state **at the step that changes it**, not later:
 | a PR opens | `waiting-on-review --on <PR>` (`baton:pr`) |
 | the PR merged and the task is not closing in the same turn (a post-deploy check, a follow-up) | the state that is true now: `waiting-on-action` for a check the user must trigger, `working` for one the session runs, `waiting-until` for a dated one |
 | the work is done but the task stays open | `waiting-until` or `done-pending-cleanup` (`baton:finish`) |
+| the task closes | `clear`, just before the `close` (`baton:finish`) |
 
 **A merged PR must not leave `waiting-on-review` behind.** The reader's cross-check catches it
 (`state stale`, below), but the session that merged knows first and says so.
@@ -173,7 +196,7 @@ World facts may outrank the declared state for display (a failing CI run on a
 | `baton:start` | `working` when it hands off a leaf |
 | `baton:resume` | `working` when it picks the task up, unless the declared state still holds (an open PR's `waiting-on-review`, `blocked`, `waiting-until`, or something the user still owes) |
 | `baton:pr` | `waiting-on-review --on <PR>` once the PR exists |
-| `baton:finish` | `waiting-on-action --on <action>` when a criterion waits on the user doing something; when the leaf is left open on purpose: `waiting-until --until <date>` if it waits on a date, else `done-pending-cleanup` |
+| `baton:finish` | `clear` just before it closes the leaf; `waiting-on-action --on <action>` when a criterion waits on the user doing something; when the leaf is left open on purpose: `waiting-until --until <date>` if it waits on a date, else `done-pending-cleanup` |
 | an orchestrator or worker session | anything else, as the task moves ("Keeping it current" above: `waiting-on-me` when it asks the user, `waiting-on-action` when it needs the user to do something, `working` when it carries on, `paused`, `blocked`, `waiting-until`) |
 
 Each skill write is best-effort: a failed write is reported and the skill carries on, because a

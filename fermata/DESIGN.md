@@ -48,7 +48,7 @@ clients, with an optional HTTP server on loopback, 2026-11-24. Local to this mac
 | You | The name `claim` assigns tasks to, per context | the context's `context.json` (`whoami.user`) |
 | Links | Ticket, epic, PR, plus any extra URLs | ticket/epic: context adapter; worktree, branches and PR: the task file (`worktree`, `branches.items[]` with each one's `change`) |
 | Progress | One-line status, done, next, checklist count | context adapter (files), latest worker report |
-| Prompt | What a session's pane is asking right now: a question dialog, a permission or plan dialog, or a session waiting at its input line. A question in a task worktree is also recorded as a decision | the session's `waiting` in baton's state directory (see "Prompts") |
+| Prompt | The dialog open in a session's pane right now: a question, permission, plan or elicitation dialog. An idle session with no dialog asks nothing (what it waits on is its task's declared state). A question in a task worktree is also recorded as a decision | the session's `waiting` in baton's state directory (see "Prompts") |
 | Decision | A question waiting on you, with an id, options, a recommendation and a status (open, answered, resolved); a task can hold several. Each unanswered legacy `DECISION` note still counts | the task file's `decisions.items[]` |
 | Review waiting | A `pr-review` task whose review is still waiting on you, or whose state could not be read | the task file's `review` (`pending`, `why`): baton's verdict, written when it refreshes the state |
 | Session | A live or closed agent session (Claude Code or kiro) in a baton context | baton's state directory (`sessions/*.json`, `events/*.jsonl`; baton `references/state.md`), read through `baton-state`; tmux |
@@ -159,13 +159,21 @@ always starts on mine.
   (needs you / review requested / review ? / overdue / worker running / interactive / waiting on CI / ready to merge / parked),
   task id, title (plus "waiting on X until D" on a parked or overdue row), ticket, PR number with
   check summary, parent (the parent task's id and title, from the task file's
-  `tracker.ancestors`), checklist progress, and age of the last change. The parent column sits
+  `tracker.ancestors`), checklist progress, and `active`: how long ago the task last had activity
+  (below). The parent column sits
   after PR so the sort letters stay where they were (`P`R keeps `p`; parent takes `r`). In tree
   mode (`T`, see "Tree mode") the parent column is left out, since the tree shows the parent;
   its sort letter still works.
   - Sort order (within each context's block in all-contexts mode): reviews of other people's PRs that are waiting on you (or whose state is unknown), then needs-you in a
     pinned stream (by pin order), then any other needs-you, then overdue parked tasks, then the
     rest of the pinned streams, then everything else by most recent change.
+  - **Last activity** (`active`, sort letter `a`; it replaced `age`, which mixed tracker writes,
+    branch updates, session and worker times inside fermata). It is baton's data, read as written:
+    the task file's `last_activity` (the newest local work, set by baton's hooks and skills, with
+    `what` and `source`), or the tracker's `updated_at` when that is newer (a change made on
+    another machine or by another tool: `tracker updated`). A file the tracker owner made
+    (`what: created`, no `source`) is not activity. `-` when neither is known. The default order
+    still uses the newest change of any kind (`last_change`), as the API does.
 - **Task detail** (Enter on a task).
   - Header: ticket (key, title, status), epic, PR (state, review decision, checks).
     Two trails sit under the title when there is something to show:
@@ -177,6 +185,8 @@ always starts on mine.
       `TicketInfo.ancestors`, ending at the ticket; `· inherited from <id>` when the ref the key
       came from is an ancestor's (`tracker.remote.from`). Local and remote never mix: the remote
       tracker never sees the local tasks split under its ticket.
+    An `active` line then says when the task last had activity and what it was
+    (`5m ago — tool: Bash (hook:claude-code)`), above the `read` ages.
   - Keys: `o` ticket, `e` epic, `p` PR, `c` failing or latest CI run, `w` go to the task's session,
     `W` open the worktree in a new tmux window.
   - `w` (also on the Tasks and Decisions lists) switches the client to the pane an answer to the
@@ -203,7 +213,11 @@ always starts on mine.
   wait for you) is a row too, with its text, and `Enter` goes to its pane (see "Prompts").
   Open ones need you. An answered one stays listed, dimmed, as "answered N ago, waiting on the
   orchestrator" (yellow after 30 minutes) until the orchestrator resolves it. Number keys pick an
-  option; `a` types a free-form answer; `Q` asks a question instead. In tree mode (`T`) each
+  option; `a` types a free-form answer; `Q` asks a question instead. `U` on an answered one
+  sends it back to open, when what was recorded as its answer was about something else (an
+  instruction typed while the row was selected): baton records a `reopen` reply through
+  `frontend.sh reply --kind reopen`, the earlier answer stays in its replies, and nothing is
+  typed into any pane. It is a tracker write on the user's key, like an answer. In tree mode (`T`) each
   decision nests under its task's row, which nests under the task's ancestors (see "Tree mode").
   **The count is the rows.** One definition (`App::decision_count`) counts the decisions the
   list would show under the same scope and mine/everyone setting, split into open (waiting on
@@ -756,10 +770,9 @@ Refinements made while building M1–M4. These are the current behaviour.
   `space` folds there while the list has focus; `Tab` or Enter focuses the timeline, `Tab` the
   list again. See "Layout and colour".
 - Decisions and detail: `1`–`9` **pre-fill** `Option N: <text>` into the input bar instead of
-  sending immediately, so a stray key never answers a decision. On a question with no options
-  yet (a plain-text question before its tracker decision reaches the task file) the digit
-  pre-fills itself as the reply. `a` free-form; `Q` the same,
-  but recorded as a question. `Enter` on a decision that is open as a prompt in a pane jumps to
+  sending immediately, so a stray key never answers a decision. On a decision with no options
+  (its choices only in its text) the digit pre-fills itself as the answer. `a` free-form; `Q` the same,
+  but recorded as a question. Decisions: `U` reopens an answered decision (see "Views"). `Enter` on a decision that is open as a prompt in a pane jumps to
   that pane; on any other it opens the task's detail. A dialog that is not a decision in the
   tracker (a permission prompt, a plan approval) can only be answered in its pane, so there the
   answer keys say so.
@@ -1287,22 +1300,25 @@ question is a decision like any other.
   held while the dialog is up, as for any dialog; nothing is ever typed into it. Answering in the
   pane makes a held reply `note only` ("answered in the session"); dismissing the dialog lets the
   held reply through, so the session gets it as its next prompt.
-- **What is shown.** `prompts::apply` adds the open prompt to the task's decisions when no mirrored
-  decision stands for it: at once for a question (until the tracker has it), always for a
-  permission, plan or elicitation dialog. A tracker decision whose prompt is open says "open in
-  the pane". A session waiting at its input line (`needs_input` with no dialog) shows what it
-  waits on, and the end of its last message, only when the task has no other open decision.
-  An older record with no `prompt` falls back to its `status_message`, so no wait is ever textless.
-- **What an idle session waits on** (`prompts::waiting_on`, also the API's `waiting_on`). Claude
-  Code's `idle_prompt` text is the same for every session, so it leads only when nothing better
-  exists. In order: the task's newest `DECISION`, `WAITING` or `FINDING` note dated on or after the
-  session's start (first line, head dropped: `waiting on: …`, `finding: …`; `WAITING` and `FINDING`
-  are optional conventions a context may use, never required); else the session's recap, Claude
-  Code's `away_summary` transcript entry, when none of your prompts follows it (read for idle
-  sessions only, again only when the transcript changes); else its last message read as `asked a
-  question` (it ends in `?` or a numbered list) or `finished, nothing pending`; else the
-  notification. The detail pane's session line shows it too, but while the task has an open
-  decision the line is reduced to the session's status, since the decision already says it.
+- **What is shown.** `prompts::apply` adds the open dialog to the task's decisions when no
+  mirrored decision stands for it: at once for a question (until the tracker has it), always for a
+  permission, plan or elicitation dialog. A tracker decision whose dialog is open says "open in
+  the pane". Only a structural dialog (`delivery::open_prompt`) becomes a decision: a session idle
+  at its input line with no dialog is never one, whatever its last message says. A session that
+  wants an answer records it with `decide`, and that decision is what shows. An older record
+  with no `prompt` falls back to its `status_message`, so no dialog is ever textless.
+- **What an idle session waits on** (`prompts::waiting_on`, also the API's `waiting_on`). Read
+  from baton's records alone, never from the session's last message: the task's declared state,
+  verbatim (`TaskState::text`: `waiting on you: restart the router`, `waiting-on-review PR
+  #4`). When baton's turn-end marker (the session's `declared_state`) is `stale` or `none`, the
+  turn ended without declaring one, and the line reads `idle, state not declared`, followed by
+  `(declared earlier: …)` when an older state exists (baton `references/declared-state.md`, "The
+  turn-end marker"). A session with no marker (a home session, or a record from an older baton)
+  shows its task's declared state if any, else its recap, Claude Code's `away_summary` transcript
+  entry when none of your prompts follows it (read for idle sessions only, again only when the
+  transcript changes); else nothing. The detail pane's session line shows it too, but while the
+  task has an open decision the line is reduced to the session's status, since the decision
+  already says it.
 - **Dialogs that close without an event.** `Esc` on a dialog usually ends the turn with no Stop.
   Claude Code sends `PostToolUseFailure` for it, which baton's hook turns into `idle`; when it
   does not, the session stays waiting until its next event (see "Sessions: the baton state

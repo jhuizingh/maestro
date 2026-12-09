@@ -2020,7 +2020,7 @@ impl App {
             self.status = PANE_ONLY.into();
             return;
         }
-        // No options yet (a plain-text question before its decision arrives): the digit is the reply.
+        // No options (its choices only in its text): the digit is the answer.
         match d.options.get(n.wrapping_sub(1)) {
             Some(o) => self.start_input(format!("Option {n}: {o}")),
             None if d.options.is_empty() => self.start_input(n.to_string()),
@@ -2037,6 +2037,7 @@ impl App {
             KeyCode::Up | KeyCode::Char('k') => self.dsel = self.dsel.saturating_sub(1),
             KeyCode::Char('a') => self.start_input(String::new()),
             KeyCode::Char('Q') => self.start_input_as(String::new(), true),
+            KeyCode::Char('U') => self.reopen_decision(),
             KeyCode::Char(c) if c.is_ascii_digit() => self.pick_option(c),
             KeyCode::Char('T') => self.toggle_tree(),
             KeyCode::Char(' ') => self.toggle_fold(),
@@ -2063,6 +2064,34 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// `U` on an answered decision: its answer did not address it, so it is yours again.
+    fn reopen_decision(&mut self) {
+        let rows = self.decision_rows();
+        let Some(RowItem::Decision(r)) = rows.get(self.dsel).map(|r| &r.item) else {
+            return;
+        };
+        let (task, d) = (r.task.task_ref(), r.decision);
+        let verb = match (&d.id, d.status) {
+            (Some(id), DecisionStatus::Answered) => Verb::ReopenDecision {
+                task,
+                decision: id.clone(),
+            },
+            (None, _) => {
+                drop(rows);
+                self.status = "only a tracker decision can be reopened".into();
+                return;
+            }
+            _ => {
+                drop(rows);
+                self.status = "not answered: nothing to reopen".into();
+                return;
+            }
+        };
+        drop(rows);
+        self.status = "reopening…".into();
+        self.run_cmd(verb, After::Say("reopen failed: "));
     }
 
     /// An index key: select that row and act as `Enter` would on it.
@@ -3169,6 +3198,54 @@ pub mod tests {
         assert!(calls.lock().unwrap().is_empty());
     }
 
+    /// `U` reopens an answered tracker decision and refuses an open one, sending nothing.
+    #[test]
+    fn u_reopens_only_an_answered_decision() {
+        let mut app = fix();
+        let mut t = crate::core::tests::jt("a");
+        let d = |id: &str, status| model::Decision {
+            id: Some(id.into()),
+            text: "which?".into(),
+            status,
+            ..Default::default()
+        };
+        t.decisions = vec![
+            d("d1", model::DecisionStatus::Open),
+            d("d2", model::DecisionStatus::Answered),
+        ];
+        app.m.tasks = vec![t];
+        app.load();
+        app.view = View::Decisions;
+        let pick = |app: &mut Fix, id: &str| {
+            let rows = app.decision_rows();
+            let i = rows.iter().position(
+                |r| matches!(&r.item, RowItem::Decision(r) if r.decision.id.as_deref() == Some(id)),
+            );
+            drop(rows);
+            app.dsel = i.unwrap();
+        };
+        let sent = |app: &Fix| -> Vec<Verb> {
+            let c = app.api.commands.lock().unwrap().clone();
+            let verbs = c.into_iter().map(|c| c.verb);
+            verbs
+                .filter(|v| matches!(v, Verb::ReopenDecision { .. }))
+                .collect()
+        };
+        pick(&mut app, "d1");
+        app.on_key(key('U'));
+        assert!(app.status.contains("not answered"), "{}", app.status);
+        pick(&mut app, "d2");
+        app.on_key(key('U'));
+        while sent(&app).is_empty() {
+            app.land();
+        }
+        let want = Verb::ReopenDecision {
+            task: TaskRef::new("c", "a"),
+            decision: "d2".into(),
+        };
+        assert_eq!(sent(&app), [want]);
+    }
+
     #[test]
     fn prompt_rows_jump_to_their_pane() {
         let mut app = fix();
@@ -3205,24 +3282,18 @@ pub mod tests {
         assert_eq!(app.view, View::Decisions);
     }
 
-    /// A plain-text question shows an options-less prompt row until its decision arrives: a
-    /// digit pre-fills itself as the reply to the task's session, in Decisions and in detail.
+    /// A decision with no options (its choices only in its text): a digit pre-fills itself as
+    /// the answer to that decision, in Decisions and in detail, rather than "no option N".
     #[test]
-    fn a_digit_on_an_options_less_prompt_is_the_reply() {
+    fn a_digit_on_an_options_less_decision_is_the_answer() {
         let mut app = fix();
         let mut t = crate::core::tests::jt("a");
-        t.session = Some(model::Session {
-            session_id: "s".into(),
-            worktree: "/wt/a".into(),
-            tmux_target: Some("a:1.1".into()),
-            claude_pid: Some(11),
-            status: "needs_input".into(),
-            last_message: Some("Which one?\n1. this\n2. that".into()),
+        t.decisions = vec![model::Decision {
+            id: Some("d1".into()),
+            text: "Which one?\n1. this\n2. that".into(),
             ..Default::default()
-        });
-        crate::prompts::apply(&mut t);
-        assert!(t.decisions[0].options.is_empty() && !t.decisions[0].pane_only());
-        app.m.sessions = t.session.iter().cloned().collect();
+        }];
+        assert!(t.decisions[0].is_open());
         app.m.tasks = vec![t];
         app.load();
         for view in [View::Decisions, View::Detail] {
@@ -3238,14 +3309,7 @@ pub mod tests {
                 .unwrap_or_else(|| panic!("{view:?}: {}", app.status));
             assert_eq!(input.buf, "2", "{view:?}");
             assert!(
-                matches!(
-                    input.target,
-                    InputTarget::Task {
-                        decision: None,
-                        ask: false,
-                        ..
-                    }
-                ),
+                matches!(input.target, InputTarget::Task { decision: Some(ref d), ask: false, .. } if d == "d1"),
                 "{view:?}"
             );
         }

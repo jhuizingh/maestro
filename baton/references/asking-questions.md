@@ -30,8 +30,8 @@ Reply with a number, or your own answer.
 **Why.** fermata types the user's answer into the session's input line. It cannot answer a dialog,
 and it holds every answer while one is open, so a session blocked on a picker stays stuck until
 someone visits its pane. A plain-text question is answered from anywhere: fermata, the pane, or a
-phone. fermata also reads a last message that ends in a numbered list as "asked a question", so the
-wait shows up in its task list even before the decision syncs.
+phone. fermata never reads a question out of a last message: an idle session shows up as waiting on
+you only through the `decide` below and the declared state (`waiting-on-me`).
 
 ## Queue it as a decision, in the same turn
 
@@ -107,6 +107,10 @@ and move the declared state on (`working`, or whatever the task now waits on): l
 
 If the answer came in the pane rather than through fermata, record it first, so the task carries
 it: `"$TRK" reply <task-id> <decision-id> --kind answer --by user --text "<the answer>"`.
+
+If an `answer` does not address the question at all (text meant for something else, typed into
+the decision), do not resolve it: the question still stands. Send it back to the user with
+`"$TRK" reply <task-id> <decision-id> --kind reopen --text "<why>"`, which returns it to `open`.
 
 ## What is not a question
 

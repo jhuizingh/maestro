@@ -35,6 +35,11 @@ fn age(ts: Option<&str>) -> String {
         .unwrap_or_else(|| "-".into())
 }
 
+/// A task's last activity: "5m ago — tool: Bash (hook:claude-code)".
+fn activity_text(a: &crate::api::Activity) -> String {
+    format!("{} ago — {} ({})", age(Some(&a.at)), a.what, a.source)
+}
+
 /// When baton last read each part of a task, as ages: "task 3m · decisions 3m · PR 5m".
 fn read_ages(o: &crate::api::Observed) -> String {
     let one = |name: &str, at: &Option<String>| match at {
@@ -230,7 +235,7 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
             "o/e/p/c open · w session · v conversation · a/: answer · Q ask · A resend · 1-9 option · j/k timeline · J/K item text · Enter open item · r refresh · * / + pin · Esc back"
         }
         View::Decisions => {
-            "j/k move · / filter · S sort · T tree · space fold · z/Z fold/unfold all · 1-9 pick option · a answer · Q ask · Enter detail · o/p open · Esc back"
+            "j/k move · / filter · S sort · T tree · space fold · z/Z fold/unfold all · 1-9 pick option · a answer · Q ask · U reopen answered · Enter detail · o/p open · Esc back"
         }
         View::Sessions => {
             "0-9/M-a..z jump · / filter · S sort · Enter jump/reopen · r reply · e describe · x close · X closed list · B snapshot · L restore · l log · v transcript · o task"
@@ -534,11 +539,10 @@ fn decision_state(d: &Decision, now: chrono::DateTime<Utc>) -> (String, Style) {
             let a = ago(&d.asked_at)
                 .map(|a| format!(", asked{a}"))
                 .unwrap_or_default();
-            let what = match d.prompt.as_deref() {
-                Some("input") => "waiting at its input",
-                _ => "open in the pane",
-            };
-            (format!("{what}{a} · Enter goes there"), theme::alert())
+            (
+                format!("open in the pane{a} · Enter goes there"),
+                theme::alert(),
+            )
         }
         DecisionStatus::Open if d.pending_question.is_some() => (
             "open · your question is waiting on a response".into(),
@@ -708,7 +712,10 @@ fn draw_tasks(f: &mut Frame, app: &App, area: Rect) {
             cells.push(Cell::from(parent_cell(t)).style(theme::muted()));
         }
         cells.push(Cell::from(check));
-        cells.push(Cell::from(age(t.last_change.as_deref())));
+        cells.push(Cell::from(age(t
+            .last_activity
+            .as_ref()
+            .map(|a| a.at.as_str()))));
         Row::new(cells)
     };
     let node_row = |b: &tree::Branch, r: &ListRow| {
@@ -764,8 +771,8 @@ fn draw_tasks(f: &mut Frame, app: &App, area: Rect) {
         widths.push(Constraint::Length(24));
         names.push("parent");
     }
-    widths.extend([Constraint::Length(6), Constraint::Length(4)]);
-    names.extend(["list", "age"]);
+    widths.extend([Constraint::Length(6), Constraint::Length(6)]);
+    names.extend(["list", "active"]);
     let header = sort_header(app, &names);
     let name = sorted(app, View::Tasks, format!("Tasks · {}", scope_label(app)));
     let name = tree_name(app, View::Tasks, name, &rows);
@@ -921,6 +928,9 @@ fn detail_lines(
     }
     if let Some(trail) = remote_trail(t) {
         l.push(kv("remote", trail, plain));
+    }
+    if let Some(a) = &t.last_activity {
+        l.push(kv("active", activity_text(a), theme::muted()));
     }
     l.push(kv("read", read_ages(&t.observed), theme::muted()));
     if let Some(st) = &t.state {
@@ -1653,7 +1663,7 @@ Detail:  same open keys · a answer · 1-9 pre-fill an option · j/k timeline ·
          A resend the latest answer that failed or was not received
          J/K scroll the highlighted item's full text (the panel under the timeline)
          wide (140+ cols): list beside detail · j/k move the list · Tab/Enter timeline · Tab list
-Decide:  1-9 pre-fill option N into the input bar · a free-form answer · Enter detail
+Decide:  1-9 pre-fill option N into the input bar · a free-form answer · U reopen an answered one · Enter detail
          on a prompt open in a pane (question, permission, waiting session): Enter goes to the pane
 Session: Enter jump (tmux switch-client) · r quick reply · l session log · v transcript · o its task
          0-9, M-a..M-z  act on the row with that key, as Enter (M- needs Option sent as Meta)
@@ -1801,7 +1811,7 @@ mod tests {
         });
         let s = screen(&mut app, 120);
         assert!(
-            s.contains("age ▲") && s.contains("Tasks · all contexts · by age ▲"),
+            s.contains("active ▲") && s.contains("Tasks · all contexts · by active ▲"),
             "{s}"
         );
         app.view = View::Decisions;

@@ -139,6 +139,7 @@ know is refused.
 |---|---|---|
 | `/refresh` | `force`, or `force` with `context` and `task` | reload everything, or one task, and ask baton to read the tracker and the forge again (for one task, only with `force`); `force` also skips the ticket cache |
 | `/tasks/{context}/{id}/answer` | `text`, `decision`, `ask` | send an answer or instruction; `decision` names the decision (its `key` or `id`; without it, input answers a task's only open legacy decision, else none), `ask` sends a question about it instead of an answer |
+| `/tasks/{context}/{id}/reopen-decision` | `decision` | send an `answered` decision (its `key` or `id`) back to `open`: what was recorded as its answer did not address it. The earlier answer stays in its replies; nothing is typed into a pane. 400 when it is not answered, 409 `gone` when it is no longer unresolved |
 | `/tasks/{context}/{id}/pin` | `target`, `pinned` | pin or unpin its `ticket` or `epic`; sets, does not toggle |
 | `/deliveries/{id}/resend` | | send a `resendable` delivery again: the latest of a task's answers that did not arrive |
 | `/sessions/{id}/send` | `text` | type into the session, with no task and no note |
@@ -149,7 +150,7 @@ know is refused.
 | `/snapshots/restore` | | start those of the latest snapshot that are not running; asks |
 
 `text` is one line without control characters, because those are keys in a terminal: join lines
-before sending. Only `text`, `target` and `pinned` are required. Every body may also hold:
+before sending. Only `text`, `target`, `pinned` and `decision` (for `reopen-decision`) are required. Every body may also hold:
 
 - `confirm`: the token from a `needs_confirm`. Any command may answer with one, not only those marked
   "asks": sending into a pane that does not run Claude Code does too, and so does `send` to a session
@@ -260,12 +261,16 @@ worktrees are in the data.
 | `review_waiting`? | why a review of somebody else's PR waits on you |
 | `review_unknown`? | why that could not be told: it may be waiting |
 | `review_stale`? | always null (see `observed`) |
-| `last_change`? | |
+| `last_change`? | the newest change of any kind: the tracker, a branch, local work, a session or a worker |
+| `last_activity`? | when the task last had activity, and what it was (an Activity): the task file's `last_activity`, or the tracker's `updated_at` when newer. Null when nothing is known |
 | `observed` | when baton last read each part: `tracker` (the task), `decisions`, `branches`, `pr`, `review`; each null when not read yet |
 
 `badge` is one of `needs-you`, `review-requested`, `review-unknown`, `overdue`, `ci-failing`,
 `ready-to-merge`, `waiting-on-ci`, `state-stale`, `stalled`, `worker-running`, `interactive`,
 `working`, `in-review`, `blocked`, `waiting-until`, `paused`, `done-cleanup`, `parked`, `unknown`.
+
+**Activity**: `at`, `what` (short text: `tool: Bash`, `turn end`, `resume`, `tracker updated`),
+`source` (`hook:<agent>`, `skill:<name>`, `refresh`, or `tracker` for the tracker's `updated_at`).
 
 **Launch**: an agent launched for the task whose session hasn't started (baton's `launches/`).
 `state` is `starting` (launched under 90 s ago), `not-started` (older, its process still there: a
@@ -315,7 +320,7 @@ trust prompt, or hung) or `failed` (its process or its pane is gone); it is work
 | `worktree`, `branch`? | |
 | `status` | a word, such as `working` or `idle` |
 | `status_message`?, `needs_input` | |
-| `waiting_on`? | while idle at its input, what it waits on: its task's newest DECISION, WAITING or FINDING note since the session began, else Claude Code's recap, else `asked a question` or `finished, nothing pending`. Null otherwise, and while its task has an open decision |
+| `waiting_on`? | while idle at its input with no dialog open, what it waits on: its task's declared state, as one line; `idle, state not declared` (plus `(declared earlier: …)`) when baton's turn-end marker says the turn ended without declaring one; for a session with no marker and no declared state, Claude Code's recap. Never read from the session's last message. Null otherwise, and while its task has an open decision |
 | `dialog`? | a dialog open in its pane: an answer waits until it closes |
 | `description`?, `last_activity`?, `tool_calls`? | |
 | `tmux` | where it was recorded as running; may be out of date |

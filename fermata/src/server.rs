@@ -350,6 +350,10 @@ fn router(s: Arc<Server>) -> Router {
         .route("/tasks/{context}/{id}/conversation", get(conversation))
         .route("/tasks/{context}/{id}/answer", post(answer))
         .route("/tasks/{context}/{id}/pin", post(pin))
+        .route(
+            "/tasks/{context}/{id}/reopen-decision",
+            post(reopen_decision),
+        )
         .route("/sessions", get(sessions))
         .route("/sessions/{id}/log", get(log))
         .route("/sessions/{id}/pane", get(pane))
@@ -764,6 +768,22 @@ async fn answer(S(s): Ctx, p: Segments<(String, String)>, r: Request) -> Respons
             text: b.text,
             decision: b.decision,
             ask: b.ask,
+        })
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DecisionBody {
+    decision: String,
+}
+
+async fn reopen_decision(S(s): Ctx, p: Segments<(String, String)>, r: Request) -> Response {
+    run(s, r, |b: DecisionBody| {
+        Ok(Verb::ReopenDecision {
+            task: at(p)?,
+            decision: b.decision,
         })
     })
     .await

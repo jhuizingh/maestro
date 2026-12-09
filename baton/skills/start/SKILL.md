@@ -22,7 +22,18 @@ TRK="$BATON/scripts/tracker.sh"
 WS="$(jq -r '._workspace' <<<"$CTX")"
 GUIDE="$WS/$(jq -r '.guidance // "guidance.md"' <<<"$CTX")"
 jq -r '"Context: \(.name)  tracker: \(.task_tracking.dir)  mode: \(.work_mode.default)"' <<<"$CTX"
+# Is this session running the installed baton? Warns, never blocks (references/agent.md, freshness).
+_RCK="${CLAUDE_SKILL_DIR}/../../scripts/running-check.sh"; [ -x "$_RCK" ] || _RCK="$BATON/scripts/running-check.sh"
+[ -x "$_RCK" ] && "$_RCK" --skill-dir "${CLAUDE_SKILL_DIR}" --context - <<<"$CTX"
 ```
+
+**A `baton:` line about the running version is a warning, not a stop.** This skill writes the
+worktree's identity carrier, so it is the one where following an older baton's steps leaves
+something lasting on disk. If the line appears, repeat it to the user word for word, then carry
+on. Don't stop to ask, and don't restart on your own: a restart is the user's call and costs
+this session's context. The check reads only local files, and it says nothing when it cannot
+tell. `references/agent.md` (Freshness object, `running_drift`) explains why it warns rather
+than asks.
 
 `tracker.sh` is the one seam to the task tracker — `task_tracking.type` picks the backend behind
 it, and it pins the tracker location per call, so nothing here needs `BEADS_DIR` and no step

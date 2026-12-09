@@ -454,11 +454,14 @@ case "$VERB" in
     # bookkeeping are here. The write lands first, so a failed bookkeeping step never loses it.
     _need_id "${1:-}"
     ID="$1"; shift
+    _state_split_force "$@"
+    set -- ${STATE_ARGS[@]+"${STATE_ARGS[@]}"}
     [ -n "${1:-}" ] || _die "state needs a state name (one of: $STATE_VALUES, or clear)"
+    [ "$1" = clear ] || _state_known "$1" || _die "unknown state '$1' (want one of: $STATE_VALUES, or clear)"
     OUT="$(_bd show "$ID" --json 2>/dev/null)" || { echo "tracker[beads]: no such task '$ID'" >&2; exit 3; }
     CUR="$(printf '%s' "$OUT" | _one)" || _die "could not read $ID"
     [ "$(jq -r .id <<<"$CUR")" = "$ID" ] || { echo "tracker[beads]: no such task '$ID'" >&2; exit 3; }
-    [ "$(jq -r .status <<<"$CUR")" != closed ] || _die "$ID is closed; a declared state only applies to an open task"
+    [ "$(jq -r .status <<<"$CUR")" != closed ] || [ "$STATE_FORCE" = yes ] || _state_refuse_closed "$ID" "$1"
     PREV="$(jq -r '.state.state // ""' <<<"$CUR")"
     if [ "$1" = clear ]; then
       [ $# -eq 1 ] || _die "state clear takes no options"

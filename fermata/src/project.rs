@@ -310,6 +310,11 @@ pub fn task(
             review: t.observed.review.clone(),
         },
         last_change: t.last_change.clone(),
+        last_activity: t.last_activity.as_ref().map(|a| api::Activity {
+            at: a.at.clone(),
+            what: a.what.clone(),
+            source: a.source.clone(),
+        }),
     }
 }
 
@@ -377,7 +382,7 @@ pub fn session(s: &model::Session, snap: &Snapshot, pane: Option<String>) -> api
         needs_input: s.needs_input(),
         waiting_on: match t {
             Some(t) if t.open_decisions().any(|d| !d.is_prompt_row()) => None,
-            t => crate::prompts::waiting_on(s, t.map(|t| t.task.notes.as_str())),
+            t => crate::prompts::waiting_on(s, t.and_then(|t| t.task.state.as_ref())),
         },
         dialog: delivery::open_prompt(s),
         description: s.description.clone(),
