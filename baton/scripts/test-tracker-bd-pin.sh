@@ -27,7 +27,8 @@ TRACKER="$HERE/tracker.sh"
 for t in jq curl tar; do command -v "$t" >/dev/null 2>&1 || { echo "$t is required" >&2; exit 2; }; done
 
 TMP="$(mktemp -d)"
-export BATON_STATE_WRITE_THROUGH=off  # tracker.sh's state write-through is test-tracker.sh's to test
+export BATON_STATE_WRITE_THROUGH=off
+export XDG_CACHE_HOME="$TMP/cache"     # the bd version cache, never this machine's  # tracker.sh's state write-through is test-tracker.sh's to test
 trap 'rm -rf "$TMP"' EXIT
 PASS=0; FAIL=0
 
@@ -135,6 +136,46 @@ OUT="$(_t '{}' get x 2>&1)"; RC=$?
 _eq "an unpinned context is not guarded"                  "$RC" "0"
 OUT="$(_t '{"bd_version":"1.1.2"}' capabilities 2>&1)"; RC=$?
 _eq "capabilities answers whatever the version"           "$RC" "0"
+
+# =============================================================================================
+echo
+echo "the version cache (jbh-3pif)"
+# Asking bd its version is a process per tracker call; the answer is cached per binary file. The
+# verdict never is: the pin is compared on every call.
+VC="$XDG_CACHE_HOME/baton/bd-versions"
+rm -f "$VC"; : >"$CALLS"
+_t '{"bd_bin":"bd-iq","bd_version":"1.3.1"}' get x-1 >/dev/null
+_eq  "a cold cache asks bd its version"      "$(grep -c '^bd-iq version' "$CALLS")" 1
+_has "…and records it"                       "$(cat "$VC" 2>/dev/null)" "$BIN/bd-iq"
+: >"$CALLS"
+_t '{"bd_bin":"bd-iq","bd_version":"1.3.1"}' get x-1 >/dev/null
+_eq  "a warm get is exactly one bd process"  "$(cat "$CALLS")" "bd-iq show x-1 --json"
+OUT="$(_t '{"bd_bin":"bd-iq","bd_version":"1.1.2"}' get x 2>&1)"; RC=$?
+_eq  "a cache hit is still refused when newer than the pin" "$RC" 1
+_has "…with the guard's own message"         "$OUT" "would migrate"
+# Rewritten in place, at the same size and within the same second: still a miss.
+_mkbd "$BIN/bd-swap" 1.3.1
+_t '{"bd_bin":"bd-swap","bd_version":"1.3.1"}' get x >/dev/null 2>&1
+_mkbd "$BIN/bd-swap" 1.4.0
+: >"$CALLS"
+OUT="$(_t '{"bd_bin":"bd-swap","bd_version":"1.3.1"}' get x 2>&1)"; RC=$?
+_eq  "a binary replaced in place is asked again" "$(grep -c '^bd-swap version' "$CALLS")" 1
+_eq  "…and refused once it reports a newer bd" "$RC" 1
+# Re-pointing a symlink is a miss too.
+ln -sf "$BIN/bd-iq" "$BIN/bd-link"
+_t '{"bd_bin":"bd-link","bd_version":"1.3.1"}' get x >/dev/null 2>&1
+ln -sf "$BIN/bd-swap" "$BIN/bd-link"
+OUT="$(_t '{"bd_bin":"bd-link","bd_version":"1.3.1"}' get x 2>&1)"; RC=$?
+_eq  "a re-pointed symlink is asked again, and refused" "$RC" 1
+# An unwritable cache costs a probe, never a verdict.
+rm -f "$VC"; mkdir -p "$TMP/ro"; chmod 500 "$TMP/ro"
+OUT="$(XDG_CACHE_HOME="$TMP/ro/x" _t '{"bd_bin":"bd-iq","bd_version":"1.3.1"}' get x 2>&1)"; RC=$?
+_eq  "an unwritable cache still runs the verb" "$RC" 0
+chmod 700 "$TMP/ro"
+# Lines for binaries that are gone are dropped on the next write.
+printf '%s\t%s\t%s\n' "$TMP/gone/bd" "1:2|x|y|3" "9.9.9" >"$VC"
+_t '{"bd_bin":"bd-iq","bd_version":"1.3.1"}' get x >/dev/null 2>&1
+_hasnt "a vanished binary's line is pruned"   "$(cat "$VC")" "$TMP/gone/bd"
 
 # Pre-release ordering: an rc sorts BEFORE its release.
 _mkbd "$BIN/bd-rc" 1.3.2-rc.1

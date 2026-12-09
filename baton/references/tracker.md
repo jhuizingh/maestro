@@ -76,7 +76,8 @@ Step 2 exists to catch, and going through the seam removes it by construction.
 
 After any write verb succeeds (`create`, `update`, `claim`, `close`, `reopen`, `label-add`,
 `label-remove`, `link`, `note`, `state`, the registry verbs and the decision verbs), `tracker.sh`
-reads the task back (`get`, plus `decisions --all` or `list-branches` when the verb touched those)
+reads the task back (`get`, plus `decisions --all` or `list-branches` when the verb touched those,
+in one `get-many` where the backend has it)
 and writes it into the task's file in baton's state directory, so a frontend reading only those
 files sees the write at once ([state.md](./state.md), "How baton writes it"). It happens in the
 dispatcher, after the backend has returned, so a backend implements nothing for it and a caller
@@ -116,6 +117,7 @@ argument after the verb.
 | verb | returns |
 |---|---|
 | `get <id>` | one **task object** (below). Exit 3 if unknown. |
+| `get-many <id>… [--with decisions,branches]` | array of `{id, task, decisions?, branches?}`, one per id the tracker has, in request order, each id once; ids it does not have are left out (exit 0; `[]` for none). `task` is what `get` returns, `decisions` what `decisions <id> --all` returns, `branches` what `list-branches <id>` returns, each only when named in `--with`. **For loops over tasks:** one call instead of up to three per task, which on beads is one bd process instead of up to six (see below). A backend that does not implement it exits 4 and `tracker.sh` composes it from `get`, `decisions --all` and `list-branches`, exactly, leaving out a part the backend lacks (exit 4) and failing the call when a part fails, so a caller never needs a fallback of its own. |
 | `list [--status <s>] [--label <l>] [--limit <n>]` | array of task objects. `--status all` for everything; `--status active` for every non-closed task (all of the backend's non-terminal states, unlimited unless `--limit` is given). |
 | `ready` | array of task objects with nothing blocking them. |
 | `children <id>` | array of task objects that are children of `<id>`. |
@@ -279,6 +281,18 @@ What the backend does with them:
   An **older** one is allowed through: the tracker refuses what it cannot read, and a pin ahead of
   the machine is the normal state partway through a bump. Pre-releases sort before their release
   (`1.3.2-rc.1` < `1.3.2`). An unpinned context is not guarded.
+- **The version is cached per binary file**, because asking it is a bd process of its own and the
+  guard runs on every verb: a loop of tracker calls paid one extra process per call (and every bd
+  process takes the embedded Dolt lock, so other readers queued behind them). The cache is
+  `${XDG_CACHE_HOME:-~/.cache}/baton/bd-versions`, one line per binary, keyed on its resolved path
+  and the file it resolves to (device:inode, mtime and ctime to the nanosecond, size), so replacing
+  or re-pointing the binary is a miss. Only the version is cached, never the verdict: the pin is
+  compared on every call, so a too-new binary is refused on a hit as on a miss. A cache that cannot
+  be read or written costs the probe, nothing else. `health` always asks the binary itself.
+- **`get-many` is one bd process** for any number of tasks: `bd show <id>… --json
+  --include-comments` returns every found task with its comment stream, which both the registry
+  and the decisions fold from (in chunks of 50 ids). When none of the ids exists bd exits 1 with
+  an error object; that is read as `[]`, and any other failure as a failure, never as "not found".
 - **`health`** checks: `tool` (installed), `version` (equal to the pin: `fail` either side, `warn`
   when unpinned), `tracker` (a `list --limit 1` that surfaces `schema version mismatch` —
   **skipped** when the binary is newer than the pin, since that probe would be the migration),
@@ -846,11 +860,15 @@ Drop an executable `scripts/tracker/<type>.sh`, add `<type>` to `task_tracking.t
    trivially produces that shape (`list --limit $LIMIT`), and a hang is a worse failure than any
    error. `scripts/test-tracker.sh` asserts the exit code under an alarm so a regression fails
    the suite instead of hanging CI.
-10. **Source `lib-state.sh`** for the `state` verb: it owns the vocabulary, the validation and
+10. **Implement `get-many`** if your tool can read several tasks, or a task with its comments, in
+   one request. It is optional — `tracker.sh` composes it from `get`, `decisions --all` and
+   `list-branches` when you exit 4 — but the composition costs a round trip per task per part,
+   and `state.sh refresh` calls it for every active task.
+11. **Source `lib-state.sh`** for the `state` verb: it owns the vocabulary, the validation and
    the `norm_state` jq definition every task object's `state` goes through. Store the object
    wherever suits you (beads: issue metadata, which `list` returns); prefer storage `list` can
    return without a call per task, since readers list every active task on each load.
-11. Add cases to `scripts/test-tracker.sh`. The dispatch, the normalization and the fold are all
+12. Add cases to `scripts/test-tracker.sh`. The dispatch, the normalization and the fold are all
    testable with a stub backend and no network — including the write verbs: the stub must reject
    what the real tool rejects, or a translation bug like the `relates-to` one passes every test.
 

@@ -72,11 +72,61 @@ _newer() {
   [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]
 }
 
+# THE VERSION CACHE. Asking a binary its version is a whole bd process (0.16-0.43s measured,
+# jbh-amqd), and the guard asked on every invocation — so a loop of N tracker calls paid N extra
+# processes for an answer that only changes when the binary does. The answer is cached per binary,
+# keyed on its resolved path plus the file it points at (device:inode, mtime, ctime, size,
+# following symlinks), so replacing or re-pointing the binary is a miss and asks again. Only the version is
+# cached, never the verdict: the pin comparison runs every time, so a wrong binary is still refused
+# on a hit. One line per binary in ${XDG_CACHE_HOME:-~/.cache}/baton/bd-versions:
+#   <path> TAB <stamp> TAB <version>
+# Any failure to read or write the cache just means asking bd, as before.
+_bd_version_cache() { printf '%s/baton/bd-versions' "${XDG_CACHE_HOME:-$HOME/.cache}"; }
+
+# The stamp of the file a binary resolves to: device:inode, mtime and ctime to the nanosecond,
+# size. Sub-second times because a binary rewritten in place (same inode) within one second, at the
+# same size, is otherwise indistinguishable; ctime because it moves on every write and cannot be
+# set back. GNU stat first: BSD stat has no -c and fails, while GNU stat accepts -f (filesystem
+# status) and would print the wrong thing.
+_bin_stamp() {
+  stat -L -c '%d:%i|%y|%z|%s' "$1" 2>/dev/null || stat -L -f '%d:%i|%Fm|%Fc|%z' "$1" 2>/dev/null
+}
+
+_bd_version_cached() { # $1 = the binary as configured -> its version, from the cache when it can
+  local path stamp file v tmp p rest
+  path="$(command -v "$1" 2>/dev/null)" || path=""
+  case "$path" in /*) ;; *) _bd_version_of "$1"; return ;; esac
+  stamp="$(_bin_stamp "$path")" || stamp=""
+  [ -n "$stamp" ] || { _bd_version_of "$1"; return; }
+  file="$(_bd_version_cache)"
+  if [ -r "$file" ]; then
+    v="$(awk -F '\t' -v p="$path" -v s="$stamp" '$1 == p && $2 == s { print $3; exit }' "$file")"
+    [ -n "$v" ] && { printf '%s\n' "$v"; return; }
+  fi
+  v="$(_bd_version_of "$1")"
+  [ -n "$v" ] || return 0
+  printf '%s\n' "$v"
+  # Replace this binary's line; written to a temp file and renamed, so a concurrent reader sees
+  # the old file or the new one, never half of either.
+  mkdir -p "$(dirname "$file")" 2>/dev/null || return 0
+  tmp="$(mktemp "$file.XXXXXX" 2>/dev/null)" || return 0
+  # Lines for binaries that no longer exist (test stubs, uninstalled versions) are dropped here, so
+  # the file stays as long as the list of binaries actually on this machine.
+  { if [ -r "$file" ]; then
+      while IFS=$'\t' read -r p rest; do
+        [ "$p" != "$path" ] && [ -e "$p" ] && printf '%s\t%s\n' "$p" "$rest"
+      done <"$file"
+    fi
+    printf '%s\t%s\t%s\n' "$path" "$stamp" "$v"; } >"$tmp" 2>/dev/null \
+    && mv -f "$tmp" "$file" 2>/dev/null || rm -f "$tmp"
+  return 0
+}
+
 # Refuse a binary newer than the pin. Checked once per invocation, before any verb touches the
 # tracker. Unpinned contexts are not checked: there is nothing to compare against.
 _guard_version() {
   [ -n "$BD_PIN" ] || return 0
-  local v; v="$(_bd_version_of "$BD_BIN")"
+  local v; v="$(_bd_version_cached "$BD_BIN")"
   [ -n "$v" ] || _die "$BD_BIN does not report a version — refusing to run it against a tracker pinned to bd $BD_PIN"
   if _newer "$v" "$BD_PIN"; then
     _die "$BD_BIN is bd $v, newer than this context's pinned bd $BD_PIN — running it would migrate the tracker's schema and fork it from every other writer. Install the pinned release (baton:doctor) or bump the pin for all writers at once."
@@ -259,6 +309,63 @@ case "$VERB" in
                                 else ((.id // "") != "") end' >/dev/null 2>&1 \
       || { echo "tracker[beads]: no such task '$1'" >&2; exit 3; }
     printf '%s' "$OUT" | _one
+    ;;
+
+  get-many)
+    # ONE bd process for many tasks, comments included: `bd show <id>… --json --include-comments`
+    # returns every found task with its whole comment stream, the substrate both the registry and
+    # the decisions fold from. Before this, a refresh of 21 tasks ran ~126 bd processes (get,
+    # decisions, list-branches, each with a version probe), and since every bd takes the embedded
+    # Dolt lock, everyone else's bd waited behind them (jbh-amqd). Ids go in chunks so a large
+    # backlog cannot outgrow an argument list.
+    WITH=""; IDS=()
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --with) WITH="${2:-}"; shift 2 || _die "option '$1' needs a value" ;;
+        -*) _die "get-many: unknown option '$1'" ;;
+        *) IDS+=("$1"); shift ;;
+      esac
+    done
+    WANT_DEC=""; WANT_BR=""
+    for W in ${WITH//,/ }; do
+      case "$W" in
+        decisions) WANT_DEC=1 ;;
+        branches) WANT_BR=1 ;;
+        *) _die "get-many: --with takes decisions and/or branches (got '$W')" ;;
+      esac
+    done
+    [ "${#IDS[@]}" -gt 0 ] || { echo '[]'; exit 0; }
+    SHOW=(show --json); [ -n "$WANT_DEC$WANT_BR" ] && SHOW+=(--include-comments)
+    RAW="$(mktemp "${TMPDIR:-/tmp}/baton-get-many.XXXXXX")" || _die "cannot make a temporary file"
+    trap 'rm -f "$RAW"' EXIT
+    I=0
+    while [ "$I" -lt "${#IDS[@]}" ]; do
+      CHUNK=("${IDS[@]:$I:50}"); I=$((I + 50))
+      OUT="$(_bd "${SHOW[@]}" "${CHUNK[@]}" 2>/dev/null)"; RC=$?
+      if [ "$RC" -ne 0 ]; then
+        # None of the chunk exists: bd exits 1 with an error object. Anything else is a failure,
+        # never "not found" — a lock timeout must not read as every task gone.
+        printf '%s' "$OUT" | jq -e 'type == "object" and ((.error // "") | test("no issues found"))' >/dev/null 2>&1 \
+          || _die "get-many: bd show failed for ${CHUNK[*]}"
+        continue
+      fi
+      printf '%s' "$OUT" | jq -c 'if type == "array" then .[] else . end | select((.id // "") != "")' >>"$RAW" \
+        || _die "get-many: bd show returned something that is not JSON"
+    done
+    # Request order, each id once; ids bd did not find are absent.
+    printf '%s\n' "${IDS[@]}" | jq -R . | jq -cs --slurpfile got <(jq -cs . "$RAW") '
+      ($got[0] | map({key: .id, value: .}) | from_entries) as $m
+      | reduce .[] as $id ([]; if $m[$id] != null and (map(.id) | index($id)) == null
+                               then . + [$m[$id]] else . end) | .[]' \
+    | while IFS= read -r T; do
+        E="$(jq -c "{id: .id, task: ($_NORMALIZE)}" <<<"$T")" || continue
+        if [ -n "$WANT_DEC$WANT_BR" ]; then
+          C="$(jq -c '.comments // [] | map({text: (.text // ""), created_at: (.created_at // "")})' <<<"$T")"
+          [ -n "$WANT_DEC" ] && E="$(jq -c --argjson d "$(_dec_fold <<<"$C")" '. + {decisions: $d}' <<<"$E")"
+          [ -n "$WANT_BR" ] && E="$(jq -c --argjson b "$(_reg_fold <<<"$C")" '. + {branches: $b}' <<<"$E")"
+        fi
+        printf '%s\n' "$E"
+      done | jq -cs .
     ;;
 
   list)
@@ -566,7 +673,7 @@ case "$VERB" in
       decisions: true,
       tools: [$bin, "jq"],
       update_fields: ["status","priority","title","description","external_ref"],
-      verbs: ["get","list","ready","children","deps","label-list","whoami",
+      verbs: ["get","get-many","list","ready","children","deps","label-list","whoami",
               "create","update","claim","close","reopen",
               "label-add","label-remove","link","note","state",
               "record-branch","list-branches","update-branch","rename-branch",

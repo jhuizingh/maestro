@@ -31,6 +31,7 @@ command -v jq >/dev/null 2>&1 || { echo "jq is required" >&2; exit 2; }
 
 TMP="$(mktemp -d)"
 export BATON_STATE_WRITE_THROUGH=on XDG_STATE_HOME="$TMP/state"  # never the real state directory
+export XDG_CACHE_HOME="$TMP/cache"                                 # nor the real bd version cache
 trap 'rm -rf "$TMP"' EXIT
 PASS=0; FAIL=0
 
@@ -56,12 +57,24 @@ printf '%s\n' "${BEADS_DIR:-<unset>}" >>"$DB/.beads_dir_seen"
 cmd="${1:-}"; shift || true
 case "$cmd" in
   show)
-    id="${1:-}"
-    [ -f "$DB/$id.json" ] || { echo "issue not found: $id" >&2; exit 1; }
-    # bd emits a single-element ARRAY, not an object. Labels added since creation are folded in.
-    if [ -s "$DB/$id.labels" ]; then
-      jq -c --argjson l "$(jq -R . "$DB/$id.labels" | jq -s -c .)" '[.labels = (((.labels // []) + $l) | unique)]' "$DB/$id.json"
-    else jq -c '[.]' "$DB/$id.json"; fi
+    # bd emits an ARRAY, one element per id found (a single-element one for one id). Several ids
+    # may be given; a missing one is skipped with a note on stderr, and when none is found bd
+    # exits 1 with an error object on stdout. --include-comments adds each issue's comments.
+    # Labels added since creation are folded in.
+    ids=(); inc=""
+    for a in "$@"; do case "$a" in --include-comments) inc=1 ;; -*) ;; *) ids+=("$a") ;; esac; done
+    printf '%s\n' "${ids[*]:-}" >>"$DB/.shows"
+    found=""
+    for id in ${ids[@]+"${ids[@]}"}; do
+      [ -f "$DB/$id.json" ] || { echo "Issue $id not found" >&2; continue; }
+      lab='null'; [ -s "$DB/$id.labels" ] && lab="$(jq -R . "$DB/$id.labels" | jq -s -c .)"
+      com='null'; [ -n "$inc" ] && com="$(jq -s -c 'map(. + {author: "stub"})' "$DB/$id.comments" 2>/dev/null || echo '[]')"
+      jq -c --argjson l "$lab" --argjson c "$com" \
+        '(if $l == null then . else .labels = (((.labels // []) + $l) | unique) end) | if $c == null then . else .comments = $c end' "$DB/$id.json"
+      found=1
+    done >"$DB/.show.out"
+    [ -n "$found" ] || { echo '{"error": "no issues found matching the provided IDs"}'; exit 1; }
+    jq -s -c . "$DB/.show.out"
     ;;
   comments)
     id="${1:-}"
@@ -370,6 +383,57 @@ _eq "a review entry folds kind, pr, pr_url and review_state" \
 _mkissue task-nobr open
 _eq "a task with no branches yields an empty array, not an error" \
     "$(_t list-branches task-nobr | jq -c .)" "[]"
+
+# =============================================================================================
+echo
+echo "get-many — many tasks, with decisions and branches, in one bd call (jbh-3pif)"
+
+_mkissue task-gm open
+_t record-branch task-gm --repo maestro --branch gm-a --worktree /wt/gm --created 2026-02-03T00:00:00Z >/dev/null
+DID="$(_t decide task-gm --question "Which?" --option one --option two | tail -1 | tr -d '[:space:]')"
+: >"$STUBDB/.shows"
+GM="$(_t get-many task-gm missing-1 task-reg task-gm --with decisions,branches)"; RC=$?
+_eq "exit 0 with an unknown id among them"  "$RC" 0
+_eq "one bd show for all of them"           "$(cat "$STUBDB/.shows")" "task-gm missing-1 task-reg task-gm"
+_eq "request order, each once, unknown left out" "$(jq -c 'map(.id)' <<<"$GM")" '["task-gm","task-reg"]'
+_eq "task is exactly what get returns"      "$(jq -c '.[0].task' <<<"$GM")" "$(_t get task-gm | jq -c .)"
+_eq "decisions are exactly decisions --all" "$(jq -c '.[0].decisions' <<<"$GM")" "$(_t decisions task-gm --all)"
+_eq "…and carry the one just posed"         "$(jq -r '.[0].decisions[0].id' <<<"$GM")" "$DID"
+_eq "branches are exactly list-branches"    "$(jq -c '.[1].branches' <<<"$GM")" "$(_t list-branches task-reg)"
+_eq "without --with: tasks only, no comments read" \
+    "$(_t get-many task-gm | jq -c '.[0] | keys')" '["id","task"]'
+_eq "--with branches alone"                 "$(_t get-many task-gm --with branches | jq -c '.[0] | keys')" '["branches","id","task"]'
+_eq "none of them known: an empty array"    "$(_t get-many missing-1 missing-2)" "[]"
+_eq "no ids: an empty array"                "$(_t get-many)" "[]"
+_eq "an unknown --with part: exit 1"        "$(_t get-many task-gm --with nope >/dev/null 2>&1; echo $?)" 1
+_eq "capabilities lists it"                 "$(_t capabilities | jq -r '.verbs | index("get-many") != null')" true
+
+# A backend without get-many (exit 4) gets it composed by tracker.sh from get, decisions --all and
+# list-branches: the same answer, so no caller needs a fallback of its own.
+CP="$TMP/compose"; mkdir -p "$CP/tracker"
+cp "$TRACKER" "$CP/"; cp "$HERE"/tracker/lib-*.sh "$CP/tracker/"
+cat >"$CP/tracker/plain.sh" <<'EOF2'
+#!/usr/bin/env bash
+D="$BATON_TRACKER_DIR"; echo "$*" >>"$D/calls"
+case "$1" in
+  get) [ -f "$D/$2.json" ] || exit 3; cat "$D/$2.json" ;;
+  decisions) [ "$2" = nodec ] && exit 4; echo "[{\"id\":\"d-$2\"}]" ;;
+  list-branches) [ "$2" = broken ] && exit 1; echo "[{\"branch\":\"b-$2\"}]" ;;
+  *) exit 4 ;;
+esac
+EOF2
+PD="$TMP/plain"; mkdir -p "$PD"
+for i in p-1 p-2 nodec broken; do echo "{\"id\":\"$i\",\"title\":\"$i\"}" >"$PD/$i.json"; done
+_pl() { BATON_STATE_WRITE_THROUGH=off bash "$CP/tracker.sh" --type plain --tracker "$PD" "$@"; }
+_eq "composed: the same shape" \
+    "$(_pl get-many p-1 gone p-2 p-1 --with decisions,branches)" \
+    '[{"id":"p-1","task":{"id":"p-1","title":"p-1"},"decisions":[{"id":"d-p-1"}],"branches":[{"branch":"b-p-1"}]},{"id":"p-2","task":{"id":"p-2","title":"p-2"},"decisions":[{"id":"d-p-2"}],"branches":[{"branch":"b-p-2"}]}]'
+_eq "composed: a part the backend lacks is left out" \
+    "$(_pl get-many nodec --with decisions,branches | jq -c '.[0] | keys')" '["branches","id","task"]'
+_eq "composed: a failed part fails the call" \
+    "$(_pl get-many broken --with branches >/dev/null 2>&1; echo $?)" 1
+_eq "composed: without --with, gets only" \
+    "$(: >"$PD/calls"; _pl get-many p-1 p-2 >/dev/null; cat "$PD/calls" | tr '\n' ';')" "get-many p-1 p-2;get p-1;get p-2;"
 
 # =============================================================================================
 echo
