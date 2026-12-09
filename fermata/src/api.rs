@@ -463,8 +463,19 @@ pub struct Task {
     /// Always null since fermata reads baton's state files: see `observed.review`.
     pub review_stale: Option<Stale>,
     pub last_change: Option<String>,
+    /// When the task last had activity, and what it was; null when nothing is known.
+    pub last_activity: Option<Activity>,
     /// When baton last read each part shown (its `observed_at`); null: not read yet.
     pub observed: Observed,
+}
+
+/// A task's last activity: when, what (short text) and its source (`hook:<agent>`,
+/// `skill:<name>`, `refresh`, or `tracker` for the tracker's own `updated_at`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Activity {
+    pub at: String,
+    pub what: String,
+    pub source: String,
 }
 
 /// An agent launched for a task whose own session hasn't started (baton's `launches/`).
@@ -1126,6 +1137,11 @@ pub mod tests {
             review_unknown: s("unread"),
             review_stale: Some(stale()),
             last_change: s(AT),
+            last_activity: Some(Activity {
+                at: AT.into(),
+                what: "tool: Bash".into(),
+                source: "hook:claude-code".into(),
+            }),
             observed: Observed {
                 tracker: s(AT),
                 decisions: s(AT),

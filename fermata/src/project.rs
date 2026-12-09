@@ -310,6 +310,11 @@ pub fn task(
             review: t.observed.review.clone(),
         },
         last_change: t.last_change.clone(),
+        last_activity: t.last_activity.as_ref().map(|a| api::Activity {
+            at: a.at.clone(),
+            what: a.what.clone(),
+            source: a.source.clone(),
+        }),
     }
 }
 

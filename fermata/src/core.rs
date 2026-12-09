@@ -9,8 +9,8 @@ use crate::fetch::{Fetch, Lookup};
 use crate::health::{self, Health, Source};
 use crate::log;
 use crate::model::{
-    Badge, Branch, Checks, Decision, DecisionStatus, JoinedTask, Launch, Observed, PrInfo, Reply,
-    Session, Task, TaskState,
+    Activity, Badge, Branch, Checks, Decision, DecisionStatus, JoinedTask, Launch, Observed,
+    PrInfo, Reply, Session, Task, TaskState,
 };
 use crate::notes::task_decisions;
 use crate::sessions::{self, Workers};
@@ -240,6 +240,28 @@ pub fn pr_of(c: &baton_state::ObservedChange) -> PrInfo {
             .filter(|d| d != "NONE"),
         checks,
     }
+}
+
+/// The task's last activity: the task file's `last_activity`, or the tracker's `updated_at` when
+/// that is newer. A file the tracker owner made carries `created` with no source: not activity.
+fn last_activity_of(f: &baton_state::Task, updated_at: Option<&str>) -> Option<Activity> {
+    let a = &f.last_activity;
+    let local = (!a.source.is_empty()).then(|| Activity {
+        at: a.at.clone(),
+        what: a.what.clone(),
+        source: a.source.clone(),
+    });
+    let tracker = updated_at.map(|at| Activity {
+        at: at.into(),
+        what: "tracker updated".into(),
+        source: "tracker".into(),
+    });
+    let when = |x: &Activity| crate::util::parse_ts(&x.at);
+    [local, tracker]
+        .into_iter()
+        .flatten()
+        .filter(|x| when(x).is_some())
+        .max_by_key(when)
 }
 
 /// The change request a row shows: the newest branch's that has one, with when it was read.
@@ -642,6 +664,7 @@ impl Loader {
             .filter_map(|s| crate::util::parse_ts(&s))
             .max()
             .map(|d| d.to_rfc3339());
+        let last_activity = last_activity_of(f, task.updated_at.as_deref());
         let (review_waiting, review_unknown) = match f.review.as_ref() {
             Some(r) if r.pending == "yes" => (Some(r.why.clone().unwrap_or_default()), None),
             Some(r) if r.pending == "unknown" => (None, Some(r.why.clone().unwrap_or_default())),
@@ -665,6 +688,7 @@ impl Loader {
             badge: Badge::Unknown,
             pin_rank,
             last_change,
+            last_activity,
             review_waiting,
             review_unknown,
             workflow: f.workflow.as_ref().map(|w| crate::model::Workflow {
@@ -873,6 +897,7 @@ pub mod tests {
             badge: Badge::Unknown,
             pin_rank: None,
             last_change: None,
+            last_activity: None,
             review_waiting: None,
             review_unknown: None,
             workflow: None,
@@ -1255,6 +1280,30 @@ pub mod tests {
         }
     }
 
+    #[test]
+    fn last_activity_is_the_newer_of_local_work_and_the_tracker() {
+        let mut f: baton_state::Task = serde_json::from_value(full_task("wk-1")).unwrap();
+        // Local work (20:16) is newer than the tracker's updated_at (20:10).
+        let a = last_activity_of(&f, Some("2026-12-03T20:10:00Z")).unwrap();
+        assert_eq!(
+            (a.what.as_str(), a.source.as_str()),
+            ("tool: Bash", "hook:claude-code")
+        );
+        // A tracker change made later, elsewhere, is the newer activity.
+        let a = last_activity_of(&f, Some("2026-12-03T21:00:00Z")).unwrap();
+        assert_eq!(
+            (a.at.as_str(), a.what.as_str()),
+            ("2026-12-03T21:00:00Z", "tracker updated")
+        );
+        // A file the tracker owner made says `created` with no source: that is not activity.
+        f.last_activity.what = "created".into();
+        f.last_activity.source = String::new();
+        f.last_activity.at = "2026-12-09T00:00:00Z".into();
+        let a = last_activity_of(&f, Some("2026-12-03T20:10:00Z")).unwrap();
+        assert_eq!(a.source, "tracker");
+        assert_eq!(last_activity_of(&f, None), None, "nothing known");
+    }
+
     /// A scratch state directory with a loader reading it, and no baton (so no frontend).
     fn state_rig(tag: &str) -> (crate::state::tests::Tmp, Loader) {
         let t = crate::state::tests::scratch(tag);
@@ -1534,6 +1583,10 @@ pub mod tests {
             ("/needs_you", "/decisions/items/0/status"),
             ("/mine", "/tracker/assignee"),
             ("/last_change", "/last_activity/at"),
+            // The newer of the file's last_activity and the tracker's updated_at.
+            ("/last_activity/at", "/last_activity/at"),
+            ("/last_activity/what", "/last_activity/what"),
+            ("/last_activity/source", "/last_activity/source"),
             ("/badge", "/tracker/state/state"),
             ("/badge_text", "/tracker/state/state"),
         ];
