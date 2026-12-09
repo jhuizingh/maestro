@@ -27,7 +27,7 @@ CTX="$("$RESOLVER" 2>/dev/null || true)"
   printing a per-context section. This is the one legitimate "all contexts" default in baton:
   it only fires when there's genuinely no active context to scope to (no cwd match, no
   `default:true`), not as a convenience default while a specific context IS resolvable. Compare
-  `baton:worktrees`, which defaults to the active context and requires an explicit
+  `baton:cleanup-worktrees`, which defaults to the active context and requires an explicit
   `--all-contexts` to widen — do not weaken that skill's scoping by analogy to this one.
 
 Read the resolved context's `guidance.md` and honor it.
