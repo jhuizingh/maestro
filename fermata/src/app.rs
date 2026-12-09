@@ -3216,16 +3216,18 @@ pub mod tests {
         app.view = View::Decisions;
         let pick = |app: &mut Fix, id: &str| {
             let rows = app.decision_rows();
-            let i = rows.iter().position(|r| {
-                matches!(&r.item, RowItem::Decision(r) if r.decision.id.as_deref() == Some(id))
-            });
+            let i = rows.iter().position(
+                |r| matches!(&r.item, RowItem::Decision(r) if r.decision.id.as_deref() == Some(id)),
+            );
             drop(rows);
             app.dsel = i.unwrap();
         };
         let sent = |app: &Fix| -> Vec<Verb> {
             let c = app.api.commands.lock().unwrap().clone();
             let verbs = c.into_iter().map(|c| c.verb);
-            verbs.filter(|v| matches!(v, Verb::ReopenDecision { .. })).collect()
+            verbs
+                .filter(|v| matches!(v, Verb::ReopenDecision { .. }))
+                .collect()
         };
         pick(&mut app, "d1");
         app.on_key(key('U'));
