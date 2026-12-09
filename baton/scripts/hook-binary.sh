@@ -7,6 +7,12 @@
 #   hook-binary.sh install-cmd [crate]   the pinned install command for a crate of this repo
 #                                        (default baton-hook; fermata-check.sh asks for fermata)
 #   hook-binary.sh pin       where that command pins to (one line, as `check`'s `pin`)
+#   hook-binary.sh pinned-version <crate>   the crate's version at that pin (Cargo.toml read from
+#                                        the marketplace clone at the installed commit); empty when
+#                                        no commit is recorded or the clone does not have it
+#   hook-binary.sh drift     JSON: {behind: [{crate, have, want}], command, pin, line}: which of
+#                            baton-hook and fermata are behind this plugin, and ONE install command
+#                            that rebuilds just those at the pin ("" when none is behind)
 #
 # The binary is found as hooks/run finds it: $BATON_HOOK_BIN, ~/.cargo/bin/baton-hook, then PATH.
 #
@@ -59,9 +65,35 @@ _rev() {
   done
 }
 
-_install_cmd() {
+_install_cmd() { # [crate...] (default baton-hook)
   local rev; rev="$(_rev)"
-  printf 'cargo install --locked --force --git %s%s %s\n' "$(_repo)" "${rev:+ --rev $rev}" "${1:-baton-hook}"
+  [ "$#" -gt 0 ] || set -- baton-hook
+  printf 'cargo install --locked --force --git %s%s %s\n' "$(_repo)" "${rev:+ --rev $rev}" "$*"
+}
+
+# The marketplace clone the plugin came from (Claude Code's record), or $BATON_PIN_SRC.
+_src() {
+  [ -n "${BATON_PIN_SRC:-}" ] && { printf '%s\n' "$BATON_PIN_SRC"; return; }
+  jq -r '.maestro.installLocation // empty' \
+    "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/known_marketplaces.json" 2>/dev/null
+}
+
+# A crate's [package] version at the pinned commit, or nothing: no pin, no clone, or a clone that
+# lacks the commit. The plugin cache holds only baton/, so the clone is the one place to read it.
+_pinned_version() {
+  local rev src; rev="$(_rev)"; [ -n "$rev" ] || return 0
+  src="$(_src)"; [ -n "$src" ] && [ -d "$src" ] || return 0
+  git -C "$src" show "$rev:$1/Cargo.toml" 2>/dev/null | awk -F'"' '
+    /^\[package\]/ { p = 1; next } /^\[/ { p = 0 }
+    p && $1 ~ /^version[ \t]*=/ { print $2; exit }'
+}
+
+# 0 when $1 >= $2 (numeric dotted versions; anything after a '-' is ignored).
+_ge() {
+  awk -v a="${1%%-*}" -v b="${2%%-*}" 'BEGIN {
+    n = split(a, x, "."); m = split(b, y, "."); k = (n > m ? n : m)
+    for (i = 1; i <= k; i++) { if ((x[i] + 0) > (y[i] + 0)) exit 0; if ((x[i] + 0) < (y[i] + 0)) exit 1 }
+    exit 0 }'
 }
 
 # Where the install pins to, for `check`'s `pin` field.
@@ -104,6 +136,30 @@ case "${1:-}" in
     case "${2:-baton-hook}" in baton-hook|fermata) _install_cmd "${2:-baton-hook}" ;;
       *) _die "install-cmd: unknown crate '$2' (baton-hook, fermata)" ;; esac ;;
   pin) _pin ;;
-  -h|--help) sed -n '2,30p' "$0" ;;
-  *) _die "usage: hook-binary.sh check|install|repo|install-cmd [crate]|pin" ;;
+  pinned-version)
+    case "${2:-}" in baton-hook|fermata) _pinned_version "$2" ;;
+      *) _die "pinned-version: unknown crate '${2:-}' (baton-hook, fermata)" ;; esac ;;
+  drift)
+    # baton-hook is behind when missing, versionless, older than the plugin, or on another major
+    # (its hooks are off then, so rebuilding at the pin is the fix even for a newer major). A newer
+    # binary of the same major is not behind: `check` still warns, but a rebuild would downgrade.
+    # fermata is optional: only an installed one can be behind (fermata-check.sh's `behind`).
+    HB="$("$0" check)"
+    HAVE="$(jq -r .version <<<"$HB")"; WANT="$(jq -r .plugin_version <<<"$HB")"
+    BEHIND='[]'
+    if [ -z "$HAVE" ] || [ "${HAVE%%.*}" != "${WANT%%.*}" ] || ! _ge "$HAVE" "$WANT"; then
+      BEHIND="$(jq -c --arg h "$HAVE" --arg w "$WANT" '. + [{crate: "baton-hook", have: $h, want: $w}]' <<<"$BEHIND")"
+    fi
+    FC="$("$(dirname "$0")/fermata-check.sh" 2>/dev/null)" || FC='{"checks":[]}'
+    BEHIND="$(jq -c --argjson fc "$FC" '. + [$fc.checks[] | select(.behind == true)
+      | {crate: "fermata", have: (.version // ""), want: (.want // "")}]' <<<"$BEHIND")"
+    CRATES="$(jq -r '[.[].crate] | join(" ")' <<<"$BEHIND")"
+    CMD=""
+    # shellcheck disable=SC2086
+    [ -n "$CRATES" ] && CMD="$(_install_cmd $CRATES)"
+    jq -cn --argjson b "$BEHIND" --arg c "$CMD" --arg pin "$(_pin)" '{behind: $b, command: $c, pin: $pin,
+      line: ($b | map("\(.crate) \(if .have == "" then "(none)" else .have end) → \(if .want == "" then "newer" else .want end)") | join(", "))}'
+    ;;
+  -h|--help) sed -n '2,36p' "$0" ;;
+  *) _die "usage: hook-binary.sh check|install|repo|install-cmd [crate]|pin|pinned-version <crate>|drift" ;;
 esac

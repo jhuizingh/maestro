@@ -883,6 +883,13 @@ rest is shared.
   recorded commit (a dev clone, a kiro install) it falls back to main and says so. From 0.44.0
   doctor's fermata reinstall (`scripts/fermata-check.sh`) is pinned to the same commit, the same
   way, through `hook-binary.sh install-cmd fermata`.
+- **Drift.** The plugin updates itself on every session start; neither binary does, and a worker
+  that merges a change to one never reinstalls it. From 0.60.0 `baton:doctor` (which session-start
+  runs) asks `hook-binary.sh drift` whether either is behind the plugin: baton-hook older than the
+  plugin's version, or fermata older than the fermata version at the plugin's installed commit
+  (read from the marketplace clone at that commit; unknown, and so not compared, when no commit is
+  recorded). It prints one line and offers one command that rebuilds every binary that is behind
+  at that commit: `cargo install --locked --force --git <repo> --rev <commit> baton-hook fermata`.
 - **Update the plugin first.** `claude plugins update baton@maestro`, restart, then `baton:doctor`:
   the binary is built for the plugin you are on, and a baton:doctor older than 0.37.0 knows nothing
   about `baton-hook` at all. The shim's "not installed" notice and doctor both say so.
