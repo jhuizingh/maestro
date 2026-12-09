@@ -30,7 +30,9 @@
 #   1  usage error, unknown verb, unreadable context, missing backend
 #   3  NOT FOUND — the id does not exist in this tracker
 #   4  UNSUPPORTED — this backend does not implement this verb
-# 3 and 4 are separated from 1 because a caller may reasonably continue past either. Collapsing
+#   5  CLOSED — the task is closed and the verb refuses a closed task without -f/--force
+#      (today: `state`). Nothing was changed; a warning on stderr says what was refused.
+# 3, 4 and 5 are separated from 1 because a caller may reasonably continue past each. Collapsing
 # them into "it failed" is how "no such bead in this context" becomes an error report.
 #
 # ON $BEADS_DIR. Callers used to `export BEADS_DIR=...` after resolving the context, and
