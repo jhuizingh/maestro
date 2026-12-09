@@ -250,6 +250,8 @@ git -C "$TMP/maestro" remote set-head origin -d
 _eq "no origin default branch → unknown, never current" \
     "$("$BA" --type kiro freshness --no-fetch | jq -c '[.state, .action, (.warnings[0] | test("remote set-head"))]')" '["unknown","investigate",true]'
 git -C "$TMP/maestro" remote set-head origin main
+_eq "--running is accepted and changes nothing: running is installed, never drifting" \
+    "$("$BA" --type kiro freshness --no-fetch --running /some/other/root | jq -r '.running_drift')" "$("$BA" --type kiro freshness --no-fetch | jq -r '.running_drift')"
 "$BA" --type kiro freshness --bogus >/dev/null 2>&1; _eq "an unknown argument → exit 1" "$?" 1
 
 # =============================================================================================

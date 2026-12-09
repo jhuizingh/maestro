@@ -230,6 +230,31 @@ _rec 2.0.0
 _eq "installed at the channel, running an older copy → restart-needed" \
     "$(_fr --running 1.9.0 | jq -c '[.state, .running]')" '["restart-needed","1.9.0"]'
 _eq "all three agree → current" "$(_fr --running 2.0.0 | jq -r .state)" current
+_eq "running_drift: none / behind / ahead / unknown" \
+    "$(for R in 2.0.0 1.9.0 2.0.1; do _fr --running "$R" | jq -r .running_drift; done | tr '\n' ' ')$(_fr | jq -r .running_drift)" \
+    "none behind ahead unknown"
+_rec 1.0.0
+_eq "running_drift is not hidden behind a worse state" \
+    "$(_fr --running 0.9.0 | jq -c '[.state, .running_drift]')" '["update-available","behind"]'
+_rec 2.0.0
+
+echo "running-check.sh: the warning identity-writing skills print"
+RCK="$HERE/running-check.sh"
+_rck() { "$RCK" --context - "$@" <<<"$CTX_CC"; }
+for V in 1.9.0 2.0.0 2.1.0; do mkdir -p "$PH/cache/maestro/baton/$V/skills/start"; done
+_has "a skill loaded from an older copy → names both versions and the restart" \
+    "$(_rck --skill-dir "$PH/cache/maestro/baton/1.9.0/skills/start")" \
+    "baton: this session is running baton 1.9.0, but 2.0.0 is installed. Restart the session"
+_has "a skill newer than the install record → says the record is stale" \
+    "$(_rck --skill-dir "$PH/cache/maestro/baton/2.1.0/skills/start")" "but the install record says 2.0.0"
+_eq "the installed copy → silent" "$(_rck --skill-dir "$PH/cache/maestro/baton/2.0.0/skills/start")" ""
+_eq "no skill dir (an unsubstituted placeholder) → silent, exit 0" "$(_rck --skill-dir ""; echo "rc=$?")" "rc=0"
+_eq "a working clone → silent" "$(_rck --skill-dir "$HERE/../skills/start")" ""
+_eq "--format json" "$(_rck --skill-dir "$PH/cache/maestro/baton/1.9.0/skills/start" --format json | jq -c '[.drift, .running, .installed]')" \
+    '["behind","1.9.0","2.0.0"]'
+_eq "kiro: never drifts (it runs the installed power)" \
+    "$("$RCK" --context - --skill-dir "$PH/cache/maestro/baton/1.9.0/skills/start" <<<'{"agent":{"type":"kiro"}}')" ""
+"$RCK" --bogus >/dev/null 2>&1; _eq "an unknown argument → exit 1" "$?" 1
 _eq "run from a working clone: running is unknown, and it says so" \
     "$(_fr | jq -c '[.running, (.warnings[0] | test("working clone"))]')" '["",true]'
 git -C "$PH/marketplaces/maestro" checkout -qb parked
@@ -238,7 +263,7 @@ _eq "a marketplace parked on a branch: LATEST still from origin" "$(jq -r .lates
 _has "…and it warns" "$(jq -r '.warnings[0]' <<<"$OUT")" "is checked out on 'parked', not 'main'"
 _eq "--format env: the names align eval's" \
     "$(_fr --running 2.0.0 --format env | sed 's/=.*//' | tr '\n' ' ')" \
-    "export RUNNING_VERSION export INSTALLED_VERSION export LATEST_VERSION export PLUGIN_STATE export PLUGIN_ACTION export PLUGIN_COMMAND export PLUGIN_WARNINGS "
+    "export RUNNING_VERSION export INSTALLED_VERSION export LATEST_VERSION export PLUGIN_STATE export PLUGIN_ACTION export PLUGIN_COMMAND export RUNNING_DRIFT export PLUGIN_WARNINGS "
 ( eval "$(_fr --running 2.0.0 --format env)"; _eq "…and eval gives the values back" "$PLUGIN_STATE|$LATEST_VERSION|$(printf '%s' "$PLUGIN_WARNINGS" | head -c 25)" "current|2.0.0|Marketplace 'maestro' is " )
 _fr --format yaml >/dev/null 2>&1; _eq "an unknown --format → exit 1" "$?" 1
 rm -rf "$PH"
@@ -291,8 +316,9 @@ for BADOUT in '["a"]' '{"argv":[],"args":[]}' '{"argv":["a",""],"args":[]}' '{"a
   _eq "a malformed launch object is refused: $BADOUT" "$RC/$OUT" "1/"
 done
 "$FA" --context - resume-argv x <<<"$CTX_FAKE" >/dev/null 2>&1; _eq "a backend's exit 4 reaches the caller" "$?" 4
-GOOD='{"running":"","installed":"1","latest":"1","state":"current","action":"none","command":"","warnings":[]}'
+GOOD='{"running":"","installed":"1","latest":"1","state":"current","action":"none","command":"","running_drift":"unknown","warnings":[]}'
 for BADOUT in "$(jq -c '.state = "fine"' <<<"$GOOD")" "$(jq -c '.action = "panic"' <<<"$GOOD")" \
+              "$(jq -c '.running_drift = "sideways"' <<<"$GOOD")" "$(jq -c 'del(.running_drift)' <<<"$GOOD")" \
               "$(jq -c 'del(.latest)' <<<"$GOOD")" "$(jq -c '.warnings = "x"' <<<"$GOOD")" 'nope' ''; do
   OUT="$(FAKE_OUT="$BADOUT" "$FA" --context - freshness <<<"$CTX_FAKE" 2>/dev/null)"; RC=$?
   _eq "a malformed freshness object is refused: $BADOUT" "$RC/$OUT" "1/"
