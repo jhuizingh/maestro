@@ -792,6 +792,13 @@ the rest is shared:
 | sub-agent start / stop | | | `worker-start` / `worker-stop`, `worker_id` the agent's id |
 | session end | `ended` | | `session-end` |
 
+**The one thing the event hook prints.** On a prompt the person typed (not one the agent injected)
+to a worker session, when the task file's `decisions` holds any that are not `resolved`, the hook
+gives the session a short reminder: the task's unresolved decisions (ids, status, the question's
+start; five at most, then a count), and how to record an answer given in the pane and resolve it,
+or supersede it (asking-questions.md, "Answered in the pane"). Claude Code gets it as
+`UserPromptSubmit` `additionalContext`, kiro as the hook's stdout. Every other event prints nothing.
+
 Every event that touches the task also sets its `last_activity`, coalesced as above. Which context
 and task a session belongs to is worked out once, at session start, from its launch directory
 (`resolve-context.sh` and the identity carrier) and cached under `baton/hook/who/`. A session

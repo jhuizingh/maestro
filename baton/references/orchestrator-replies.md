@@ -49,6 +49,8 @@ hand: the verbs keep it.
 - One `decide` per question. Each has its own id, so several can be open on one task, and
   answering one never hides another.
 - Check `decisions` before asking again: an open question does not need posing twice.
+- A question that replaces one still open is posed with `--supersedes <old decision-id>`, which
+  resolves the old one as superseded; nothing you are no longer waiting on stays open.
 - When the user answers in the chat rather than through fermata, record it on that decision:
   `"$TRK" reply <task-id> <decision-id> --kind answer --by user --text "<the answer>"`.
 - A `DECISION (…)` note already on a task is the old form. Answer it with a note that names it by

@@ -200,7 +200,7 @@ flag on `update`.
 
 | verb | does |
 |---|---|
-| `decide <id> --question <q> [--option <o>]… [--rec <n\|text>] [--by <who>] [--id <did>]` | opens a decision on the task; prints **only the new decision id** (`d` + hex, e.g. `d4f2a91`). Adds `needs-decision`. `--rec` is an option number (refused if it names no option) or free text. `--id` exists for relay replay; a normal caller leaves it out. Exit 3 for an unknown task. |
+| `decide <id> --question <q> [--option <o>]… [--rec <n\|text>] [--by <who>] [--id <did>] [--supersedes <did>]…` | opens a decision on the task; prints **only the new decision id** (`d` + hex, e.g. `d4f2a91`). Adds `needs-decision`. `--rec` is an option number (refused if it names no option) or free text. `--id` exists for relay replay; a normal caller leaves it out. `--supersedes` names an earlier decision on the same task that this question replaces; each is resolved in the same call, after the new one is open, with outcome `superseded by <new id>` and `superseded_by` set. One already resolved is left as it is; one the task does not have is refused with exit 3 before anything is written. Exit 3 for an unknown task. |
 | `reply <id> <did> --kind answer\|question\|response\|reopen --text <t> [--by <who>] [--via <channel>]` | records input on one decision. `answer`: the user's answer (the decision becomes `answered`). `question`: the user asked something about it (it stays `open`, with a pending question). `response`: the orchestrator answering that question (clears the pending question; the decision is the user's again). `reopen`: sends an `answered` decision back to `open` because its answer did not address the question; the text says why, and the earlier answer stays in `replies`. A `reopen` on an `open` decision changes nothing and exits 0, so a re-run or relay replay is harmless. Exit 3 for an unknown decision; exit 1 for a resolved one. |
 | `resolve <id> <did> [--outcome <text>] [--by <who>]` | closes a decision: the orchestrator acted on it, or withdrew it. Idempotent. Resolving the task's last unresolved decision removes `needs-decision`. |
 | `decisions <id> [--all]` | array of **decision objects** (below), oldest first: the unresolved ones, or every one with `--all`. |
@@ -222,6 +222,10 @@ start of a line, a missing label, a hand-typed timestamp). Now:
   `frontend.sh reply`).
 - **Answered is not resolved.** `answered` means the user is done and the orchestrator has not
   acted yet, which a reader can show with its age so an answer nobody picked up becomes visible.
+- **A replacement question closes the one it replaces.** A session that moves on (the design
+  changed, so the old question no longer applies) poses the new one with `decide --supersedes
+  <old id>`. Before this existed the old one stayed `open` for good: one task showed six open
+  decisions, four of them already replaced, and every reader counted all six as waiting on the user.
 - **An answer that answers nothing can be taken back.** Any `reply --kind answer` makes a
   decision `answered`, even when the text was about something else (the user typed "open the
   kiosk in my browser" into a decision's reply box). `reply --kind reopen` returns it to `open`,
@@ -638,6 +642,8 @@ cleanup run. That normalization now happens once, here.
   "resolved_at": null,
   "resolved_by": null,
   "outcome": null,
+  "supersedes": [],
+  "superseded_by": null,
   "updated_at": "2026-11-23T14:30:05Z"
 }
 ```
@@ -648,7 +654,9 @@ reply is an answer; waiting on the orchestrator), `resolved`. It is decided by t
 to `open`. `answer` stays the latest answer given even then; `status` says whether it stands.
 `pending_question` is that question while no `response` has followed it. `recommendation` is the
 string given: a number names an option (1-based), anything else is free text. `by` and `via`
-are whatever the writer passed (`null` when nothing was).
+are whatever the writer passed (`null` when nothing was). `supersedes` lists the decisions this one
+replaced (`decide --supersedes`, `[]` when none); `superseded_by` is the decision that replaced
+this one, set only on one resolved that way.
 
 ### Edge object
 

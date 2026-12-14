@@ -150,7 +150,8 @@ fn home_message(name: &str, baton: &Path) -> String {
          numbered options with the recommendation marked, then `Reply with a number, or your own \
          answer.` In the same turn, pose it with `tracker.sh decide <task-id> --question … --option …` \
          (one per question, never a free-text DECISION note; format: {ask}), and \
-         `tracker.sh resolve` it once acted on. \
+         `tracker.sh resolve` it once acted on; a question that replaces one still open is posed \
+         with `--supersedes <old decision-id>`. \
          When you answer a `[fermata <task-id> <decision-id> question]` message, also record it with \
          `tracker.sh reply <task-id> <decision-id> --kind response`. \
          When you write to a task (note, state, decision, message to its worker), say so in its \
@@ -175,6 +176,9 @@ fn worker_message(agent: Agent, ctx: &str, leaf: &str, br: &str, baton: &Path) -
          `tracker.sh decide {leaf} --question … --option … --by session`. \
          A message `[fermata <task-id> <decision-id> answer] …` is the user's answer to that decision \
          (fermata has already recorded it): act on it, then `tracker.sh resolve` it. \
+         An answer typed in this pane is recorded by you: `tracker.sh reply <task-id> <decision-id> \
+         --kind answer --by user --text …`, then resolve it once acted on. A question that replaces \
+         one still open is posed with `--supersedes <old decision-id>`, which closes the old one. \
          One ending `question]` is a question about the decision: answer it, record your answer with \
          `tracker.sh reply <task-id> <decision-id> --kind response`, and leave the decision open. \
          Before ending a turn that waits on the user, declare it in that turn: \

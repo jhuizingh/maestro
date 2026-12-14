@@ -50,6 +50,12 @@ answer without visiting the pane. Do it in the same turn as the text, before you
   the same thing in both places. `--rec` is the recommended option's number.
 - One `decide` per question. Check `"$TRK" decisions <task-id>` first: an open question does not need
   posing twice.
+- **A question that replaces an earlier one closes it.** When the work moves on and a new question
+  takes the place of one still open (the design changed, the old options no longer apply), pose
+  the new one with `--supersedes <old decision id>` (repeat it for several). The old one is resolved
+  as `superseded by <new id>` in the same call. A question that no longer matters and has no
+  replacement is resolved with an outcome that says why. Never leave one open that you are not
+  waiting on: every reader counts it as the user's.
 - A question that is about no task (the home session asking how to file a new one, say) has nothing
   to queue on. Ask it in plain text alone.
 - A backend without the decision verbs (`capabilities.decisions` is not `true`, exit 4) gets the
@@ -105,8 +111,18 @@ Once you have acted on the answer, close the decision:
 and move the declared state on (`working`, or whatever the task now waits on): leaving
 `waiting-on-me` behind after the answer is in tells every reader the user still owes something.
 
+### Answered in the pane
+
 If the answer came in the pane rather than through fermata, record it first, so the task carries
-it: `"$TRK" reply <task-id> <decision-id> --kind answer --by user --text "<the answer>"`.
+it: `"$TRK" reply <task-id> <decision-id> --kind answer --by user --text "<the answer>"`, and then
+resolve it as above once you have acted. This is the case that gets missed: an answer typed in the
+pane reaches the session, but nothing reaches the tracker unless the session writes it, so the
+decision stays `open` and every reader shows it as still waiting on the user.
+
+So a worker is reminded. With every prompt the user types into a task's session, baton's hook
+(`baton-hook <agent> event`) lists the task's unresolved decisions, with their ids, when it has any,
+and asks the session to record and resolve the ones that prompt answers. A message that answers
+none of them needs nothing; the reminder costs one short block of context.
 
 If an `answer` does not address the question at all (text meant for something else, typed into
 the decision), do not resolve it: the question still stands. Send it back to the user with

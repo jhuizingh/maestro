@@ -1,6 +1,8 @@
 //! `baton-hook <agent> event`: what a session is doing, written to the state directory
 //! (baton/references/state.md). This is fermata's `hook.rs` session handling moved into baton,
-//! on neutral events, so every agent writes one format. It prints nothing and never blocks.
+//! on neutral events, so every agent writes one format. It never blocks. It prints nothing except
+//! on a person's prompt to a worker whose task has unresolved decisions: then it reminds the
+//! session to record and close the ones the prompt answers ([`decisions_note`]).
 //!
 //! The session file gets every change; the task file (for a worker) gets the hook-owned fields
 //! and `last_activity`; only the event kinds in the contract become log lines.
@@ -36,8 +38,72 @@ pub fn run(hook: &Hook) -> Outcome {
         ) {
             refresh_if_stale(&hook.baton, &store, &who);
         }
+        if let Ev::Prompt { text } = &d.ev
+            && let Some(note) = decisions_note(&store, &who, text)
+        {
+            return hook.agent.prompt_context(&note);
+        }
     }
     Outcome::Allow
+}
+
+/// How many unresolved decisions the prompt-time reminder lists by name.
+const NOTE_LISTS: usize = 5;
+
+/// The reminder given with a person's prompt to a worker session whose task has unresolved
+/// decisions, or `None`. A decision closes only through `tracker.sh resolve`; a user who answers
+/// in the pane, or a session that moves on and asks a newer question, otherwise leaves it open for
+/// good, and every reader counts it as waiting on the user (baton/references/asking-questions.md,
+/// "Answered in the pane"). The prompt is the moment the answer arrives, so the reminder is given
+/// then, with the ids the session needs. Read from the task file, which `tracker.sh` writes
+/// through on every decision verb, so a session's own `decide` and `resolve` show at once.
+pub fn decisions_note(store: &Store, who: &Who, prompt: &str) -> Option<String> {
+    if who.role != "worker" || injected(prompt) {
+        return None;
+    }
+    let leaf = who.leaf.as_deref()?;
+    let task: baton_state::Task = read::snapshot(&store.task_path(leaf)).ok()?;
+    let open: Vec<_> = task
+        .decisions?
+        .items
+        .into_iter()
+        .filter(|d| d.status != "resolved")
+        .collect();
+    if open.is_empty() {
+        return None;
+    }
+    let mut lines = vec![format!(
+        "baton: {leaf} has {} unresolved decision(s) in the tracker:",
+        open.len()
+    )];
+    for d in open.iter().take(NOTE_LISTS) {
+        let q = gist(&d.question, 100);
+        lines.push(format!("- {} ({}): {q}", d.id, d.status));
+    }
+    if open.len() > NOTE_LISTS {
+        lines.push(format!(
+            "- and {} more (tracker.sh decisions {leaf})",
+            open.len() - NOTE_LISTS
+        ));
+    }
+    lines.push(format!(
+        "If this message answers one, record it unless it came framed `[fermata {leaf} <id> answer]` \
+         (`tracker.sh reply {leaf} <id> --kind answer --by user --text \"…\"`), and once you have \
+         acted on it, `tracker.sh resolve {leaf} <id> --outcome \"…\"`. When a newer question \
+         replaces one, pose it with `decide … --supersedes <id>`; one that no longer matters, \
+         resolve with an outcome that says why."
+    ));
+    Some(lines.join("\n"))
+}
+
+/// `text` on one line, cut to `max` characters with an ellipsis.
+fn gist(text: &str, max: usize) -> String {
+    let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= max {
+        return one;
+    }
+    let cut: String = one.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", cut.trim_end())
 }
 
 /// How old the context's tracker parts may get before a session's hook asks for a refresh.
@@ -1430,6 +1496,77 @@ mod tests {
             .collect();
         assert_eq!(ends.len(), 2);
         assert_eq!(ends[0].session_id.as_deref(), Some("s1"));
+    }
+
+    fn with_decisions(w: &World, decisions: Value) {
+        let s = w.store("jbh");
+        let at = s.now();
+        let d = baton_state::observed::Decision::observe(&decisions, &at).unwrap();
+        s.update_task("jbh-1", true, move |t| t.decisions = Some(d))
+            .unwrap();
+    }
+
+    fn decision(id: &str, status: &str, q: &str) -> Value {
+        json!({"id": id, "question": q, "options": [], "status": status, "replies": []})
+    }
+
+    #[test]
+    fn a_prompt_to_a_worker_lists_its_unresolved_decisions() {
+        let w = world("dnote");
+        let who = worker();
+        let s = w.store("jbh");
+        assert_eq!(decisions_note(&s, &who, "hi"), None, "no task file");
+        with_decisions(
+            &w,
+            json!([
+                decision("d0000001", "resolved", "Old one?"),
+                decision("d0000002", "open", "Which  way\nshould it swing?"),
+                decision("d0000003", "answered", "Merge now?"),
+            ]),
+        );
+        let n = decisions_note(&s, &who, "swing left").unwrap();
+        assert!(
+            n.starts_with("baton: jbh-1 has 2 unresolved decision(s)"),
+            "{n}"
+        );
+        assert!(
+            n.contains("- d0000002 (open): Which way should it swing?"),
+            "{n}"
+        );
+        assert!(n.contains("- d0000003 (answered): Merge now?"), "{n}");
+        assert!(!n.contains("d0000001"), "resolved ones are left out: {n}");
+        assert!(n.contains("--supersedes <id>"), "{n}");
+        assert!(n.contains("tracker.sh resolve jbh-1 <id>"), "{n}");
+
+        assert_eq!(decisions_note(&s, &home(), "hi"), None, "home sessions");
+        assert_eq!(
+            decisions_note(&s, &who, "<task-notification>x"),
+            None,
+            "injected prompts"
+        );
+    }
+
+    #[test]
+    fn the_note_lists_five_and_counts_the_rest() {
+        let w = world("dnote5");
+        let all: Vec<Value> = (0..7)
+            .map(|i| decision(&format!("d000000{i}"), "open", &"q".repeat(300)))
+            .collect();
+        with_decisions(&w, Value::Array(all));
+        let n = decisions_note(&w.store("jbh"), &worker(), "x").unwrap();
+        assert!(n.contains("d0000004") && !n.contains("d0000005"), "{n}");
+        assert!(
+            n.contains("- and 2 more (tracker.sh decisions jbh-1)"),
+            "{n}"
+        );
+        assert!(n.lines().nth(1).unwrap().ends_with('…'), "{n}");
+    }
+
+    #[test]
+    fn no_note_when_every_decision_is_resolved() {
+        let w = world("dnote0");
+        with_decisions(&w, json!([decision("d0000001", "resolved", "Done?")]));
+        assert_eq!(decisions_note(&w.store("jbh"), &worker(), "x"), None);
     }
 
     #[test]

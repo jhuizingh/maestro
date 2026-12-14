@@ -361,6 +361,10 @@ _has "duplicate op ids are refused"       "$(printf '%s\n%s\n' "$(OP claim '["x-
 _has "a handle defined twice is refused"  "$(printf '%s\n%s\n' "$(OP create '["A"]' | jq -c '.handle="relay:1"')" "$(OP create '["B"]' | jq -c '.id="s/2" | .handle="relay:1"')" | _err)" "defined twice"
 _eq  "decide with repeated --option is valid" \
      "$(OP decide '["x-1","--question","Q?","--option","a","--option","b","--rec","1","--id","d1234567"]' | _valid)" 0
+_eq  "decide with repeated --supersedes is valid" \
+     "$(OP decide '["x-1","--question","Q?","--id","d1234567","--supersedes","d7654321","--supersedes","d1111111"]' | _valid)" 0
+_has "a malformed --supersedes id is refused" \
+     "$(OP decide '["x-1","--question","Q?","--id","d1234567","--supersedes","D-1"]' | _err)" "not a valid did"
 _has "decide without --id is refused (the cloud mints one)" "$(OP decide '["x-1","--question","Q?"]' | _err)" "--id is required"
 _has "a malformed decision id is refused" "$(OP reply '["x-1","D-1","--kind","answer","--text","t"]' | _err)" "not a valid did"
 _has "an unknown reply kind is refused"   "$(OP reply '["x-1","d1234567","--kind","maybe","--text","t"]' | _err)" "not a valid rkind"
