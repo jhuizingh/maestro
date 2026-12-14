@@ -62,6 +62,7 @@ Options accepted before the verb:
 | `--context <file\|->` | pre-resolved context JSON (`-` reads stdin). Default: run `resolve-context.sh`. Pass this when you already have `$CTX` — it saves a resolver call per verb. |
 | `--tracker <dir>` | override the tracker location (`task_tracking.dir`). |
 | `--type <name>` | override the backend. Only `baton:configure` needs this, to set a tracker up before any context exists. |
+| `--fresh` | read verbs only: ask the backend rather than the read cache, and refresh the cache with the answer ("Keeping the store fast", below). For a caller that must see a write made around the seam (`bd` by hand). |
 
 `tracker.sh` exports `BATON_TRACKER_DIR` (the resolved, `~`-expanded `task_tracking.dir`) into
 the backend, and the beads backend turns that into `BEADS_DIR` on every invocation. It also
@@ -309,8 +310,49 @@ server-mode store has no embedded journal and is never due here. `health` report
 speed: a `speed` check times a one-row read and warns over 1.5 s, naming the journal size and the
 last upkeep.
 
-What upkeep cannot fix is sessions queueing on one embedded-Dolt lock when many read at once; a
-read cache in the seam is the chosen design for that (jbh-j8az).
+**Many readers at once.** What upkeep cannot fix is sessions queueing on one store: an embedded
+store admits one process at a time, so with ~11 sessions (fermata refreshes, every session's hooks,
+status, resume) each read waited behind the others; one `get` took 20 s at 3% CPU. Reads far
+outnumber writes, and every write on a machine goes through `tracker.sh`, so the dispatcher
+answers read verbs from a **read cache** it invalidates itself (jbh-j8az). It is in the seam, so
+every backend gets it and implements nothing for it.
+
+- **What.** `get`, `get-many`, `list`, `ready`, `children`, `deps`, `label-list`, `decisions` and
+  `list-branches`: the answer's stdout, stderr and exit status, kept only for exit 0 or 3 (found,
+  or definitely not found). `whoami` reads the environment, not the store, and is never cached.
+- **Where.** `${XDG_CACHE_HOME:-~/.cache}/baton/tracker/<type>-<dir>/`, per tracker and per
+  machine, `<dir>` being the tracker's physical path (two spellings of one tracker share a cache).
+  No cache for a tracker directory that does not exist. It is a cache, not state: deleting it at any time is safe. A new tracker's directory
+  drops those of trackers that no longer exist. Not the state directory, whose task records are
+  the active tasks only, with text capped at 16 KiB: an answer served here must be byte for byte
+  what the backend said.
+- **Invalidation.** A generation token, replaced after every write verb, `sync`, `init` and
+  `bootstrap` (whether the write succeeded or not, and whatever the cache setting of the process
+  that made it). An entry is served only under the generation it was read in, and a read takes the
+  token before it asks the backend, so a read that overlapped a write is never served after it.
+  Other machines' writes reach this one only through `sync` (a pull), so they invalidate too.
+- **Freshness bound.** An entry is also served only while younger than
+  `BATON_TRACKER_CACHE_TTL` seconds (default 60). That bounds what the generation cannot see: a
+  write made around the seam (`bd` by hand, `baton:beads`), and answers that move with the clock
+  (beads' `ready` hides a deferred task until its date). A backend stamp of the store was measured
+  and rejected: on beads a plain `bd show` rewrites the Dolt manifest and grows the journal, so no
+  file under the store stays still across a read.
+- **Single flight.** Concurrent misses on one key wait for the first reader's answer instead of
+  each queueing on the store. A dead reader's lock is taken over; a waiter gives up after
+  `BATON_TRACKER_CACHE_WAIT` seconds (default 120) and reads the backend itself.
+- **Bypass.** `--fresh` reads the backend and refreshes the entry. `BATON_TRACKER_CACHE=off` reads
+  the backend and leaves the cache alone (tests that edit a stub tracker around the seam).
+
+Measured on this machine's jbh tracker (bd 1.3.1, store kept up by upkeep), eight parallel calls:
+
+| | cache off | cold (just after a write) | warm |
+|---|---|---|---|
+| `get` of one task | 2.0 s wall, each call 0.6–1.9 s | 0.47 s (one bd process, the rest wait for it) | 0.12 s wall, each 0.07 s |
+| `list --status active` (700 KB) | 3.0 s wall, each 0.8–3.0 s | 0.58 s | 0.12 s wall, each 0.07 s |
+| `get` of eight different tasks | 2.3 s | 2.2 s (eight misses still queue) | 0.08 s |
+
+A hit runs no backend process at all, so beads' version guard, which exists to stop a too-new bd
+from migrating the store, has nothing to guard there.
 
 ### beads: which `bd`, and which version
 
@@ -880,7 +922,7 @@ older baton (or a hand inspection with `bd label list`) working.
 | `baton:requests` | through `home-requests.sh`: `get`, `list`, `list-branches`, `note`, `label-remove`, `close`, `update-branch`, `record-branch`, `claim`; then `tracker-sync.sh push` |
 | `baton:configure` | `init`, `bootstrap`; then `tracker-sync.sh push` |
 | `baton:doctor` | `capabilities`, `health`; `install-tool` only on the user's yes |
-| `scripts/tracker.sh` itself | `upkeep --if-due --settle`, detached, after a successful write verb or `sync` |
+| `scripts/tracker.sh` itself | `upkeep --if-due --settle`, detached, after a successful write verb or `sync`; answers read verbs from its read cache ("Keeping the store fast") |
 | `scripts/state.sh refresh` (after `tracker-sync.sh pull`, each sweep, a stale session hook, a frontend's refresh) | `list --status active`, `whoami`, `get`, `decisions --all`, `list-branches` (read-only: never `sync` or any write; it writes only the state directory). It also runs `pr-review.sh rank` over the `pr-review` tasks |
 | `baton-hook session-start` | `get` |
 | `scripts/frontend.sh` (`frontend.md`) | through `state.sh refresh` for `refresh`; `reply` (input on a decision) or `note` (any other input) only when the user sends input; `decide --id … --by session` and `resolve` for a question a task session asks in its own pane (`AskUserQuestion`), so one open there is a decision here too, resolved when the session moves past it |

@@ -721,7 +721,10 @@ change-get`) for each change request, and `Whoami::from_whoami`; `Store::update_
 `context.json`, and `Store::drop_inactive` deletes the task files that stopped being active.
 
 **Refresh.** `scripts/state.sh refresh` is the tracker owner's rebuild, and how writes made on
-other machines and by other tools reach this machine's files. It reads through the seams only
+other machines and by other tools reach this machine's files. (Its tracker reads go through
+`tracker.sh`'s read cache: another machine's writes arrive with the pull that invalidates it, and a
+write made around the seam shows within the cache's freshness bound, 60 s by default; see
+"Keeping the store fast" in [tracker.md](./tracker.md).) It reads through the seams only
 (`tracker.sh list --status active`, `whoami`, then one `get-many --with decisions,branches` for
 every task to refresh, giving each its `get`, `decisions --all` and `list-branches` in a single
 tracker read — on beads one bd process for the whole context rather than up to six per task, each

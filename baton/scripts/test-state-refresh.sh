@@ -28,6 +28,9 @@ _has() { case "$2" in *"$3"*) _ok "$1" ;; *) _bad "$1" "'$2' does not contain '$
 
 unset CLAUDE_CODE_REMOTE BATON_TRACKER_RELAY BATON_RELAY_SESSION BEADS_DIR BATON_STATE_REFRESH BATON_CONTEXT
 export XDG_STATE_HOME="$TMP/state"
+# The stub tracker below is edited around the seam between refreshes, which the read cache (rightly)
+# does not see for its TTL. Not what these tests are about; tracker.sh's own tests cover the cache.
+export XDG_CACHE_HOME="$TMP/cache" BATON_TRACKER_CACHE=off
 
 # A plugin tree: scripts/, hooks/run, and the plugin.json baton-hook reads its version from.
 P="$TMP/baton"; S="$P/scripts"; mkdir -p "$S/tracker" "$S/forge" "$P/hooks" "$P/.claude-plugin"
