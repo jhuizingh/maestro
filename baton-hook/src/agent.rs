@@ -112,6 +112,19 @@ impl Agent {
         }
     }
 
+    /// Text for the model with a prompt the person just sent: Claude Code takes JSON, kiro adds a
+    /// `UserPromptSubmit` hook's stdout to the context.
+    pub fn prompt_context(self, msg: &str) -> Outcome {
+        match self {
+            Agent::ClaudeCode => Outcome::Say(
+                serde_json::json!({"hookSpecificOutput": {
+                    "hookEventName": "UserPromptSubmit", "additionalContext": msg}})
+                .to_string(),
+            ),
+            Agent::Kiro => Outcome::Say(msg.to_string()),
+        }
+    }
+
     /// A message for the user that must not block anything.
     pub fn notice(self, sub: &str, msg: &str) -> Outcome {
         match (self, sub) {

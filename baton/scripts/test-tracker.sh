@@ -1010,6 +1010,34 @@ _eq  "decide on an unknown task exits 3" "$RC" "3"
 _t decide task-dec --question "given id" --id d1234567 >/dev/null
 OUT="$(_t decide task-dec --question "again" --id d1234567 2>&1)"; RC=$?
 _eq  "an --id that already exists is refused" "$RC" "1"
+# A replacement question closes the one it replaces, in the same call (jbh-1qrz: a session that
+# moved on to a newer question left the older one open, and every reader counted both).
+_mkissue task-sup in_progress
+S1="$(_t decide task-sup --question "Swing left or right?" --option left --option right --by session)"
+S2="$(_t decide task-sup --question "Which hinge?" --option pin --option clip --by session)"
+S3="$(_t decide task-sup --question "Swing which way, now that it is on edge?" --option up --option down \
+        --supersedes "$S1" --supersedes "$S2" --by session)"
+_eq "decide --supersedes prints only the new id" "$([[ "$S3" =~ ^d[0-9a-f]{6,12}$ ]] && echo ok)" "ok"
+_eq "…leaves only the new decision unresolved" "$(_t decisions task-sup | jq -r 'map(.id)|join(",")')" "$S3"
+_eq "…resolves each old one as superseded by it" \
+    "$(_t decisions task-sup --all | jq -r --arg n "$S3" '[.[] | select(.superseded_by == $n) | "\(.status)|\(.outcome)|\(.resolved_by)"] | unique | join(";")')" \
+    "resolved|superseded by $S3|session"
+_eq "…and the new one names what it replaces" \
+    "$(_t decisions task-sup | jq -r '.[0].supersedes | sort | join(",")')" "$(printf '%s\n' "$S1" "$S2" | sort | paste -sd, -)"
+_eq "a decision that supersedes nothing says so as an empty list" \
+    "$(_t decisions task-sup --all | jq -r --arg d "$S1" '.[]|select(.id==$d)|"\(.supersedes|length)|\(.superseded_by == null)"')" "0|false"
+_has "needs-decision stays: the replacement is open" "$(_labels task-sup)" "needs-decision"
+S4="$(_t decide task-sup --question "Again?" --supersedes "$S1" --supersedes "$S3")"
+_eq "superseding an already-resolved one leaves its outcome alone" \
+    "$(_t decisions task-sup --all | jq -r --arg d "$S1" '.[]|select(.id==$d)|.superseded_by')" "$S3"
+_eq "…and still closes the open one" "$(_t decisions task-sup | jq -r 'map(.id)|join(",")')" "$S4"
+N="$(_t decisions task-sup --all | jq length)"
+OUT="$(_t decide task-sup --question "Typo?" --supersedes d0000000 2>&1)"; RC=$?
+_eq  "superseding an unknown decision exits 3" "$RC" "3"
+_eq  "…and writes nothing" "$(_t decisions task-sup --all | jq length)" "$N"
+OUT="$(_t decide task-sup --question "Bad?" --supersedes nope 2>&1)"; RC=$?
+_eq  "a --supersedes that is not a decision id is refused" "$RC" "1"
+
 _eq "a decide flag with no value fails rather than hanging" \
     "$(STUB_DB="$STUBDB" PATH="$STUBBIN:$PATH" _rc bash "$TRACKER" --type beads --tracker "$TMP/tracker-dir" decide task-dec --question)" "1"
 _eq "…and a reply flag" \

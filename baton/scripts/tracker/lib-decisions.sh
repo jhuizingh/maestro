@@ -18,10 +18,16 @@
 # (comment streams are append-only in practice everywhere). Three events, one JSON line each:
 #
 #   {"baton":"decision","v":1,"decision":"d4f2a91","event":"open",
-#    "question":"…","options":["…","…"],"recommendation":"2","by":"…","recorded":"…"}
+#    "question":"…","options":["…","…"],"recommendation":"2","by":"…",
+#    "supersedes":["d17c0de"],"recorded":"…"}
 #   {"baton":"decision","v":1,"decision":"d4f2a91","event":"reply",
 #    "kind":"answer|question|response|reopen","text":"…","by":"…","via":"…","recorded":"…"}
-#   {"baton":"decision","v":1,"decision":"d4f2a91","event":"resolve","outcome":"…","by":"…","recorded":"…"}
+#   {"baton":"decision","v":1,"decision":"d4f2a91","event":"resolve","outcome":"…","by":"…",
+#    "superseded_by":"d9e8f7a","recorded":"…"}
+#
+# `supersedes` (optional) names the decisions a new question replaces; `decide` resolves each of
+# them in the same call with a resolve event carrying `superseded_by`. Both are optional, so a
+# stream written before they existed folds as it always did.
 #
 # `"baton":"decision"` is the discriminator. Anything else in the stream — prose, branch-registry
 # entries — is skipped silently, exactly as the registry skips decisions.
@@ -98,6 +104,8 @@ _dec_fold() {
             resolved_at: (if $r != null then $r._at else null end),
             resolved_by: (if $r != null then ($r.by // null) else null end),
             outcome: (if $r != null then ($r.outcome // null) else null end),
+            supersedes: ($o.supersedes // []),
+            superseded_by: (if $r != null then ($r.superseded_by // null) else null end),
             updated_at: ($g[-1]._at) }
       )
     | sort_by(.asked_at)
@@ -129,10 +137,14 @@ _dec_append() {
 # and supplies _label_add/_label_remove for the needs-decision bookkeeping.
 
 # decide <task> --question <q> [--option <o>]... [--rec <n|text>] [--by <who>] [--id <did>]
-# Prints the decision id.
+#        [--supersedes <did>]...
+# Prints the decision id. Each --supersedes names an earlier decision on the same task that this
+# question replaces: it is resolved here, after the new one is open, with outcome
+# "superseded by <new id>". An unknown one is refused before anything is written (exit 3); one
+# already resolved is left as it is, so a relay replay or a re-run is harmless.
 _dec_decide() {
   local tid="$1"; shift
-  local q="" rec="" by="" did="" opts=()
+  local q="" rec="" by="" did="" opts=() sups=()
   while [ $# -gt 0 ]; do
     case "$1" in
       --question) q="${2:-}";   shift 2 || _reg_die "option '$1' needs a value" ;;
@@ -140,6 +152,7 @@ _dec_decide() {
       --rec)      rec="${2:-}"; shift 2 || _reg_die "option '$1' needs a value" ;;
       --by)       by="${2:-}";  shift 2 || _reg_die "option '$1' needs a value" ;;
       --id)       did="${2:-}"; shift 2 || _reg_die "option '$1' needs a value" ;;
+      --supersedes) sups+=("${2:-}"); shift 2 || _reg_die "option '$1' needs a value" ;;
       *) _reg_die "decide: unknown option '$1'" ;;
     esac
   done
@@ -151,8 +164,15 @@ _dec_decide() {
     [ "$rec" -ge 1 ] && [ "$rec" -le "${#opts[@]}" ] \
       || _reg_die "decide: --rec $rec names no option (there are ${#opts[@]})"
   fi
-  local existing
+  local existing s
   existing="$(_reg_comments_json "$tid" | _dec_fold)" || existing="[]"
+  # Every superseded decision must exist on this task before anything is written: a typo is an
+  # error, never a new question left beside the one it meant to replace.
+  for s in ${sups[@]+"${sups[@]}"}; do
+    _dec_valid_id "$s" || _reg_die "decide: --supersedes '$s' is not a decision id"
+    jq -e --arg d "$s" 'any(.[]; .id == $d)' >/dev/null <<<"$existing" \
+      || { echo "tracker[$BATON_TRACKER_TYPE]: decide: no decision $s on $tid to supersede" >&2; exit 3; }
+  done
   if [ -n "$did" ]; then
     _dec_valid_id "$did" || _reg_die "decide: --id must look like d + 6-12 hex digits, got '$did'"
     jq -e --arg d "$did" 'any(.[]; .id == $d)' >/dev/null <<<"$existing" \
@@ -166,11 +186,23 @@ _dec_decide() {
     done
   fi
   local ev
-  ev="$(jq -cn --arg d "$did" --arg q "$q" --arg rec "$rec" --arg by "$by" \
+  local supj
+  supj="$(jq -cn '$ARGS.positional | unique' --args ${sups[@]+"${sups[@]}"})"
+  ev="$(jq -cn --arg d "$did" --arg q "$q" --arg rec "$rec" --arg by "$by" --argjson sup "$supj" \
         --args '{decision:$d, event:"open", question:$q, options:$ARGS.positional}
                 + (if $rec != "" then {recommendation:$rec} else {} end)
-                + (if $by != "" then {by:$by} else {} end)' ${opts[@]+"${opts[@]}"})"
+                + (if $by != "" then {by:$by} else {} end)
+                + (if ($sup | length) > 0 then {supersedes:$sup} else {} end)' ${opts[@]+"${opts[@]}"})"
   _dec_append "$tid" "$ev"
+  # Close what it replaces. After the open, so a failure part-way leaves the new question up and
+  # the old one merely still open — never the old one closed with nothing in its place.
+  for s in $(jq -r '.[]' <<<"$supj"); do
+    [ "$(jq -r --arg d "$s" '.[] | select(.id == $d) | .status' <<<"$existing")" != resolved ] || continue
+    _dec_append "$tid" "$(jq -cn --arg d "$s" --arg n "$did" --arg by "$by" \
+      '{decision:$d, event:"resolve", outcome:"superseded by \($n)", superseded_by:$n}
+       + (if $by != "" then {by:$by} else {} end)')" \
+      || echo "tracker[$BATON_TRACKER_TYPE]: WARNING decision $did recorded, but $s could not be resolved as superseded" >&2
+  done
   # Bookkeeping: needs-decision is the index readers gate on, so it is set by the verb and never
   # left to a caller to remember. A failure here is reported but does not undo the decision.
   _label_add "$tid" needs-decision \
