@@ -258,12 +258,37 @@ session's own time.
 |---|---|
 | `capabilities` | object: `{type, verbs:[…], update_fields:[…], registry:true\|false, decisions:true\|false, tools:[…]}`. `baton:doctor` reads `tools`; a caller can check `verbs` before using an optional one, and `update_fields` before relying on `update --title`/`--description`. `tools` names what *this context* runs — beads lists the configured `bd_bin`, not a hardcoded `bd`. |
 | `health` | object `{type, tool, version, pinned, ok, checks:[{name, status, detail}]}`: is the backend's tool installed, the right version, and able to read this tracker? `status` is `ok`, `warn`, `fail` or `skip`; `ok` is false when any check fails. **Always exits 0** with a verdict — a check that cannot run is its own `skip` or `fail`, never a failed verb — and must answer when the tool is missing. Exit 4 when the backend has nothing to check. `baton:doctor` prints it. |
+| `upkeep [--check\|--if-due\|--force]` | keeps the store fast to open. `--check`: object `{due, reason, journal_bytes, threshold_bytes, last_run}`, without running the backend's tool. Default (`--if-due`): does the upkeep when due and prints `{ran, reason, detail}`; `ran: false` (exit 0) when not due or another run holds this tracker's lock. `--force` runs it whatever the check says. Exit 1 when the upkeep itself failed. **Must never delete a task or rewrite history** (the tracker is shared). `tracker.sh` kicks `--if-due` in the background after every successful write and `sync`, so a caller never calls it; see "Keeping the store fast" below. Exit 4 when the backend has nothing to keep up. |
 | `install-tool [--version <v>] [--dest <dir>]` | installs the backend's tool at the context's pinned version (or `--version`). Verified before anything is replaced; prints one line naming what it installed. Exit 1 on any failure, with nothing installed. Exit 4 when the backend has no installer. Only `baton:doctor` calls it, and only after the user says yes. |
 | `sync [--pull\|--push]` | best-effort tracker sync. Exit 4 when the backend has nothing to sync. Never forces. Callers reach it through `scripts/tracker-sync.sh` (below), not directly. |
 | `sync-status` | object `{remote, url, branch, ref, ahead, behind}`: commits on the local branch not on the remote-tracking ref, and the reverse, **as of the last pull or push** — no network. Fails (exit 1, reason on stderr) when it cannot count, e.g. the ref does not exist yet; that must never read as "in sync". Exit 4 when the backend has nothing to sync. |
 | `remote` | object `{configured, remote}` naming the sync remote, live — never a config comment. |
 | `init <dir>` | create a brand-new tracker. Destructive-by-omission: only for a tracker that exists nowhere yet. |
 | `bootstrap <dir>` | non-destructively connect to a tracker that may already exist. **This is the one to use** for a fresh clone or worktree. |
+
+### Keeping the store fast
+
+A store can get slower to open with every write. beads' embedded Dolt does: every write and pull
+appends to a chunk journal, and every bd process replays it on open, so a bare `bd show` cost
+1.6 s after four busy days and 0.25 s after `bd gc --full` folded the journal into table files
+(jbh-nnz4: same history, same head, 6 MB freed of 330). A weekly timer cannot keep up with that,
+and one context's own script is no help to the others, so it is a seam verb, `upkeep`, and
+`tracker.sh` triggers it where the cost comes from: after each successful write verb and `sync`,
+it starts `upkeep --if-due` **detached** (every descriptor redirected, so a caller's `$(…)` never
+waits on it). When nothing is due that costs a `stat` and no backend tool. A run that did
+something, or failed, is appended to `$XDG_STATE_HOME/baton/upkeep/upkeep.log`.
+`BATON_TRACKER_UPKEEP=off` turns the kick off (tests that are not about it).
+
+beads: due when the journals of `<dir>/embeddeddolt/*/.dolt/noms/` total more than
+`task_tracking.upkeep_journal_mb` (default 2, about +0.25 s per bd call at worst; one write adds
+~78 KiB), and never twice within 15 minutes (`BATON_UPKEEP_MIN_INTERVAL`, seconds). `0` turns the
+automatic run off. It runs `bd gc --skip-decay --full --force`: never decay (which deletes closed
+issues), and bd 1.3.1's compact phase only counts commits. **Never `bd compact` or `bd flatten`**,
+which rewrite history every other writer shares. The stamp and a single-flight lock live in
+`$XDG_STATE_HOME/baton/upkeep/`, per tracker and per machine, never in the tracker's git dir. A
+server-mode store has no embedded journal and is never due here. `health` reports the store's
+speed: a `speed` check times a one-row read and warns over 1.5 s, naming the journal size and the
+last upkeep.
 
 ### beads: which `bd`, and which version
 
@@ -829,6 +854,7 @@ older baton (or a hand inspection with `bd label list`) working.
 | `baton:requests` | through `home-requests.sh`: `get`, `list`, `list-branches`, `note`, `label-remove`, `close`, `update-branch`, `record-branch`, `claim`; then `tracker-sync.sh push` |
 | `baton:configure` | `init`, `bootstrap`; then `tracker-sync.sh push` |
 | `baton:doctor` | `capabilities`, `health`; `install-tool` only on the user's yes |
+| `scripts/tracker.sh` itself | `upkeep --if-due`, detached, after a successful write verb or `sync` |
 | `scripts/state.sh refresh` (after `tracker-sync.sh pull`, each sweep, a stale session hook, a frontend's refresh) | `list --status active`, `whoami`, `get`, `decisions --all`, `list-branches` (read-only: never `sync` or any write; it writes only the state directory). It also runs `pr-review.sh rank` over the `pr-review` tasks |
 | `baton-hook session-start` | `get` |
 | `scripts/frontend.sh` (`frontend.md`) | through `state.sh refresh` for `refresh`; `reply` (input on a decision) or `note` (any other input) only when the user sends input; `decide --id … --by session` and `resolve` for a question a task session asks in its own pane (`AskUserQuestion`), so one open there is a decision here too, resolved when the session moves past it |

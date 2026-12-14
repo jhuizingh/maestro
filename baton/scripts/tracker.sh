@@ -191,12 +191,31 @@ _write_through() { # $1 = verb, $2 = the verb's output, then the verb's args
   return 0
 }
 
+# STORE UPKEEP, KICKED AFTER WRITES (jbh-nnz4). Writes and pulls are what make a store slow to
+# open (beads: the embedded-Dolt journal every bd process replays), so they are what triggers
+# `upkeep --if-due`: detached, every descriptor redirected so no caller's `$(...)` waits on it,
+# and cheap when not due (a stat, no backend tool). A backend without the verb exits 4 and
+# nothing happens. Each run that did something, or failed, is appended to the upkeep log.
+# BATON_TRACKER_UPKEEP=off disables the kick (tests that are not about it).
+_upkeep_kick() {
+  [ "${BATON_TRACKER_UPKEEP:-}" = off ] && return 0
+  local log="${XDG_STATE_HOME:-$HOME/.local/state}/baton/upkeep/upkeep.log"
+  (
+    out="$(bash "$BACKEND" upkeep --if-due 2>&1)"; rc=$?
+    case "$rc:$out" in 0:*'"ran": false'*|4:*) exit 0 ;; esac
+    mkdir -p "${log%/*}" 2>/dev/null || exit 0
+    printf '%s %s rc=%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TRACKER_DIR" "$rc" \
+      "$(printf '%s' "$out" | tr '\n' ' ')" >>"$log" 2>/dev/null
+  ) </dev/null >/dev/null 2>&1 &
+  return 0
+}
+
 # Runs a write verb, then writes it through. Output and exit status are the verb's own.
 _write() { # $1 = verb, then its args
   local verb="$1" out rc; shift
   out="$(bash "$BACKEND" "$verb" "$@")"; rc=$?
   [ -n "$out" ] && printf '%s\n' "$out"
-  [ "$rc" -eq 0 ] && _write_through "$verb" "$out" "$@"
+  [ "$rc" -eq 0 ] && { _write_through "$verb" "$out" "$@"; _upkeep_kick; }
   return "$rc"
 }
 
@@ -233,6 +252,7 @@ case "$WRITE_VERBS" in
       [ -n "$OUT" ] && printf '%s\n' "$OUT"
       if [ "$RC" -eq 0 ]; then
         _write_through "$VERB" "$OUT" ${ARGS[@]+"${ARGS[@]}"}
+        _upkeep_kick
         "$RELAY" record --tracker "$TRACKER_DIR" --result "$OUT" -- "$VERB" ${ARGS[@]+"${ARGS[@]}"} \
           || echo "tracker: WARNING this $VERB was applied locally but NOT relayed — it will be lost when this session ends" >&2
       fi
@@ -285,6 +305,13 @@ if [ "$1" = get-many ]; then
   done)" || exit 1
   jq -cs . <<<"$RES"
   exit $?
+fi
+
+# A sync moves the store (a pull merges the remote's commits in), so it kicks upkeep too.
+if [ "$1" = sync ]; then
+  bash "$BACKEND" "$@"; RC=$?
+  [ "$RC" -eq 0 ] && _upkeep_kick
+  exit "$RC"
 fi
 
 exec bash "$BACKEND" "$@"
