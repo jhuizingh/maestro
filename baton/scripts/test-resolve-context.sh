@@ -75,6 +75,7 @@ YAML
 export BATON_WORKSPACES="$TMP/code/alpha-workspace:$TMP/code/zed-workspace:$TMP/reg/gamma"
 export BATON_REGISTRY="$TMP/no-such-registry.yaml"   # never read; a stray one must not leak in
 unset BATON_CONTEXT
+export XDG_CACHE_HOME="$TMP/cache"   # the answer cache (jbh-nnz4) never touches the real one
 
 # --- the bug ------------------------------------------------------------------------------
 echo "resolve-context.sh — a context resolves from its own home"
@@ -236,6 +237,35 @@ _eq "validate-context accepts it under worker" \
 sed 's/^  worker:/  home:/' "$TMP/code/notes-workspace/context.yaml" >"$TMP/notes-home.yaml"
 _eq "…and rejects it under home" \
     "$("$VALIDATE" --backend jq "$TMP/notes-home.yaml" >/dev/null 2>&1 && echo ok || echo rejected)" "rejected"
+
+# --- the answer cache (jbh-nnz4) ------------------------------------------------------------
+echo "the answer cache"
+rm -rf "$XDG_CACHE_HOME/baton/context"
+CDIR="$TMP/code/zed-workspace"
+FIRST="$(cd "$CDIR" && "$RESOLVE")"
+_eq "a resolution is cached" "$(ls "$XDG_CACHE_HOME/baton/context" 2>/dev/null | grep -c .)" "1"
+NOYQ="$TMP/noyq"; mkdir -p "$NOYQ"; for t in jq bash; do ln -sf "$(command -v $t)" "$NOYQ/$t"; done
+_eq "a hit runs no yq at all (served with yq off PATH)" \
+    "$(cd "$CDIR" && PATH="$NOYQ" "$RESOLVE" 2>/dev/null)" "$FIRST"
+printf '\ndescription: edited\n' >>"$TMP/code/zed-workspace/context.yaml"
+_eq "editing a context.yaml is a miss, even within the same second" \
+    "$(cd "$CDIR" && "$RESOLVE" | jq -r '.description // "stale"')" "edited"
+mkdir -p "$TMP/reg/delta"
+BW="$TMP/code/zed-workspace:$TMP/reg/delta"
+_eq "a workspace with no context.yaml yet" "$(cd "$TMP/reg/delta" && BATON_WORKSPACES="$BW" "$RESOLVE" 2>/dev/null | jq -r .name)" ""
+printf 'name: delta\n' >"$TMP/reg/delta/context.yaml"
+_eq "…resolves once its context.yaml appears" \
+    "$(cd "$TMP/reg/delta" && BATON_WORKSPACES="$BW" "$RESOLVE" 2>/dev/null | jq -r .name)" "delta"
+_eq "a different BATON_CONTEXT is a different answer" \
+    "$(cd "$CDIR" && BATON_CONTEXT=alpha "$RESOLVE" | jq -r .name)" "alpha"
+N="$(ls "$XDG_CACHE_HOME/baton/context" | grep -c .)"
+(cd "$CDIR" && BATON_CONTEXT_CACHE=off "$RESOLVE" >/dev/null)
+_eq "BATON_CONTEXT_CACHE=off neither reads nor writes it" "$(ls "$XDG_CACHE_HOME/baton/context" | grep -c .)" "$N"
+printf 'name: [unclosed\n' >"$TMP/reg/delta/context.yaml"
+(cd "$CDIR" && BATON_WORKSPACES="$BW" "$RESOLVE" >/dev/null 2>&1)
+_case=$(cd "$CDIR" && BATON_WORKSPACES="$BW" "$RESOLVE" 2>&1 >/dev/null)
+_eq "an answer that warned is not cached: the warning shows every time" \
+    "$(grep -c 'not readable as a context.yaml' <<<"$_case")" "1"
 
 echo
 echo "$PASS passed, $FAIL failed"

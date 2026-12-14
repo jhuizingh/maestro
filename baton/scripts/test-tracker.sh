@@ -1124,36 +1124,36 @@ _eq "  and writes nothing"                           "$([ -e "$WTDIR/no-such-tas
 
 # =============================================================================================
 echo
-echo "upkeep (jbh-nnz4: an embedded-Dolt journal every bd process replays)"
+echo "upkeep (jbh-nnz4: any embedded-Dolt journal makes every bd open slow)"
 
 UPD="$TMP/upkeep/.beads"; mkdir -p "$UPD"
 NOMS="$UPD/embeddeddolt/db/.dolt/noms"; JRN="$NOMS/vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv"
 _u() { STUB_DB="$STUBDB" PATH="$STUBBIN:$PATH" bash "$TRACKER" --type beads --tracker "$UPD" "$@"; }
 _grow() { mkdir -p "$NOMS"; head -c "$1" /dev/zero >"$JRN"; }
 _gcs() { if [ -f "$STUBDB/.gc_calls" ]; then wc -l <"$STUBDB/.gc_calls" | tr -d ' '; else echo 0; fi; }
+_lastgc() { tail -1 "$STUBDB/.gc_calls" 2>/dev/null; }
 rm -f "$STUBDB/.gc_calls"
 
 _eq "a store that is not embedded Dolt is never due"   "$(_u upkeep --check | jq -c '[.due, .journal_bytes]')" '[false,null]'
 _eq "  and upkeep runs nothing"                        "$(_u upkeep | jq -r .ran):$(_gcs)" "false:0"
 mkdir -p "$NOMS"
-_eq "an embedded store with no journal reads as 0 bytes, not as not-embedded" "$(_u upkeep --check | jq -c '[.due, .journal_bytes]')" '[false,0]'
-_grow 1048576
-_eq "a journal under the 2 MB default is not due"      "$(_u upkeep --check | jq -r .due)" "false"
-_grow 3145728
-_eq "a journal over it is due"                         "$(_u upkeep --check | jq -r .due)" "true"
+_eq "an embedded store with no journal reads as 0 bytes, and is not due" "$(_u upkeep --check | jq -c '[.due, .journal_bytes]')" '[false,0]'
+_grow 1024
+_eq "any journal at all is due (one write costs every later bd open ~1.3 s)" "$(_u upkeep --check | jq -r .due)" "true"
 _eq "  and --check alone runs nothing"                 "$(_gcs)" "0"
 OUT="$(_u upkeep)"; RC=$?
 _eq "upkeep runs when due"                             "$RC:$(jq -r .ran <<<"$OUT")" "0:true"
-_eq "  a history-safe gc: --skip-decay --full, never compact or flatten" "$(cat "$STUBDB/.gc_calls")" "--skip-decay --full --force"
+_eq "  the first run is full: never decay, never compact or flatten" "$(_lastgc)" "--skip-decay --full --force"
 _eq "  the journal is folded"                          "$([ -e "$JRN" ] && echo yes || echo no)" "no"
 _has "  and the outcome says what it did"              "$(jq -r .detail <<<"$OUT")" "Dolt GC: complete"
-_grow 3145728
+_grow 1024
 _has "a second run inside the interval is not due"     "$(_u upkeep | jq -r .reason)" "the last upkeep was"
 _eq "  so it ran nothing"                              "$(_gcs)" "1"
 _eq "--force runs anyway"                              "$(_u upkeep --force | jq -r .ran):$(_gcs)" "true:2"
+_eq "  light, with a full GC already done today"       "$(_lastgc)" "--skip-decay --force"
 
 export BATON_UPKEEP_MIN_INTERVAL=0
-_grow 3145728; touch "$STUBDB/.gc_fail"
+_grow 1024; touch "$STUBDB/.gc_fail"
 OUT="$(_u upkeep 2>"$TMP/up-err")"; RC=$?
 _eq "bd reporting no completed GC fails upkeep (bd exits 0 there)" "$RC" "1"
 _has "  and says why"                                  "$(cat "$TMP/up-err")" "disk on fire"
@@ -1163,16 +1163,24 @@ mkdir "$UPH.lock"
 _eq "a run already holding the lock is left alone"     "$(_u upkeep | jq -r .reason):$(_gcs)" "already running:3"
 rm -rf "$UPH.lock"
 
-printf '{"name":"up","task_tracking":{"type":"beads","dir":"%s","upkeep_journal_mb":0}}' "$UPD" >"$TMP/up-ctx.json"
+_grow 1024
+S0="$SECONDS"; BATON_UPKEEP_QUIET=2 _u upkeep --settle >/dev/null
+_eq "--settle waits for the journal to go quiet first" "$([ $((SECONDS - S0)) -ge 1 ] && echo waited || echo did-not)" "waited"
+_grow 1024
+S0="$SECONDS"; BATON_UPKEEP_QUIET=60 BATON_UPKEEP_SETTLE_MAX=2 _u upkeep --settle >/dev/null
+_eq "  but no longer than its cap"                     "$([ $((SECONDS - S0)) -le 4 ] && echo capped || echo not-capped)" "capped"
+
+printf '{"name":"up","task_tracking":{"type":"beads","dir":"%s","upkeep":false}}' "$UPD" >"$TMP/up-ctx.json"
 _ux() { STUB_DB="$STUBDB" PATH="$STUBBIN:$PATH" bash "$TRACKER" --context "$TMP/up-ctx.json" "$@"; }
-_has "upkeep_journal_mb: 0 turns automatic upkeep off" "$(_ux upkeep | jq -r .reason)" "automatic upkeep is off"
+_grow 1024
+_has "upkeep: false turns automatic upkeep off"        "$(_ux upkeep | jq -r .reason)" "automatic upkeep is off"
 _eq "  while --force still runs"                       "$(_ux upkeep --force | jq -r .ran)" "true"
 _has "capabilities lists upkeep"                       "$(_u capabilities | jq -c .verbs)" '"upkeep"'
 
-# The kick: a write that leaves the journal over the threshold starts upkeep in the background,
-# and the caller does not wait for it.
+# The kick: a write starts upkeep in the background, and the caller does not wait for it.
+export BATON_UPKEEP_QUIET=0
 _mkissue up-1 open
-_grow 3145728; echo 3 >"$STUBDB/.gc_sleep"; N0="$(_gcs)"
+_grow 1024; echo 3 >"$STUBDB/.gc_sleep"; N0="$(_gcs)"
 S0="$SECONDS"; OUT="$(BATON_STATE_WRITE_THROUGH=off _u label-add up-1 x)"; RC=$?
 _eq "a write returns without waiting for the upkeep it kicked" "$RC:$([ $((SECONDS - S0)) -lt 3 ] && echo fast || echo slow)" "0:fast"
 UPLOG="$XDG_STATE_HOME/baton/upkeep/upkeep.log"
@@ -1180,13 +1188,13 @@ for _ in $(seq 1 40); do grep -q '"ran": true' "$UPLOG" 2>/dev/null && break; sl
 _eq "  which then ran"                                 "$(( $(_gcs) - N0 ))" "1"
 _has "  and was logged"                                "$(cat "$UPLOG" 2>/dev/null)" '"ran": true'
 rm -f "$STUBDB/.gc_sleep"
-_grow 3145728; N0="$(_gcs)"
+_grow 1024; N0="$(_gcs)"
 BATON_STATE_WRITE_THROUGH=off BATON_TRACKER_UPKEEP=off _u label-add up-1 y >/dev/null; sleep 1
 _eq "BATON_TRACKER_UPKEEP=off kicks nothing"           "$(( $(_gcs) - N0 ))" "0"
-_grow 1024; N0="$(_gcs)"
+rm -f "$JRN"; N0="$(_gcs)"
 BATON_STATE_WRITE_THROUGH=off _u label-add up-1 z >/dev/null; sleep 1
 _eq "a write with nothing due runs no gc"              "$(( $(_gcs) - N0 ))" "0"
-unset BATON_UPKEEP_MIN_INTERVAL
+unset BATON_UPKEEP_MIN_INTERVAL BATON_UPKEEP_QUIET
 
 # =============================================================================================
 echo

@@ -295,67 +295,85 @@ _label_remove() { _bd label remove "$1" "$2" >/dev/null 2>&1; }
 
 # --- store upkeep -----------------------------------------------------------------------------
 # WHY (jbh-nnz4). An embedded-Dolt tracker appends every write, and every pull, to a chunk journal
-# (`.dolt/noms/` + 32 `v`s), and EVERY bd process replays that journal when it opens the store.
-# So the cost of a bare `bd show` grows with the writes made since the last GC, not with the
-# number of tasks: measured on a 330 MB store, a 10 MB journal (four days of ~11 sessions) made
-# `bd show` 1.6 s; a `bd gc --full` folded it into table files and brought it to 0.25 s. The
-# store's size barely moved (6 MB freed), and the Dolt history was untouched: same head, same
-# 6072 commits. A timer cannot keep up with a busy tracker, so `upkeep` is due on the journal's
-# size, and tracker.sh kicks it in the background after writes.
+# (`.dolt/noms/` + 32 `v`s). With bd 1.3.1, ANY journal makes every bd process slow to open,
+# whatever its size: measured on a 330 MB store, a scratch copy gave `bd show` 0.26 s with no
+# journal and 1.52 s after ONE write (84 KB of journal), flat up to 16 writes (780 KB) and 10 MB.
+# The time is spent before bd prints anything, and bd's --readonly does not avoid it. A GC folds
+# the journal into table files and takes the next open back to 0.25 s, with the Dolt history
+# untouched (same head, same 6072 commits). A light GC (1.4 s) clears the penalty as well as a
+# full one (2.4 s). Reads far outnumber writes (fermata refreshes, hooks, status), so one GC after
+# each burst of writes repays itself within two reads. tracker.sh kicks `upkeep --if-due --settle`
+# in the background after every write: it waits for the writes to go quiet, then folds.
 #
-# What runs: `bd gc --skip-decay --full --force`.
+# What runs: `bd gc --skip-decay --force`, plus `--full` at most once a day to reclaim space.
 #   --skip-decay  never deletes issues (decay drops closed issues older than 90 days)
-#   --full        collects every storage generation, so the journal is folded in
+#   --full        collects every storage generation; the light pass skips what survived earlier GCs
 #   bd 1.3.1's gc compact phase only REPORTS the commit count. History is never rewritten here.
 #   Never swap in `bd compact` or `bd flatten`: the tracker syncs to a remote other writers share.
 #
-# Stamp and lock live per tracker in baton's state home, never in the tracker's own (git) dir.
+# Stamps and lock live per tracker in baton's state home, never in the tracker's own (git) dir.
 _UPKEEP_JOURNAL="vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv"
 _upkeep_home() {
   local key
   key="$(printf '%s' "$BATON_TRACKER_DIR" | cksum | awk '{print $1}')"
   printf '%s/baton/upkeep/beads-%s' "${XDG_STATE_HOME:-$HOME/.local/state}" "$key"
 }
-_fsize() { stat -c %s "$1" 2>/dev/null || stat -f %z "$1" 2>/dev/null || echo 0; }
-# Total journal bytes across the embedded databases. Empty when the tracker is not embedded (a
-# Dolt server keeps its own store, which bd's gc does not reach from here).
-# A database with no journal file has just been GC'd: 0 bytes, not "not embedded".
+_fsize()  { stat -c %s "$1" 2>/dev/null || stat -f %z "$1" 2>/dev/null || echo 0; }
+_fmtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0; }
+_journals() { # every embedded database's noms dir; none when the tracker is not embedded
+  local d
+  for d in "$BATON_TRACKER_DIR"/embeddeddolt/*/.dolt/noms; do [ -d "$d" ] && printf '%s\n' "$d"; done
+}
+# Total journal bytes. Empty when the tracker is not embedded (a Dolt server keeps its own store,
+# which bd's gc does not reach from here); 0 for a database with no journal file (just GC'd).
 _journal_bytes() {
   local d n=0 any=""
-  for d in "$BATON_TRACKER_DIR"/embeddeddolt/*/.dolt/noms; do
-    [ -d "$d" ] || continue
+  while IFS= read -r d; do
     any=1
     [ -f "$d/$_UPKEEP_JOURNAL" ] && n=$((n + $(_fsize "$d/$_UPKEEP_JOURNAL")))
-  done
+  done < <(_journals)
   [ -n "$any" ] && printf '%s' "$n"
 }
-# Threshold in bytes: task_tracking.upkeep_journal_mb, default 2 (about +0.25 s per bd call at
-# worst, measured; ~a day of a busy tracker). 0 turns automatic upkeep off; a forced run still works.
-_upkeep_threshold() {
-  local mb; mb="$(_cfg upkeep_journal_mb)"; mb="${mb:-2}"
-  case "$mb" in ''|*[!0-9.]*) mb=2 ;; esac
-  awk -v m="$mb" 'BEGIN { printf "%d", m * 1048576 }'
+_journal_mtime() { # newest journal write, epoch seconds; 0 when there is none
+  local d m newest=0
+  while IFS= read -r d; do
+    [ -f "$d/$_UPKEEP_JOURNAL" ] || continue
+    m="$(_fmtime "$d/$_UPKEEP_JOURNAL")"; [ "$m" -gt "$newest" ] && newest="$m"
+  done < <(_journals)
+  printf '%s' "$newest"
 }
-# Never twice inside this many seconds, however big the journal: a GC holds the tracker for a few
-# seconds, and a flurry of writes must not turn into a flurry of GCs.
-_UPKEEP_MIN_INTERVAL="${BATON_UPKEEP_MIN_INTERVAL:-900}"
+# task_tracking.upkeep: false turns the automatic run off (a forced one still works). Read apart
+# from _cfg, whose `// empty` would swallow a false.
+_upkeep_on() {
+  [ "$(printf '%s' "${BATON_TRACKER_CONFIG:-}" | jq -r 'if .upkeep == false then "off" else "on" end' 2>/dev/null)" != off ]
+}
+# Never twice inside this many seconds: the backstop against a flurry of writes becoming a flurry
+# of GCs (--settle is the main one).
+_UPKEEP_MIN_INTERVAL="${BATON_UPKEEP_MIN_INTERVAL:-60}"
+# --settle waits until the journal has been quiet this long, but never longer than the cap.
+_UPKEEP_QUIET="${BATON_UPKEEP_QUIET:-20}"
+_UPKEEP_SETTLE_MAX="${BATON_UPKEEP_SETTLE_MAX:-120}"
+# A full GC at most this often.
+_UPKEEP_FULL_EVERY="${BATON_UPKEEP_FULL_EVERY:-86400}"
 
-# -> {due, reason, journal_bytes, threshold_bytes, last_run}. No bd process: a stat and a file read.
+# -> {due, reason, journal_bytes, last_run, last_full}. No bd process: stats and file reads.
 _upkeep_check() {
-  local jb th last now home due=false reason
-  home="$(_upkeep_home)"; th="$(_upkeep_threshold)"; now="$(date +%s)"
+  local jb last full now home due=false reason
+  home="$(_upkeep_home)"; now="$(date +%s)"
   last="$(cat "$home.last" 2>/dev/null)"; case "$last" in ''|*[!0-9]*) last="" ;; esac
+  full="$(cat "$home.full" 2>/dev/null)"; case "$full" in ''|*[!0-9]*) full="" ;; esac
   jb="$(_journal_bytes)"
   if [ -z "$jb" ]; then reason="not an embedded Dolt store — nothing to fold"
-  elif [ "$th" -eq 0 ]; then reason="automatic upkeep is off (task_tracking.upkeep_journal_mb: 0)"
-  elif [ "$jb" -lt "$th" ]; then reason="journal $((jb / 1024)) KiB is under $((th / 1024)) KiB"
+  elif ! _upkeep_on; then reason="automatic upkeep is off (task_tracking.upkeep: false)"
+  elif [ "$jb" -eq 0 ]; then reason="no journal to fold"
   elif [ -n "$last" ] && [ $((now - last)) -lt "$_UPKEEP_MIN_INTERVAL" ]; then
     reason="journal $((jb / 1024)) KiB, but the last upkeep was $((now - last))s ago"
-  else due=true; reason="journal $((jb / 1024)) KiB is over $((th / 1024)) KiB"
+  else due=true; reason="journal $((jb / 1024)) KiB to fold"
   fi
-  jq -n --argjson due "$due" --arg r "$reason" --arg jb "$jb" --argjson th "$th" --arg last "$last" \
+  jq -n --argjson due "$due" --arg r "$reason" --arg jb "$jb" --arg last "$last" --arg full "$full" \
     '{due: $due, reason: $r, journal_bytes: (if $jb == "" then null else ($jb|tonumber) end),
-      threshold_bytes: $th, last_run: (if $last == "" then null else ($last|tonumber|todate) end)}'
+      last_run: (if $last == "" then null else ($last|tonumber|todate) end),
+      last_full: (if $full == "" then null else ($full|tonumber|todate) end)}'
 }
 
 # --- argument helpers -------------------------------------------------------------------------
@@ -732,12 +750,13 @@ case "$VERB" in
 
   # ============================================================ upkeep ========================
   upkeep)
-    MODE=if-due
+    MODE=if-due; SETTLE=""
     while [ $# -gt 0 ]; do
       case "$1" in
         --check) MODE=check; shift ;;
         --if-due) MODE=if-due; shift ;;
         --force) MODE=force; shift ;;
+        --settle) SETTLE=1; shift ;;
         *) _die "upkeep: unknown option '$1'" ;;
       esac
     done
@@ -760,15 +779,28 @@ case "$VERB" in
       fi
     fi
     trap 'rm -rf "$UPK.lock"' EXIT
+    # SETTLE: hold the lock while writes are still landing, so a burst gets one GC, not one each.
+    # Later kicks see the lock and leave; their writes are folded by this run, which waits for them.
+    if [ -n "$SETTLE" ]; then
+      T0="$(date +%s)"
+      while :; do
+        NOW="$(date +%s)"; M="$(_journal_mtime)"
+        [ $((NOW - M)) -ge "$_UPKEEP_QUIET" ] && break
+        [ $((NOW - T0)) -ge "$_UPKEEP_SETTLE_MAX" ] && break
+        sleep 1
+      done
+    fi
+    FULL_LAST="$(cat "$UPK.full" 2>/dev/null)"; case "$FULL_LAST" in ''|*[!0-9]*) FULL_LAST=0 ;; esac
+    FULL=""; [ $(( $(date +%s) - FULL_LAST )) -ge "$_UPKEEP_FULL_EVERY" ] && FULL=--full
     T0="$(date +%s)"
-    OUT="$(_bd gc --skip-decay --full --force 2>&1)"; RC=$?
+    OUT="$(_bd gc --skip-decay ${FULL:+"$FULL"} --force 2>&1)"; RC=$?
     # bd 1.3.1 only WARNS when its Dolt GC phase fails and can still exit 0, so the summary line
-    # is the success signal. No stamp on failure: the next write tries again (after the interval
-    # would have, too, but a failure should not wait it out).
+    # is the success signal. No stamp on failure: the next write tries again.
     if [ "$RC" -eq 0 ] && grep -q 'Dolt GC: complete' <<<"$OUT"; then
       date +%s >"$UPK.last"
+      [ -n "$FULL" ] && date +%s >"$UPK.full"
       _ran true "$(jq -r .reason <<<"$CHECK")" \
-        "$(grep -o 'Dolt GC: complete.*' <<<"$OUT" | head -1) in $(( $(date +%s) - T0 ))s; journal now $(( $(_journal_bytes) / 1024 )) KiB"
+        "${FULL:+full }$(grep -o 'Dolt GC: complete.*' <<<"$OUT" | head -1) in $(( $(date +%s) - T0 ))s; journal now $(( $(_journal_bytes) / 1024 )) KiB"
       exit 0
     fi
     echo "tracker[beads]: upkeep: bd gc failed: $(printf '%s' "$OUT" | tail -1)" >&2
@@ -872,7 +904,7 @@ case "$VERB" in
         # to tell 0.3 s from 2 s. The probe also waits behind any other bd holding the store, so a
         # slow reading names both causes.
         SECS="$(awk -v w="$WAITED" 'BEGIN { printf "%.2f", w / 4 }')"
-        UPK_NOTE="$(_upkeep_check 2>/dev/null | jq -r '"journal \((.journal_bytes // 0) / 1024 | floor) KiB, upkeep at \(.threshold_bytes / 1024 | floor) KiB, last run \(.last_run // "never")"' 2>/dev/null)"
+        UPK_NOTE="$(_upkeep_check 2>/dev/null | jq -r '"journal \((.journal_bytes // 0) / 1024 | floor) KiB, last upkeep \(.last_run // "never")"' 2>/dev/null)"
         if [ "$WAITED" -gt "${BATON_HEALTH_SLOW_TICKS:-6}" ]; then
           _check speed warn "a one-row read took ~${SECS}s (want under 1.5s): another session's bd held the store, or it needs upkeep ($UPK_NOTE) — tracker.sh upkeep --force folds the journal"
         else
