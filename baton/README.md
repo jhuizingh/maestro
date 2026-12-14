@@ -709,6 +709,14 @@ six per task, every one of them holding the tracker's lock while other sessions'
 beads backend also caches each binary's version (`~/.cache/baton/bd-versions`), so the version pin
 no longer costs a bd process on every tracker call.
 
+From 0.67.0 the seam costs less on every call, whatever the backend: `resolve-context.sh` caches
+its answer (0.15 s → 0.03 s) and `tracker.sh` reads the context in one pass. On beads it also keeps
+the store fast to open: with bd 1.3.1 a single write since the last GC makes every bd process
+~1.3 s slower to open, so after writes `tracker.sh` starts a history-safe `bd gc` in the
+background once they go quiet (`task_tracking.upkeep`, default on), and `baton:doctor`'s tracker
+health times a read and warns when it is slow. See "Keeping the store fast" in
+[`references/tracker.md`](./references/tracker.md).
+
 The `baton-hook` binary writes the files, through the `baton-state` library that Rust readers use
 too: `baton-hook <agent> event` on every session hook (`claude-code` or `kiro`), and
 `baton-hook state …` from `baton:start`, `resume`, `pr`, `finish`, `cleanup-worktrees`, the

@@ -26,6 +26,61 @@ set -euo pipefail
 
 REGISTRY="${BATON_REGISTRY:-$HOME/.config/baton/registry.yaml}"
 
+# --- the answer cache (jbh-nnz4) --------------------------------------------
+# Every tracker.sh call, every skill snippet and the chpwd hook ask this script, and a fresh answer
+# costs two yq and two jq processes (~0.15 s). The answer depends only on the cwd, three variables
+# and the files read, so it is cached per (cwd, $BATON_CONTEXT, $BATON_WORKSPACES, registry) and
+# served while it is strictly newer than every file the answer was built from: the registry and
+# each registered workspace's context.yaml, including the ones that did not exist then (a file
+# that appears or disappears is a miss). A hit is checked with bash builtins only, so it starts no
+# process at all. `-nt` is strict, so a file written in the same clock tick as the cache is a miss,
+# never a stale hit. Only clean answers are cached: an answer that printed a warning (an
+# unreadable context.yaml) is recomputed every time, so the warning keeps showing.
+# BATON_CONTEXT_CACHE=off bypasses it.
+pwd_abs="$(pwd -P)"
+CACHE_KEY="$pwd_abs|${BATON_CONTEXT:-}|${BATON_WORKSPACES-<unset>}|$REGISTRY"
+CACHE_FILE=""
+if [[ "${BATON_CONTEXT_CACHE:-}" != off ]]; then
+  _h=5381; _k="$CACHE_KEY"
+  for ((_i = 0; _i < ${#_k}; _i++)); do
+    printf -v _c '%d' "'${_k:_i:1}"; _h=$(( (_h * 33 + _c) & 0xFFFFFFFF ))
+  done
+  CACHE_FILE="${XDG_CACHE_HOME:-$HOME/.cache}/baton/context/$_h"
+  _key=""; _deps=""; _json=""
+  if [[ -f "$CACHE_FILE" ]]; then
+    { IFS= read -r _key; IFS= read -r _deps; IFS= read -r -d '' _json; } <"$CACHE_FILE" || true
+  fi
+  if [[ "$_key" == "$CACHE_KEY" && -n "$_json" ]]; then
+    _fresh=yes
+    IFS=$'\037' read -r -a _dl <<<"$_deps"
+    for _d in "${_dl[@]}"; do
+      case "$_d" in
+        +*) [[ -f "${_d#+}" && "$CACHE_FILE" -nt "${_d#+}" ]] || { _fresh=no; break; } ;;
+        -*) [[ ! -e "${_d#-}" ]] || { _fresh=no; break; } ;;
+      esac
+    done
+    [[ "$_fresh" == yes ]] && { printf '%s' "$_json"; exit 0; }
+  fi
+fi
+CACHE_CLEAN=yes
+_cache_write() { # stdin-free: $1 = the JSON emitted
+  [[ -n "$CACHE_FILE" && "$CACHE_CLEAN" == yes ]] || return 0
+  local deps=() d tmp
+  [[ -n "${BATON_WORKSPACES:-}" ]] || deps+=("+$REGISTRY")
+  for w in "${workspaces[@]}"; do
+    d="$(_expand "$w")/context.yaml"
+    if [[ -f "$d" ]]; then deps+=("+$d"); else deps+=("-$d"); fi
+  done
+  mkdir -p "${CACHE_FILE%/*}" 2>/dev/null || return 0
+  # Answers for directories nobody stands in any more (old worktrees, test runs) age out here,
+  # on a miss only, so the hit path never pays for it.
+  find "${CACHE_FILE%/*}" -type f -mtime +7 -delete 2>/dev/null || true
+  tmp="$CACHE_FILE.$$"
+  { printf '%s\n' "$CACHE_KEY"; (IFS=$'\037'; printf '%s\n' "${deps[*]}"); printf '%s\n' "$1"; } >"$tmp" 2>/dev/null \
+    && mv -f "$tmp" "$CACHE_FILE" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+  return 0
+}
+
 _expand() { # expand a leading ~ to $HOME, and drop trailing slashes
   local p
   case "$1" in
@@ -136,7 +191,7 @@ fi
 readable=no
 for k in "${!cfgs[@]}"; do
   if [[ "${ok[$k]}" == 1 ]]; then readable=yes
-  else echo "baton: ignoring ${cfgs[$k]} — not readable as a context.yaml." >&2
+  else echo "baton: ignoring ${cfgs[$k]} — not readable as a context.yaml." >&2; CACHE_CLEAN=no
   fi
 done
 if [[ "$readable" == no ]]; then
@@ -149,11 +204,14 @@ _emit() { # $1 = workspace dir, $2 = match type
   # spawn on the hot path, and it guarantees the emitted JSON is the very document the rungs
   # above matched on. `first` is what makes a multi-document context.yaml emit one object rather
   # than one per document, which a caller doing `jq -r .task_tracking.dir` would read as two.
-  local ws cfg
+  local ws cfg out
   ws="$(_expand "$1")"; cfg="$ws/context.yaml"
-  printf '%s\n' "$recs" | jq -Rn --arg f "$cfg" --arg ws "$ws" --arg m "$2" '
+  out="$(printf '%s\n' "$recs" | jq -Rn --arg f "$cfg" --arg ws "$ws" --arg m "$2" '
     first(inputs | fromjson? | select(type == "object" and ._f == $f and (.c | type) == "object"))
-    | .c + {_workspace: $ws, _match: $m}'
+    | .c + {_workspace: $ws, _match: $m}')"
+  [[ -n "$out" ]] || return 0
+  printf '%s\n' "$out"
+  _cache_write "$out"
 }
 
 # --- 1. explicit override ---------------------------------------------------
@@ -167,7 +225,6 @@ if [[ -n "${BATON_CONTEXT:-}" ]]; then
   exit 1
 fi
 
-pwd_abs="$(pwd -P)"
 _under() { [[ "$1" == "$2" || "$1" == "$2"/* ]]; }
 
 # --- 2. cwd match: the context's own home -----------------------------------

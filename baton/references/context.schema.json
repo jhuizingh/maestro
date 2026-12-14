@@ -44,6 +44,10 @@
       "type": "string",
       "pattern": "^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.]+)?$"
     },
+    "upkeep": {
+      "description": "beads only. Whether baton folds the embedded-Dolt journal (bd gc, history-safe) in the background after tracker writes. Default true. With bd 1.3.1 any journal makes every bd process ~1.3 s slower to open. See references/tracker.md (Keeping the store fast).",
+      "type": "boolean"
+    },
     "sync": {
       "description": "Whether baton keeps this tracker in step with a remote: pull at session start, push after every tracker write, and report drift. Default true. Set false ONLY for a tracker that deliberately has no remote — every sync step then does nothing and says nothing. Left true with no remote configured, baton warns instead of skipping silently. See scripts/tracker-sync.sh.",
       "type": "boolean"

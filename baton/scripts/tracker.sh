@@ -96,18 +96,25 @@ if [ -z "$TYPE" ] || [ -z "$TRACKER_DIR" ] || [ -n "$CTX_SRC" ]; then
     _die "context file '$CTX_SRC' is not readable"
   fi
   CTX="$(_context_json)"
-  if [ -n "$CTX_SRC" ]; then
-    printf '%s' "$CTX" | jq -e . >/dev/null 2>&1 \
-      || _die "context from '$CTX_SRC' is not valid JSON"
-  else
+  # ONE jq pass reads everything dispatch needs from the context: whether it is JSON at all, the
+  # type, the directory, the backend's task_tracking block and the context's name. Each jq is a
+  # process (~25 ms), and this used to be four of them on every call, whatever the backend.
+  # Fields are separated by RS; control characters are stripped from the scalars so none can
+  # forge a separator, and the config block is compact JSON, which has none.
+  PARSED="$(jq -rj 'def c: tostring | gsub("[[:cntrl:]]"; " ");
+                    [ (.task_tracking.type // "" | c), (.task_tracking.dir // "" | c),
+                      (.task_tracking // {} | tojson), (.name // "" | c) ] | join("\u001e")' \
+            <<<"$CTX" 2>/dev/null)" || PARSED=""
+  if [ -z "$PARSED" ]; then
     # Auto-resolution stays tolerant: baton:configure runs `--type beads init <dir>` before any
     # context exists, and that must not need one. The backend refuses to touch a tracker it has
     # no directory for, so a silently-failed resolve still cannot misdirect a read or a write.
-    printf '%s' "$CTX" | jq -e . >/dev/null 2>&1 || CTX=""
-  fi
-  if [ -n "$CTX" ]; then
-    [ -n "$TYPE" ] || TYPE="$(printf '%s' "$CTX" | jq -r '.task_tracking.type // empty')"
-    [ -n "$TRACKER_DIR" ] || TRACKER_DIR="$(printf '%s' "$CTX" | jq -r '.task_tracking.dir // empty')"
+    [ -z "$CTX_SRC" ] || _die "context from '$CTX_SRC' is not valid JSON"
+    CTX=""
+  else
+    IFS=$'\036' read -r P_TYPE P_DIR P_CONFIG P_NAME <<<"$PARSED"
+    [ -n "$TYPE" ] || TYPE="$P_TYPE"
+    [ -n "$TRACKER_DIR" ] || TRACKER_DIR="$P_DIR"
   fi
 fi
 
@@ -135,7 +142,7 @@ export BATON_TRACKER_TYPE="$TYPE"
 # Passed through opaquely so that this dispatcher never learns a backend's settings — the same
 # reason it never learns a backend's tool. `{}` when no context resolved.
 BATON_TRACKER_CONFIG="{}"
-[ -n "$CTX" ] && BATON_TRACKER_CONFIG="$(printf '%s' "$CTX" | jq -c '.task_tracking // {}' 2>/dev/null || echo '{}')"
+[ -n "$CTX" ] && [ -n "${P_CONFIG:-}" ] && BATON_TRACKER_CONFIG="$P_CONFIG"
 export BATON_TRACKER_CONFIG
 export BATON_TRACKER_LIB="$BACKEND_DIR"
 
@@ -152,7 +159,7 @@ _write_through() { # $1 = verb, $2 = the verb's output, then the verb's args
   [ "${BATON_STATE_WRITE_THROUGH:-}" = off ] && return 0
   [ -n "$CTX" ] || return 0
   local cname leaf parts get dec="" br="" res
-  cname="$(printf '%s' "$CTX" | jq -r '.name // empty' 2>/dev/null)"
+  cname="${P_NAME:-}"
   [ -n "$cname" ] || return 0
   case "$verb" in
     create) leaf="$(printf '%s' "$out" | tail -1 | tr -d '[:space:]')" ;;
@@ -191,12 +198,32 @@ _write_through() { # $1 = verb, $2 = the verb's output, then the verb's args
   return 0
 }
 
+# STORE UPKEEP, KICKED AFTER WRITES (jbh-nnz4). Writes and pulls are what make a store slow to
+# open (beads: the embedded-Dolt journal every bd process replays), so they are what triggers
+# `upkeep --if-due --settle`: detached, every descriptor redirected so no caller's `$(...)` waits
+# on it, and cheap when not due (a stat, no backend tool). --settle lets the backend wait for a
+# burst of writes to finish, so the burst costs one upkeep. A backend without the verb exits 4 and
+# nothing happens. Each run that did something, or failed, is appended to the upkeep log.
+# BATON_TRACKER_UPKEEP=off disables the kick (tests that are not about it).
+_upkeep_kick() {
+  [ "${BATON_TRACKER_UPKEEP:-}" = off ] && return 0
+  local log="${XDG_STATE_HOME:-$HOME/.local/state}/baton/upkeep/upkeep.log"
+  (
+    out="$(bash "$BACKEND" upkeep --if-due --settle 2>&1)"; rc=$?
+    case "$rc:$out" in 0:*'"ran": false'*|4:*) exit 0 ;; esac
+    mkdir -p "${log%/*}" 2>/dev/null || exit 0
+    printf '%s %s rc=%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$TRACKER_DIR" "$rc" \
+      "$(printf '%s' "$out" | tr '\n' ' ')" >>"$log" 2>/dev/null
+  ) </dev/null >/dev/null 2>&1 &
+  return 0
+}
+
 # Runs a write verb, then writes it through. Output and exit status are the verb's own.
 _write() { # $1 = verb, then its args
   local verb="$1" out rc; shift
   out="$(bash "$BACKEND" "$verb" "$@")"; rc=$?
   [ -n "$out" ] && printf '%s\n' "$out"
-  [ "$rc" -eq 0 ] && _write_through "$verb" "$out" "$@"
+  [ "$rc" -eq 0 ] && { _write_through "$verb" "$out" "$@"; _upkeep_kick; }
   return "$rc"
 }
 
@@ -233,6 +260,7 @@ case "$WRITE_VERBS" in
       [ -n "$OUT" ] && printf '%s\n' "$OUT"
       if [ "$RC" -eq 0 ]; then
         _write_through "$VERB" "$OUT" ${ARGS[@]+"${ARGS[@]}"}
+        _upkeep_kick
         "$RELAY" record --tracker "$TRACKER_DIR" --result "$OUT" -- "$VERB" ${ARGS[@]+"${ARGS[@]}"} \
           || echo "tracker: WARNING this $VERB was applied locally but NOT relayed — it will be lost when this session ends" >&2
       fi
@@ -285,6 +313,13 @@ if [ "$1" = get-many ]; then
   done)" || exit 1
   jq -cs . <<<"$RES"
   exit $?
+fi
+
+# A sync moves the store (a pull merges the remote's commits in), so it kicks upkeep too.
+if [ "$1" = sync ]; then
+  bash "$BACKEND" "$@"; RC=$?
+  [ "$RC" -eq 0 ] && _upkeep_kick
+  exit "$RC"
 fi
 
 exec bash "$BACKEND" "$@"
