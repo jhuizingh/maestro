@@ -761,11 +761,22 @@ reads nothing. It runs:
 | when | how |
 |---|---|
 | after a tracker pull | `tracker-sync.sh pull`, on success, in the background |
-| on each sweep | the `sweep` startup task, before `sweep-check.sh` (and in its scheduled prompt) |
+| on each sweep | the `sweep` startup task, before `sweep-check.sh` (and in its scheduled prompt), with `--if-older 300`: a tick right after another refresh reads nothing |
 | when a session's files are stale | `baton-hook <agent> event`, on session start, a prompt or a turn end, when `tasks.observed_at` is over 15 minutes old or missing; in the background, at most once per 5 minutes per context (the `.refresh.asked` mark), so it never blocks a session |
 | when a frontend asks | `frontend.sh refresh`, rate-limited there |
 
 `BATON_STATE_REFRESH=off` turns all of them off (tests that are not about it).
+
+**Nothing polls the tracker.** These four are the only readers of it that run without a person
+asking, and each is bounded: by a pull, by the sweep's interval and `--if-older`, by the hooks'
+15-minute staleness and 5-minute ask mark, by the frontend's rate limit; and every full refresh is
+single-flight. Everything that runs often reads the state directory instead: the session hooks
+(`baton-hook <agent> event`, and the prompt-time decisions reminder, which reads the task file),
+the `PreToolUse` guards (the identity carrier, never the tracker), `sweep-check.sh`, and every
+frontend (fermata redraws from the files and asks `frontend.sh refresh` only on a person's
+command). A new caller that runs on a timer or on every event reads these files, and asks for a
+refresh through one of the four, rather than calling `tracker.sh` (jbh-pkdz). The one tracker read
+a session's own hooks make is the `get` at session start that confirms its task exists.
 
 **Session hooks.** Claude Code runs `hooks/run claude-code event` on `SessionStart`,
 `UserPromptSubmit`, `PreToolUse` (every tool), `PermissionRequest`, `Notification`,
