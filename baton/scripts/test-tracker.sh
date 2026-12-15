@@ -64,6 +64,7 @@ case "$cmd" in
     ids=(); inc=""
     for a in "$@"; do case "$a" in --include-comments) inc=1 ;; -*) ;; *) ids+=("$a") ;; esac; done
     printf '%s\n' "${ids[*]:-}" >>"$DB/.shows"
+    [ -f "$DB/.show_sleep" ] && sleep "$(cat "$DB/.show_sleep")"   # a slow store (read cache tests)
     found=""
     for id in ${ids[@]+"${ids[@]}"}; do
       [ -f "$DB/$id.json" ] || { echo "Issue $id not found" >&2; continue; }
@@ -1223,6 +1224,84 @@ rm -f "$JRN"; N0="$(_gcs)"
 BATON_STATE_WRITE_THROUGH=off _u label-add up-1 z >/dev/null; sleep 1
 _eq "a write with nothing due runs no gc"              "$(( $(_gcs) - N0 ))" "0"
 unset BATON_UPKEEP_MIN_INTERVAL BATON_UPKEEP_QUIET
+
+# =============================================================================================
+echo
+echo "read cache (jbh-j8az: many sessions queueing on one store)"
+
+RCD="$TMP/rc/.beads"; mkdir -p "$RCD"
+_rc() { STUB_DB="$STUBDB" PATH="$STUBBIN:$PATH" BATON_STATE_WRITE_THROUGH=off BATON_TRACKER_UPKEEP=off \
+          bash "$TRACKER" --type beads --tracker "$RCD" "$@"; }
+_shows() { wc -l <"$STUBDB/.shows" | tr -d ' '; }
+_mkissue rc-1 open
+
+A="$(_rc get rc-1)"; N0="$(_shows)"
+B="$(_rc get rc-1)"
+_eq "a second get is served from the cache"            "$(( $(_shows) - N0 ))" "0"
+_eq "  byte for byte what the backend said"            "$B" "$A"
+OUT="$(_rc get rc-nope 2>"$TMP/rc-err")"; RC1=$?; E1="$(cat "$TMP/rc-err")"; N0="$(_shows)"
+OUT="$(_rc get rc-nope 2>"$TMP/rc-err")"; RC2=$?
+_eq "not found is cached too, exit 3 and all"         "$RC1:$RC2:$(( $(_shows) - N0 ))" "3:3:0"
+_eq "  with its message on stderr"                     "$(cat "$TMP/rc-err")" "$E1"
+# A big answer (a real `list --status active` is ~700 KB) is served as fast as a small one: an
+# entry's body is never split in a shell variable, which bash does in quadratic time.
+_mkissue rc-big open
+jq -c --arg d "$(head -c 800000 /dev/zero | tr '\0' x)" '.description = $d' "$STUBDB/rc-big.json" >"$STUBDB/rc-big.t" \
+  && mv "$STUBDB/rc-big.t" "$STUBDB/rc-big.json"
+A="$(_rc get rc-big | wc -c)"; S0="$SECONDS"; B="$(_rc get rc-big | wc -c)"
+_eq "a big entry is served whole, and fast"            "$B:$([ $((SECONDS - S0)) -le 2 ] && echo fast || echo slow)" "$A:fast"
+_rc get-many rc-1 --with decisions >/dev/null; N0="$(_shows)"
+_rc get-many rc-1 --with decisions >/dev/null
+_eq "get-many is cached"                               "$(( $(_shows) - N0 ))" "0"
+
+_rc label-add rc-1 cached-x >/dev/null
+_has "a write through the seam invalidates it"         "$(_rc get rc-1 | jq -c .labels)" "cached-x"
+_eq "  and get-many with it"                           "$(_rc get-many rc-1 --with decisions | jq -r '.[0].task.labels | index("cached-x") != null')" "true"
+echo "outside" >>"$STUBDB/rc-1.labels"
+_eq "a write around the seam is not seen while fresh"  "$(_rc get rc-1 | jq -r '.labels | index("outside") != null')" "false"
+_eq "  --fresh reads the backend"                      "$(_rc --fresh get rc-1 | jq -r '.labels | index("outside") != null')" "true"
+_eq "  and refreshes the entry"                        "$(_rc get rc-1 | jq -r '.labels | index("outside") != null')" "true"
+echo "outside-2" >>"$STUBDB/rc-1.labels"
+_eq "BATON_TRACKER_CACHE=off reads the backend"        "$(BATON_TRACKER_CACHE=off _rc get rc-1 | jq -r '.labels | index("outside-2") != null')" "true"
+_eq "  and leaves the cache as it was"                 "$(_rc get rc-1 | jq -r '.labels | index("outside-2") != null')" "false"
+_eq "an entry older than the TTL is read again"        "$(BATON_TRACKER_CACHE_TTL=0 _rc get rc-1 | jq -r '.labels | index("outside-2") != null')" "true"
+echo "outside-3" >>"$STUBDB/rc-1.labels"
+_rc sync --pull >/dev/null 2>&1
+_eq "a sync invalidates it (other machines' writes)"   "$(_rc get rc-1 | jq -r '.labels | index("outside-3") != null')" "true"
+echo "outside-4" >>"$STUBDB/rc-1.labels"
+BATON_TRACKER_CACHE=off _rc label-add rc-1 y >/dev/null
+_eq "a write with the cache off still invalidates it"  "$(_rc get rc-1 | jq -r '.labels | index("outside-4") != null')" "true"
+OUT="$(_rc list --status bogus 2>/dev/null)"; RC=$?
+_eq "a failed read is not cached"                      "$RC:$(ls "$XDG_CACHE_HOME"/baton/tracker/*/ | grep -c "^list,--status,bogus$")" "1:0"
+
+ln -s "$TMP/rc" "$TMP/rc-link"
+_rc get rc-1 >/dev/null
+STUB_DB="$STUBDB" PATH="$STUBBIN:$PATH" BATON_STATE_WRITE_THROUGH=off BATON_TRACKER_UPKEEP=off \
+  bash "$TRACKER" --type beads --tracker "$TMP/rc-link/.beads" label-add rc-1 via-link >/dev/null
+_has "a write through another spelling of the tracker's path invalidates it" "$(_rc get rc-1 | jq -c .labels)" "via-link"
+
+# A read that overlaps a write must not be served after it: it is stored under the generation it
+# started with.
+echo 2 >"$STUBDB/.show_sleep"
+( _rc --fresh get rc-1 >/dev/null ) &
+sleep 0.5
+_rc label-add rc-1 during >/dev/null
+wait
+rm -f "$STUBDB/.show_sleep"
+_eq "a read that overlapped a write is never served"   "$(_rc get rc-1 | jq -r '.labels | index("during") != null')" "true"
+
+# Single flight: concurrent misses on one key run the backend once.
+_rc label-add rc-1 sf >/dev/null
+echo 1 >"$STUBDB/.show_sleep"; N0="$(_shows)"
+for i in 1 2 3 4; do ( _rc get rc-1 >"$TMP/sf-$i" ) & done; wait
+rm -f "$STUBDB/.show_sleep"
+_eq "concurrent misses on one key read the store once" "$(( $(_shows) - N0 ))" "1"
+_eq "  and all get its answer"                         "$(cat "$TMP"/sf-* | jq -s -c 'map(.labels | index("sf") != null) | unique')" "[true]"
+_rc label-add rc-1 dead >/dev/null
+CD="$(ls -d "$XDG_CACHE_HOME"/baton/tracker/*_rc_.beads)"
+mkdir "$CD/.get,rc-1.lock"; ( exit 0 ) & DEAD=$!; wait "$DEAD"; echo "$DEAD" >"$CD/.get,rc-1.lock/pid"
+S0="$SECONDS"; OUT="$(BATON_TRACKER_CACHE_WAIT=30 _rc get rc-1)"
+_eq "a dead reader's lock is taken over"               "$([ $((SECONDS - S0)) -lt 5 ] && echo fast || echo slow):$(jq -r '.labels | index("dead") != null' <<<"$OUT")" "fast:true"
 
 # =============================================================================================
 echo

@@ -28,6 +28,9 @@ for t in jq curl tar; do command -v "$t" >/dev/null 2>&1 || { echo "$t is requir
 
 TMP="$(mktemp -d)"
 export BATON_STATE_WRITE_THROUGH=off
+# Every get here must reach bd, so the version guard runs: the read cache, which answers without bd
+# (and so without any risk the guard exists for), is test-tracker.sh's to test.
+export BATON_TRACKER_CACHE=off
 export XDG_CACHE_HOME="$TMP/cache"     # the bd version cache, never this machine's  # tracker.sh's state write-through is test-tracker.sh's to test
 trap 'rm -rf "$TMP"' EXIT
 PASS=0; FAIL=0
