@@ -1297,6 +1297,16 @@ for i in 1 2 3 4; do ( _rc get rc-1 >"$TMP/sf-$i" ) & done; wait
 rm -f "$STUBDB/.show_sleep"
 _eq "concurrent misses on one key read the store once" "$(( $(_shows) - N0 ))" "1"
 _eq "  and all get its answer"                         "$(cat "$TMP"/sf-* | jq -s -c 'map(.labels | index("sf") != null) | unique')" "[true]"
+# The same where mkdir tells every racer it made the directory, as uutils coreutils can.
+_rc label-add rc-1 sf2 >/dev/null
+mkdir "$TMP/liarbin"
+printf '#!/usr/bin/env bash\n"%s" "$@" 2>/dev/null\nexit 0\n' "$(command -v mkdir)" >"$TMP/liarbin/mkdir"
+chmod +x "$TMP/liarbin/mkdir"
+echo 1 >"$STUBDB/.show_sleep"; N0="$(_shows)"
+for i in 1 2 3 4; do ( PATH="$TMP/liarbin:$PATH" _rc get rc-1 >/dev/null ) & done; wait
+rm -f "$STUBDB/.show_sleep"
+_eq "  even when mkdir lets every racer win"           "$(( $(_shows) - N0 ))" "1"
+
 # A reader that missed, then got the lock only after another reader had stored the answer and let go
 # of it, must use that answer. The mkdir stub runs that other reader just before the lock is taken.
 _rc label-add rc-1 late >/dev/null

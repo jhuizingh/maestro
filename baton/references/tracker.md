@@ -338,7 +338,8 @@ every backend gets it and implements nothing for it.
   and rejected: on beads a plain `bd show` rewrites the Dolt manifest and grows the journal, so no
   file under the store stays still across a read.
 - **Single flight.** Concurrent misses on one key wait for the first reader's answer instead of
-  each queueing on the store. A dead reader's lock is taken over; a waiter gives up after
+  each queueing on the store. The lock is `scripts/lib-lock.sh`, not a bare `mkdir`, which under
+  uutils coreutils (Ubuntu 25.10 and later) can succeed for two racers. A dead reader's lock is taken over; a waiter gives up after
   `BATON_TRACKER_CACHE_WAIT` seconds (default 120) and reads the backend itself.
 - **Bypass.** `--fresh` reads the backend and refreshes the entry. `BATON_TRACKER_CACHE=off` reads
   the backend and leaves the cache alone (tests that edit a stub tracker around the seam).

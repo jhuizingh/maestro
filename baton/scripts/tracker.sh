@@ -494,10 +494,10 @@ if [ -n "$FRESH" ]; then _fill "$@"; exit "$C_RC"; fi
 _cache_serve "$ENTRY" && exit "$C_RC"
 
 # A miss. One process per key reads the backend; the others wait for its entry.
+. "${BACKEND_DIR%/*}/lib-lock.sh" 2>/dev/null || { _fill "$@"; exit "$C_RC"; }
 WAITED=0
 while :; do
-  if mkdir "$LOCK" 2>/dev/null; then
-    printf '%s\n' "$$" >"$LOCK/pid" 2>/dev/null
+  if _lock_take "$LOCK"; then
     trap 'rm -rf "$LOCK"' EXIT
     # The previous holder may have stored its answer between our last look and taking the lock.
     _cache_serve "$ENTRY" && exit "$C_RC"
