@@ -771,9 +771,10 @@ case "$VERB" in
     UPK="$(_upkeep_home)"
     mkdir -p "$(dirname "$UPK")" 2>/dev/null || _die "upkeep: cannot create $(dirname "$UPK")"
     # Single flight per tracker. A lock older than an hour is from a run that died.
-    if ! mkdir "$UPK.lock" 2>/dev/null; then
+    . "$(cd "$(dirname "$0")/.." && pwd)/lib-lock.sh"
+    if ! _lock_take "$UPK.lock"; then
       if [ -n "$(find "$UPK.lock" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then
-        rm -rf "$UPK.lock"; mkdir "$UPK.lock" 2>/dev/null || { _ran false "already running"; exit 0; }
+        rm -rf "$UPK.lock"; _lock_take "$UPK.lock" || { _ran false "already running"; exit 0; }
       else
         _ran false "already running"; exit 0
       fi

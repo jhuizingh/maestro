@@ -45,7 +45,9 @@ task by task, are still accepted and mean `count`, so a sweep scheduled with the
 read`: the context's `context.json` and its task records, each with the task as the tracker last
 showed it, its decisions and its branches. That is all: it never reads the tracker or the forge.
 It judges what the state directory holds, however old; keeping it current is the refresh's job,
-not the sweep's.
+not the sweep's. The scheduled sweep (session-start's `sweep` task) runs `state.sh refresh
+--if-older 300` before it, so a tick reads the tracker only when nothing else (a session's hook, a
+frontend, a pull) refreshed the context in the last five minutes.
 
 **A failed read is a line, never a silence.** If the state directory cannot be read (no
 `baton-hook` binary) there is one `unreadable` line and nothing else. Also `unreadable`, and the
