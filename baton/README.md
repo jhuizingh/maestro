@@ -985,12 +985,13 @@ Everything tailorable lives in your workspace repo:
   (plus `home_session` for the `tmux-session` home mode above).
 - **Reply convention**: not configured. Baton tells every home session to head per-task parts of
   its replies with `### <task-id>`, so a reader such as fermata can show each task its own part of
-  the conversation, and to pose every question for the user with the tracker's `decide`
+  the conversation, and to pose every question for the user with the tracker's `ask`
   ([`references/orchestrator-replies.md`](./references/orchestrator-replies.md)).
 - **Asking questions**: not configured. Every baton session, worker or home, is told to ask in
   plain text as a numbered list ending `Reply with a number, or your own answer.`, never through
   a modal picker such as `AskUserQuestion` (fermata can type an answer but cannot answer a
-  dialog), and to pose the same question with `decide` in the same turn
+  dialog). `tracker.sh ask` records the question as a decision and prints that text. A question
+  written by hand in the same format is recorded by the turn-end hook, so it reaches fermata too
   ([`references/asking-questions.md`](./references/asking-questions.md)).
 - **`guidance.md`** — evolving preferences the skills load and honor on every run.
 - **Retrospective** (toggleable) — after configured points, baton asks "what could have gone

@@ -9,6 +9,7 @@
 //! Fails open: a missing script, an unreadable payload or a panic allows the call and says nothing.
 
 mod agent;
+mod asks;
 mod event;
 mod glob;
 mod guard_foreign;

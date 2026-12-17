@@ -285,11 +285,15 @@ _fill() {
 # stderr and never changes the verb's output or exit status. Without the baton-hook binary
 # `hooks/run` skips it silently. Skipped with no resolved context (nothing names the directory),
 # and when BATON_STATE_WRITE_THROUGH=off (tests that are not about it).
+#
+# A `decide` and a `reply --kind answer` are also logged as the task's `question` and `answer`
+# events (state.md, "events/"): `--asked`/`--answered` name the decision, and baton-hook, the only
+# writer of the event log, takes the rest from the decisions it is given.
 _write_through() { # $1 = verb, $2 = the verb's output, then the verb's args
   local verb="$1" out="$2"; shift 2
   [ "${BATON_STATE_WRITE_THROUGH:-}" = off ] && return 0
   [ -n "$CTX" ] || return 0
-  local cname leaf parts get dec="" br="" res
+  local cname leaf parts ev=() get dec="" br="" res
   cname="${P_NAME:-}"
   [ -n "$cname" ] || return 0
   case "$verb" in
@@ -321,12 +325,32 @@ _write_through() { # $1 = verb, $2 = the verb's output, then the verb's args
   [ -n "$get" ] && parts+=(--tracker "$get")
   [ -n "$dec" ] && parts+=(--decisions "$dec")
   [ -n "$br" ] && parts+=(--branches "$br")
-  res="$("$HERE/../hooks/run" state observe </dev/null --context "$cname" --leaf "$leaf" "${parts[@]}" 2>&1 >/dev/null)" && return 0
+  case "$verb" in
+    decide) ev=(--asked "$(printf '%s' "$out" | tail -1 | tr -d '[:space:]')") ;;
+    reply) _is_answer "$@" && ev=(--answered "${2:-}") ;;
+  esac
+  res="$("$HERE/../hooks/run" state observe </dev/null --context "$cname" --leaf "$leaf" "${parts[@]}" ${ev[@]+"${ev[@]}"} 2>&1 >/dev/null)" && return 0
+  # A binary that has `observe` but not the event flags still gets the snapshot; only the event
+  # is lost, and baton:doctor reports the stale binary.
+  case "$res" in
+    *"observe takes no '--asked'"*|*"observe takes no '--answered'"*|*"unknown option '--asked'"*|*"unknown option '--answered'"*)
+      res="$("$HERE/../hooks/run" state observe </dev/null --context "$cname" --leaf "$leaf" "${parts[@]}" 2>&1 >/dev/null)" && return 0 ;;
+  esac
   # A binary older than this plugin has no `observe`: skipped silently, as with no binary at all.
   # baton:doctor reports the stale binary; repeating it on every tracker write would be noise.
   case "$res" in *"unknown state verb 'observe'"*) return 0 ;; esac
   echo "tracker: state write-through for $leaf failed (the $verb itself succeeded): ${res:-no detail}" >&2
   return 0
+}
+
+# Whether a reply's args (task, decision, then options) say `--kind answer`.
+_is_answer() {
+  shift 2 2>/dev/null || return 1
+  while [ $# -gt 0 ]; do
+    case "$1" in --kind) [ "${2:-}" = answer ]; return ;; esac
+    shift; [ $# -gt 0 ] && shift      # every option of `reply` takes a value
+  done
+  return 1
 }
 
 # STORE UPKEEP, KICKED AFTER WRITES (jbh-nnz4). Writes and pulls are what make a store slow to
@@ -358,6 +382,87 @@ _write() { # $1 = verb, then its args
   [ "$rc" -eq 0 ] && { _write_through "$verb" "$out" "$@"; _upkeep_kick; }
   return "$rc"
 }
+
+# ASK: one call that does everything a question to the user needs. Composed here from `decide` and
+# `state`, each run through this script again, so every backend has it, relay mode records the two
+# writes it is made of, and the question reaches the state files and the event log as any decision
+# does. It returns at once: the answer comes later, as a message to the session.
+#   ask <task> --question <q> --option <o>… [--rec <n>] [--by <who>] [--id <did>]
+#       [--supersedes <did>]… [--unless-asked-since <time>]
+ASK_FOOTER="Reply with a number, or your own answer."   # baton-hook/src/asks.rs matches this line
+_again() { # run this script on the same tracker, whatever way it was named
+  local o=(--type "$TYPE")
+  [ -n "$TRACKER_DIR" ] && o+=(--tracker "$TRACKER_DIR")
+  if [ -n "$CTX" ]; then bash "$HERE/tracker.sh" "${o[@]}" --context - "$@" <<<"$CTX"
+  else bash "$HERE/tracker.sh" "${o[@]}" "$@" </dev/null; fi
+}
+_ask() {
+  local tid="${1:-}" q="" rec="" by="" since="" opts=() args=() now tj seen did why rc i=0 o m
+  case "$tid" in ''|-*) _die "ask needs a task id" ;; esac
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --question|--option|--rec|--by|--id|--supersedes|--unless-asked-since)
+        [ -n "${2:-}" ] || _die "ask: option '$1' needs a value" ;;
+      *) _die "ask: unknown option '$1'" ;;
+    esac
+    case "$1" in
+      --question) q="$2" ;;
+      --option) opts+=("$2") ;;
+      --rec) rec="$2" ;;
+      --by) by="$2" ;;
+      --unless-asked-since) since="$2" ;;
+    esac
+    [ "$1" = --unless-asked-since ] || args+=("$1" "$2")
+    shift 2
+  done
+  [ -n "$q" ] || _die "ask needs --question"
+  [ "${#opts[@]}" -gt 0 ] || _die "ask needs at least one --option (a question with none is for \`decide\`)"
+  case "$rec" in *[!0-9]*) _die "ask: --rec is an option number, got '$rec'" ;; esac
+
+  # Nothing may be recorded on a task that is missing or closed, so look before the first write.
+  now="$(_again --fresh get-many "$tid" --with decisions)" || return
+  tj="$(jq -c '.[0] // empty' <<<"$now")" || _die "ask: cannot read $tid"
+  [ -n "$tj" ] || { echo "tracker: ask: no task $tid in this tracker" >&2; return 3; }
+  if [ "$(jq -r '.task.status' <<<"$tj")" = closed ]; then
+    echo "tracker: ask: $tid is closed; nothing was recorded" >&2; return 5
+  fi
+  if [ -n "$since" ]; then
+    # The caller (the turn-end hook) only wants questions nobody recorded: one asked since then by
+    # someone else is the session's own record, and an open one with the same text or the same
+    # options is this question asked again.
+    seen="$(jq -r --arg s "$since" --arg by "$by" --arg q "$q" '
+      def secs: (. // "") | sub("\\.[0-9]+"; "") | (try fromdateiso8601 catch null);
+      def n: ascii_downcase | gsub("\\*\\*|\\(recommended\\)"; "") | gsub("\\s+"; " ") | gsub("^ | $"; "");
+      ($s | secs) as $t | ($ARGS.positional | map(n)) as $o
+      | [ (.decisions // [])[]
+          | select(($t != null and (.asked_at | secs) != null and (.asked_at | secs) >= $t
+                    and (.asked_by // "") != $by)
+                   or (.status == "open" and ((.question | n) == ($q | n)
+                                              or ((.options // []) | map(n)) == $o))) ]
+      | last | .id // empty' --args "${opts[@]}" <<<"$tj")" || seen=""
+    if [ -n "$seen" ]; then
+      echo "tracker: ask: already recorded on $tid as $seen; nothing new was recorded" >&2; return 0
+    fi
+  fi
+
+  did="$(_again decide "$tid" "${args[@]}")"; rc=$?
+  [ "$rc" -eq 0 ] || return "$rc"
+  why="$(printf '%s' "$q" | tr -s '[:space:]' ' ')"
+  [ "${#why}" -le 200 ] || why="${why:0:199}…"
+  if ! _again state "$tid" waiting-on-me --why "$why" ${by:+--by} ${by:+"$by"} >/dev/null; then
+    echo "tracker: ask: decision $did is recorded on $tid, but its state is not: run \`tracker.sh state $tid waiting-on-me --why …\`, and do not ask again" >&2
+    return 1
+  fi
+  echo "tracker: ask: recorded as $did on $tid, now waiting-on-me. End your message with the text below." >&2
+  printf '%s\n\n' "$q"
+  for o in "${opts[@]}"; do
+    i=$((i + 1)); m=""; [ "$i" = "$rec" ] && m=" (recommended)"
+    printf '%s. %s%s\n' "$i" "$o" "$m"
+  done
+  printf '\n%s\n' "$ASK_FOOTER"
+}
+if [ "$1" = ask ]; then shift; _ask "$@"; exit $?; fi
 
 WRITE_VERBS=" create update claim close reopen label-add label-remove link note state record-branch update-branch rename-branch decide reply resolve "
 

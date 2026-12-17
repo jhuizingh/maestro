@@ -31,28 +31,33 @@ Reply with a number, or your own answer.
 and it holds every answer while one is open, so a session blocked on a picker stays stuck until
 someone visits its pane. A plain-text question is answered from anywhere: fermata, the pane, or a
 phone. fermata never reads a question out of a last message: an idle session shows up as waiting on
-you only through the `decide` below and the declared state (`waiting-on-me`).
+you only through the recorded decision and the declared state (`waiting-on-me`).
 
-## Queue it as a decision, in the same turn
+## Ask with `ask`
 
-Every question is also recorded with `decide`, so fermata shows it under Decisions and the user can
-answer without visiting the pane. Do it in the same turn as the text, before you stop:
+One command records the question and writes the text for you. Run it as the last step of the turn:
 
 ```bash
-"$TRK" decide <task-id> --question "Merge #12 now?" \
-  --option "Merge and finish" --option "Keep it open" --rec 1 --by session
+"$TRK" ask <task-id> --question "Merge #12 now?" \
+  --option "Merge and finish: checks are green and the branch is current." \
+  --option "Keep it open: wait for the second review." --rec 1 --by session
 ```
+
+It records the decision (so fermata shows it under Decisions and the user can answer without
+visiting the pane), declares the task `waiting-on-me`, and prints the block above. **End your
+message with the printed text, unchanged**: the footer is the last line. Then stop. The answer
+arrives as a message; `ask` does not wait for it.
 
 - **Worker session**: the task is your own leaf (`$LEAF`), `--by session`.
 - **Home session**: the task the question is about, `--by orchestrator`. Head the question's section
   with `### <task-id>` as usual ([orchestrator-replies.md](./orchestrator-replies.md)).
-- The options are the same labels, in the same order, as the numbered list, so `Option 2` means
-  the same thing in both places. `--rec` is the recommended option's number.
-- One `decide` per question. Check `"$TRK" decisions <task-id>` first: an open question does not need
+- Because the text is printed from what was recorded, `Option 2` means the same thing in both
+  places. Don't reword or renumber it. `--rec` is the recommended option's number.
+- One `ask` per question. Check `"$TRK" decisions <task-id>` first: an open question does not need
   posing twice.
 - **A question that replaces an earlier one closes it.** When the work moves on and a new question
   takes the place of one still open (the design changed, the old options no longer apply), pose
-  the new one with `--supersedes <old decision id>` (repeat it for several). The old one is resolved
+  the new one with `ask … --supersedes <old decision id>` (repeat it for several). The old one is resolved
   as `superseded by <new id>` in the same call. A question that no longer matters and has no
   replacement is resolved with an outcome that says why. Never leave one open that you are not
   waiting on: every reader counts it as the user's.
@@ -60,13 +65,28 @@ answer without visiting the pane. Do it in the same turn as the text, before you
   to queue on. Ask it in plain text alone.
 - A backend without the decision verbs (`capabilities.decisions` is not `true`, exit 4) gets the
   plain-text question alone.
+- If `ask` fails, still ask in plain text, and say that it was not recorded.
 
-Declare the task `waiting-on-me` in the same turn, so its declared state says what the pane says
-([declared-state.md](./declared-state.md), "Keeping it current"):
+`decide` and `state` are the two writes `ask` makes. Use them directly only for what `ask` does not
+cover, such as a question with no options to offer.
 
-```bash
-"$TRK" state <task-id> waiting-on-me --why "Merge #12 now?" --by session
-```
+### When a question was not recorded
+
+A session that writes the block by hand and stops still gets it recorded. When a turn ends, baton's
+hook (`baton-hook <agent> event`, Claude Code and kiro alike) looks at the final message for
+questions in exactly this format and runs `ask --by turn-end` for each one:
+
+- The footer must be the last line: of the message in a worker session, whose task is its leaf; of
+  a `### <task-id>` section in a home session, whose task is the one in the heading. A home
+  question under no such heading is recorded nowhere, because nothing says which task it is about.
+- Nothing is recorded when the session recorded a decision on the task itself during that turn, or
+  an open decision has the same question or the same options.
+- It matches the format only. It does not guess whether other text is a question, and it does not
+  look at messages from before the hook was installed.
+
+It runs a few seconds after the turn ends, in the background, so it never delays the session. What
+it did goes to `~/.local/state/baton/hook/asks.log` (under `$XDG_STATE_HOME` when that is set).
+This is a safety net. The session doesn't learn the decision's id from it, so use `ask`.
 
 ## Asking the user to do something
 
@@ -80,7 +100,7 @@ are no options and no decision. Say what to do in plain text, and declare it in 
 
 `--on` is the action as the user should read it; a reader shows it verbatim ("waiting on you: …").
 When the user says it's done, declare `working` and carry on. A question that comes with the
-action ("which room?") is still posed as a decision, as above.
+action ("which room?") is still asked with `ask`, as above.
 
 ## Reading the answer
 
