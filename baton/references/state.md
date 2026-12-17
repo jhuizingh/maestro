@@ -362,7 +362,9 @@ The task object `tracker.sh get` returns (`tracker.md`, "Task object"), without 
 `answered` \| `resolved`), `answer` (`{text, at, by}` \| null), `answered_at`,
 `pending_question` (`{text, at, by}` \| null), `replies` (`[{kind, text, at, by, via}]`),
 `resolved_at`, `resolved_by`, `outcome`, `updated_at`. `question` and each reply's `text` are
-capped. A task with no decisions has `"items": []` once read.
+capped. `asked_by` is free text naming who posed it; baton itself uses `session`, `orchestrator` and
+`turn-end` (a question the turn-end hook recorded because the session had not). A task with no
+decisions has `"items": []` once read.
 
 The task is waiting on the user while any item is `open`. A reader that answers one sends the
 answer through baton; it reaches this file when baton next writes the part, never by the reader
@@ -500,7 +502,7 @@ All fields are owned by the hooks.
 | `idle_since` | time \| null | when it last went `idle` |
 | `ended_at` | time \| null | set with `status: ended` |
 | `turn_started_at` | time \| null | *optional*: when the running (or last) turn began, at its prompt |
-| `declared_state` | string \| null | *optional*, a worker's, set at each turn end: `current` when its task's declared state was written during that turn, `stale` when it is older than the turn, `none` when the task has none ([declared-state.md](./declared-state.md), "The turn-end marker"). Null while a turn runs, for a home session, and before the first turn end |
+| `declared_state` | string \| null | *optional*, a worker's, set at each turn end: `current` when its task's declared state was written during that turn or baton is recording the question the turn ended with, `stale` when it is older than the turn, `none` when the task has none ([declared-state.md](./declared-state.md), "The turn-end marker"). Null while a turn runs, for a home session, and before the first turn end |
 
 ### Session status
 
@@ -625,7 +627,7 @@ Every line has this envelope:
 | `schema` | `2` | |
 | `kind` | string | below. A reader skips a kind it doesn't know |
 | `at` | time | when baton recorded it |
-| `source` | string | who wrote it: `hook:<agent>` (`hook:claude-code`), `skill:<name>` (`skill:pr`), or `refresh` |
+| `source` | string | who wrote it: `hook:<agent>` (`hook:claude-code`), `skill:<name>` (`skill:pr`), `tracker` (a write through `tracker.sh`), or `refresh` |
 | `session_id` | string \| null | the session it came from, if any |
 | `leaf` | string \| null | the task (null in `_home.jsonl`) |
 
@@ -637,8 +639,8 @@ and the kind's own fields:
 | `session-end` | `reason` (string \| null) | a session ends, or is replaced in its pane |
 | `prompt` | `text`, `from` (`person` \| `reader` \| `agent` \| `unknown`) | a prompt is submitted. `reader` is a reader typing on the person's behalf (fermata); `agent` is a prompt the agent queued itself; `unknown` when the hook can't tell |
 | `turn-end` | `message` (the end of the final message), *optional* `tool_calls` (in this turn) | a turn finishes |
-| `question` | `text`, `options` (list), *optional* `decision`, `tool` | the session asks the person something |
-| `answer` | `text`, *optional* `decision`, `from` (`person` \| `reader`) | the question is answered |
+| `question` | `text`, `options` (list), *optional* `decision`, `tool` | the person is asked something: a decision is recorded with `tracker.sh decide` or `ask` (`source: tracker`, `decision` set, `session_id` null), or a session opens a dialog. One line per decision |
+| `answer` | `text`, *optional* `decision`, `from` (`person` \| `reader`) | the question is answered: `tracker.sh reply --kind answer` on the decision (`reader` when it came `--via` a frontend), or the dialog in the session |
 | `permission` | `text`, *optional* `tool`, `resource` | the session asks for a permission |
 | `worker-start` | `worker_id`, `description`, *optional* `agent_type` | a background or sub-agent is started |
 | `worker-stop` | `worker_id`, *optional* `report` (its final text) | it finishes |
@@ -791,9 +793,16 @@ the rest is shared:
 | dialog answered / dismissed | `working` / `idle` | | `answer` when answered |
 | permission request | `needs_permission`, `waiting` | | `permission` |
 | notification | `needs_permission`/`needs_input`, keeping an open `waiting` | | — |
-| turn end | `idle`, `last_message`; a worker's `declared_state`, from the task file's `tracker.state.at` against `turn_started_at` | `last_message` | `turn-end` |
+| turn end | `idle`, `last_message`; a worker's `declared_state`, from the task file's `tracker.state.at` against `turn_started_at`; then a question in the final message that nobody recorded is recorded (below) | `last_message` | `turn-end` |
 | sub-agent start / stop | | | `worker-start` / `worker-stop`, `worker_id` the agent's id |
 | session end | `ended` | | `session-end` |
+
+**The one tracker write the event hook makes.** At a turn end, a final message that ends with a
+question in baton's format ([asking-questions.md](./asking-questions.md), "When a question was not
+recorded") is recorded with `tracker.sh ask --by turn-end`, unless the session did so itself. It
+runs detached, so the hook returns at once, and its `question` line is written by the tracker's
+write-through like any other. kiro's `Stop` payload may carry no final message; the hook then reads
+it from the end of the session's own `messages.jsonl`.
 
 **The one thing the event hook prints.** On a prompt the person typed (not one the agent injected)
 to a worker session, when the task file's `decisions` holds any that are not `resolved`, the hook

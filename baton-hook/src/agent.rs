@@ -226,6 +226,21 @@ impl Agent {
         }
     }
 
+    /// The reply that ended the turn, for an agent whose `Stop` payload doesn't carry it: kiro's,
+    /// from its own session log. `None` when the payload has it, or the log can't be read.
+    pub fn logged_reply(self, session_id: &str) -> Option<String> {
+        match self {
+            Agent::ClaudeCode => None,
+            Agent::Kiro => {
+                let home = std::env::var_os("KIRO_HOME")
+                    .filter(|h| !h.is_empty())
+                    .map(PathBuf::from)
+                    .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".kiro")))?;
+                kiro_reply(&home.join("sessions"), session_id)
+            }
+        }
+    }
+
     /// The tools that start a background or sub-agent.
     pub fn worker_tool(self, tool: &str) -> bool {
         match self {
@@ -312,7 +327,7 @@ fn decode_claude(p: &Value) -> Option<Decoded> {
 
 /// kiro's hook payloads (docs/kiro-agent-plan.md, Appendix A): every one carries `session_id`
 /// (`sess_…`, also in `$KIRO_SESSION_ID`), `hook_event_name` and `cwd`. There is no tool call id,
-/// no last message on `Stop`, and no sub-agent events. `SessionEnd` has a `reason` (`shutdown`).
+/// no last message on `Stop` ([`Agent::logged_reply`] has it), and no sub-agent events. `SessionEnd` has a `reason` (`shutdown`).
 ///
 /// `PermissionRequest` is not recorded: kiro fires it under `--trust-all-tools` too, where nothing
 /// waits on the person, and the payload does not say which case it is.
@@ -353,6 +368,48 @@ fn decode_kiro(p: &Value) -> Option<Decoded> {
         transcript: None,
         subagent: None,
     })
+}
+
+/// How much of the end of a kiro session log is read for the last reply.
+const KIRO_TAIL: u64 = 1024 * 1024;
+
+/// The last thing kiro said in the last turn of `<sessions>/<hash>/<session_id>/messages.jsonl`.
+/// Each line is `{id, timestamp, payload: {type, …}}`; a turn opens with `turn_start`, and a reply
+/// is an `assistant` entry whose `operationType` is `Say`. kiro has written it by the time its
+/// `Stop` hook runs (checked on kiro-cli 3.8.1).
+fn kiro_reply(sessions: &std::path::Path, session_id: &str) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    if session_id.is_empty() || session_id.contains(['/', '\\']) || session_id.starts_with('.') {
+        return None;
+    }
+    let log = std::fs::read_dir(sessions)
+        .ok()?
+        .flatten()
+        .map(|d| d.path().join(session_id).join("messages.jsonl"))
+        .find(|p| p.is_file())?;
+    let mut f = std::fs::File::open(log).ok()?;
+    let from = f.metadata().ok()?.len().saturating_sub(KIRO_TAIL);
+    f.seek(SeekFrom::Start(from)).ok()?;
+    let mut tail = Vec::new();
+    f.read_to_end(&mut tail).ok()?;
+    let mut said = None;
+    // A cut or half-written line doesn't parse and is passed over.
+    for line in tail.split(|b| *b == b'\n') {
+        let Ok(v) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        match str_at(&v, &["payload", "type"]) {
+            Some("turn_start") => said = None,
+            Some("assistant") if str_at(&v, &["payload", "operationType"]) == Some("Say") => {
+                said = str_at(&v, &["payload", "content"])
+                    .filter(|c| !c.trim().is_empty())
+                    .map(str::to_string)
+                    .or(said);
+            }
+            _ => {}
+        }
+    }
+    said
 }
 
 #[cfg(test)]
@@ -407,6 +464,53 @@ mod tests {
         ] {
             assert!(Agent::ClaudeCode.decode(&p).is_none(), "{p}");
         }
+    }
+
+    #[test]
+    fn reads_the_last_reply_of_a_kiro_session() {
+        let dir = std::env::temp_dir().join(format!("baton-hook-kiro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("other/sess_0")).unwrap();
+        let s = dir.join("a6a3/sess_1");
+        std::fs::create_dir_all(&s).unwrap();
+        let write = |entries: &[Value], end: &str| {
+            let l: Vec<String> = entries
+                .iter()
+                .map(|p| json!({"id":"x","timestamp":1,"payload":p}).to_string())
+                .collect();
+            std::fs::write(s.join("messages.jsonl"), l.join("\n") + end).unwrap();
+        };
+        let say = |t: &str| json!({"type":"assistant","content":t,"operationType":"Say"});
+        let turn = json!({"type":"turn_start","turnId":"t"});
+        let think = json!({"type":"assistant","content":"...","operationType":"Reasoning"});
+        write(
+            &[
+                turn.clone(),
+                say("old"),
+                turn.clone(),
+                say("first"),
+                say("Merge?\n1. Yes"),
+                think,
+            ],
+            "\n{\"half",
+        );
+        assert_eq!(
+            kiro_reply(&dir, "sess_1").as_deref(),
+            Some("Merge?\n1. Yes")
+        );
+        // A turn that said nothing has no reply; the turn before it is not its own.
+        write(&[turn.clone(), say("old"), turn.clone()], "\n");
+        assert_eq!(kiro_reply(&dir, "sess_1"), None);
+        // Only the end of a long log is read.
+        write(
+            &[turn, say(&"x".repeat(KIRO_TAIL as usize)), say("end")],
+            "\n",
+        );
+        assert_eq!(kiro_reply(&dir, "sess_1").as_deref(), Some("end"));
+        for id in ["sess_2", "", "../a6a3/sess_1"] {
+            assert_eq!(kiro_reply(&dir, id), None, "{id}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

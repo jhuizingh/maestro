@@ -63,8 +63,8 @@ _silent "a member repo's primary clone"        "$TMP/app"
 _silent "another repo, under a default context" "$TMP/else"
 _silent "a directory that is not a repo"       "$TMP/plain"
 _silent "a linked worktree with no task"       "$TMP/ws-worktrees/loose"
-if _run "$TMP/ws" | _context | grep -qF 'tracker.sh decide'
-then _ok "it says to ask with decide"; else _bad "it says to ask with decide" "no decide in the message"; fi
+if _run "$TMP/ws" | _context | grep -qF 'tracker.sh ask'
+then _ok "it says to ask with \`ask\`"; else _bad "it says to ask with \`ask\`" "no \`tracker.sh ask\` in the message"; fi
 if _run "$TMP/ws" | _context | grep -F 'never a modal picker' | grep -qF 'Reply with a number, or your own answer.'
 then _ok "it says to ask in numbered plain text"; else _bad "it says to ask in numbered plain text" "no plain-text rule in the message"; fi
 ASK="$(_run "$TMP/ws" | _context | sed -n 's/.*format: \([^)]*\)).*/\1/p')"

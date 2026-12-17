@@ -76,7 +76,8 @@ Step 2 exists to catch, and going through the seam removes it by construction.
 ### Writes reach the state directory
 
 After any write verb succeeds (`create`, `update`, `claim`, `close`, `reopen`, `label-add`,
-`label-remove`, `link`, `note`, `state`, the registry verbs and the decision verbs), `tracker.sh`
+`label-remove`, `link`, `note`, `state`, the registry verbs and the decision verbs; `ask` through the
+two it is made of), `tracker.sh`
 reads the task back (`get`, plus `decisions --all` or `list-branches` when the verb touched those,
 in one `get-many` where the backend has it)
 and writes it into the task's file in baton's state directory, so a frontend reading only those
@@ -85,6 +86,11 @@ dispatcher, after the backend has returned, so a backend implements nothing for 
 does nothing for it. It never changes the verb's output or exit status: a failed read-back or state
 write is one line on stderr (a `baton-hook` too old to know `observe` is skipped silently, like a missing one: `baton:doctor` reports it). It needs a resolved context (its name names the directory) and is
 skipped with `BATON_STATE_WRITE_THROUGH=off`, which tests not about it set.
+
+**A question and its answer also become events.** After `decide`, and after `reply --kind answer`,
+the same write appends one `question` or `answer` line, with the decision's id, to the task's event
+log ([state.md](./state.md), "events/"). So every decision is in the log however it was asked:
+from any agent, skill or frontend. A repeat (`decide --id` again) adds no second line.
 
 ### Exit status
 
@@ -202,9 +208,13 @@ flag on `update`.
 | verb | does |
 |---|---|
 | `decide <id> --question <q> [--option <o>]… [--rec <n\|text>] [--by <who>] [--id <did>] [--supersedes <did>]…` | opens a decision on the task; prints **only the new decision id** (`d` + hex, e.g. `d4f2a91`). Adds `needs-decision`. `--rec` is an option number (refused if it names no option) or free text. `--id` exists for relay replay; a normal caller leaves it out. `--supersedes` names an earlier decision on the same task that this question replaces; each is resolved in the same call, after the new one is open, with outcome `superseded by <new id>` and `superseded_by` set. One already resolved is left as it is; one the task does not have is refused with exit 3 before anything is written. Exit 3 for an unknown task. |
+| `ask <id> --question <q> --option <o>… [--rec <n>] [--by <who>] [--id <did>] [--supersedes <did>]… [--unless-asked-since <time>]` | how a session asks the user something: `decide`, then `state <id> waiting-on-me --why <q>`, then **prints the numbered question in baton's format** ([asking-questions.md](./asking-questions.md)) for the session to end its message with. The decision's id goes to stderr. It returns at once; the answer arrives later as a message. Needs at least one `--option` (a question with none is for `decide`), and `--rec` is an option number. Nothing is written for an unknown task (exit 3) or a closed one (exit 5). Exit 1 after the decision was recorded means only the state failed; stderr says so, and asking again would pose it twice. `--unless-asked-since` is for baton's turn-end hook: record nothing, print nothing and exit 0 when somebody else (a different `--by`) asked a decision on the task at or after that time, or an open one has the same question or the same options. |
 | `reply <id> <did> --kind answer\|question\|response\|reopen --text <t> [--by <who>] [--via <channel>]` | records input on one decision. `answer`: the user's answer (the decision becomes `answered`). `question`: the user asked something about it (it stays `open`, with a pending question). `response`: the orchestrator answering that question (clears the pending question; the decision is the user's again). `reopen`: sends an `answered` decision back to `open` because its answer did not address the question; the text says why, and the earlier answer stays in `replies`. A `reopen` on an `open` decision changes nothing and exits 0, so a re-run or relay replay is harmless. Exit 3 for an unknown decision; exit 1 for a resolved one. |
 | `resolve <id> <did> [--outcome <text>] [--by <who>]` | closes a decision: the orchestrator acted on it, or withdrew it. Idempotent. Resolving the task's last unresolved decision removes `needs-decision`. |
 | `decisions <id> [--all]` | array of **decision objects** (below), oldest first: the unresolved ones, or every one with `--all`. |
+
+**`ask` is the dispatcher's, not a backend's.** It is made of `decide` and `state`, so a backend
+that has those has it, and relay mode records those two writes and needs no request of its own.
 
 **Why these exist.** A decision used to be "the latest `DECISION`/`ANSWER` note while
 `needs-decision` is set". In real use that hid a second decision behind the first one (the user

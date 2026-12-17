@@ -13,6 +13,7 @@ const WRITE_VERBS: &[&str] = &[
     "note",
     "state",
     "decide",
+    "ask",
     "reply",
     "resolve",
     "record-branch",

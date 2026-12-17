@@ -4,12 +4,15 @@
 //! on a person's prompt to a worker whose task has unresolved decisions: then it reminds the
 //! session to record and close the ones the prompt answers ([`decisions_note`]).
 //!
+//! At a turn end it also records, through `tracker.sh ask`, a question the session asked in baton's
+//! format and did not record itself ([`unrecorded`]).
+//!
 //! The session file gets every change; the task file (for a worker) gets the hook-owned fields
 //! and `last_activity`; only the event kinds in the contract become log lines.
 
 use crate::agent::{Agent, Decoded, Ev};
 use crate::who::Who;
-use crate::{Hook, Outcome, who};
+use crate::{Hook, Outcome, asks, who};
 use baton_state::model::Body;
 use baton_state::{Event, Session, Store, Tmux, Waiting, read};
 use serde_json::Value;
@@ -17,7 +20,7 @@ use std::io;
 use std::path::PathBuf;
 
 pub fn run(hook: &Hook) -> Outcome {
-    let Some(d) = hook.agent.decode(&hook.payload) else {
+    let Some(mut d) = hook.agent.decode(&hook.payload) else {
         return Outcome::Allow;
     };
     let who = match who::cached(&d.session_id) {
@@ -31,7 +34,18 @@ pub fn run(hook: &Hook) -> Outcome {
     if let Some(who) = who
         && let Ok(store) = Store::open(&who.context)
     {
+        if let Ev::Stop { message } = &mut d.ev
+            && message.is_empty()
+            && let Some(said) = hook.agent.logged_reply(&d.session_id)
+        {
+            *message = said;
+        }
         let _ = apply(&store, hook.agent, &who, &d, &RealProbe);
+        if let Ev::Stop { message } = &d.ev
+            && d.subagent.is_none()
+        {
+            record_asks(&hook.baton, &store, &who, &d.session_id, message);
+        }
         if matches!(
             d.ev,
             Ev::SessionStart { .. } | Ev::Prompt { .. } | Ev::Stop { .. }
@@ -45,6 +59,114 @@ pub fn run(hook: &Hook) -> Outcome {
         }
     }
     Outcome::Allow
+}
+
+/// Record the questions a turn ended with and nobody recorded: start `tracker.sh ask` for them,
+/// detached, so the hook returns at once. What it did, and why it could not, is in `asks.log`.
+fn record_asks(baton: &std::path::Path, store: &Store, who: &Who, sid: &str, message: &str) {
+    let Ok(session) = read::snapshot::<Session>(&store.session_path(sid)) else {
+        return;
+    };
+    let since = session.turn_started_at.unwrap_or(session.started_at);
+    let asks = unrecorded(store, who, message, &since);
+    if asks.is_empty() {
+        return;
+    }
+    let (Some(script), Some(dir)) = (
+        crate::proc::script(baton, "tracker.sh"),
+        baton_state::paths::contexts_root().and_then(|r| Some(r.parent()?.join("hook"))),
+    ) else {
+        return;
+    };
+    let log = dir.join("asks.log");
+    let long = std::fs::metadata(&log).is_ok_and(|m| m.len() > ASKS_LOG_MAX);
+    let out = std::fs::create_dir_all(&dir).and_then(|_| {
+        let mut o = std::fs::OpenOptions::new();
+        o.create(true).write(true);
+        if long {
+            o.truncate(true)
+        } else {
+            o.append(true)
+        };
+        o.open(&log)
+    });
+    let Ok(out) = out else { return };
+    let mut cmd = std::process::Command::new("bash");
+    cmd.arg("-c")
+        .arg(ask_script(&script.to_string_lossy(), &asks, &since))
+        .env("BATON_CONTEXT", &who.context)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(out);
+    if std::path::Path::new(&who.launch_dir).is_dir() {
+        cmd.current_dir(&who.launch_dir);
+    }
+    // Its own process group: the agent may stop the hook's when the hook returns.
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    if cmd.spawn().is_ok() && who.role == "worker" {
+        // The state is being declared for this turn, so a reader must not say it wasn't.
+        let _ = store.update_session(sid, false, |s| {
+            if s.status == "idle" {
+                s.declared_state = Some("current".into());
+            }
+        });
+    }
+}
+
+const ASKS_LOG_MAX: u64 = 256 * 1024;
+
+/// Who the hook records a question as: not `session`, which is a frontend's copy of a dialog.
+const ASKED_BY: &str = "turn-end";
+
+/// The questions in `message` that its turn (from `since`) left unrecorded, each with its task: a
+/// worker's own, and in a home session the one whose `### <task-id>` section asks. A task with any
+/// decision asked in the turn is the session's own doing and is left alone.
+fn unrecorded(store: &Store, who: &Who, message: &str, since: &str) -> Vec<asks::Ask> {
+    let home = who.role == "home";
+    if !home && who.leaf.is_none() {
+        return vec![];
+    }
+    let since = baton_state::parse_time(since);
+    let recorded = |leaf: &str| {
+        let task = read::snapshot::<baton_state::Task>(&store.task_path(leaf)).ok();
+        task.and_then(|t| t.decisions).is_some_and(|d| {
+            d.items.iter().any(|d| {
+                let at = d.asked_at.as_deref().and_then(baton_state::parse_time);
+                at.zip(since).is_some_and(|(a, s)| a >= s)
+            })
+        })
+    };
+    let mut out = asks::parse(message, home);
+    if !home {
+        for a in &mut out {
+            a.leaf = who.leaf.clone();
+        }
+    }
+    out.retain(|a| a.leaf.as_deref().is_some_and(|l| !recorded(l)));
+    out
+}
+
+/// One `tracker.sh ask` per question, in order. A session sometimes leaves its own `decide` running
+/// in the background as the turn ends, so this waits a moment; `ask` then looks for it again.
+fn ask_script(tracker: &str, asks: &[asks::Ask], since: &str) -> String {
+    let q = |s: &str| format!("'{}'", s.replace('\0', "").replace('\'', r"'\''"));
+    let mut sh = String::from("sleep \"${BATON_ASK_SETTLE:-5}\"\n");
+    for a in asks {
+        sh += &format!(
+            "bash {} ask {} --question {}",
+            q(tracker),
+            q(a.leaf.as_deref().unwrap_or_default()),
+            q(&a.question)
+        );
+        for o in &a.options {
+            sh += &format!(" --option {}", q(o));
+        }
+        if let Some(n) = a.rec {
+            sh += &format!(" --rec {n}");
+        }
+        sh += &format!(" --by {ASKED_BY} --unless-asked-since {}\n", q(since));
+    }
+    sh
 }
 
 /// How many unresolved decisions the prompt-time reminder lists by name.
@@ -503,7 +625,8 @@ pub fn apply(
             }
             let (m, n) = (message.clone(), now.clone());
             // A worker's task: was its declared state written in this turn? A fact, read from the
-            // task file the tracker writes through to; nothing here reads the message.
+            // task file the tracker writes through to, not from the message (`record_asks` reads
+            // that, for one fixed format).
             let declared = who.leaf.as_deref().map(|leaf| declared_at(store, leaf));
             edit_session = Box::new(move |s| {
                 s.status = "idle".into();
@@ -1059,6 +1182,70 @@ mod tests {
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         v
+    }
+
+    #[test]
+    fn a_turn_ending_in_an_unrecorded_question_is_found() {
+        let w = world("asks");
+        let store = w.store("jbh");
+        let q = "Merge?\n\n1. Yes (recommended)\n2. No\n\nReply with a number, or your own answer.";
+        let since = "2026-12-03T18:00:00Z";
+        let leaves = |who: &Who, m: &str| -> Vec<String> {
+            unrecorded(&store, who, m, since)
+                .into_iter()
+                .map(|a| a.leaf.unwrap())
+                .collect()
+        };
+        assert_eq!(leaves(&worker(), q), ["jbh-1"]);
+        assert!(leaves(&worker(), "Shall I merge?").is_empty());
+        // Home: only what a task's section asks.
+        assert!(leaves(&home(), q).is_empty());
+        let m = format!("### jbh-1\n{q}\n### jbh-2\nDone.\n### jbh-3\n{q}\n");
+        assert_eq!(leaves(&home(), &m), ["jbh-1", "jbh-3"]);
+
+        let asked = |at: &str| {
+            let d =
+                json!([{"id":"d1","question":"Else?","options":[],"status":"open","asked_at":at}]);
+            store
+                .update_task("jbh-1", true, |t| {
+                    t.decisions = Some(baton_state::observed::Decision::observe(&d, at).unwrap())
+                })
+                .unwrap();
+        };
+        asked("2026-12-03T17:59:59Z");
+        assert_eq!(
+            leaves(&worker(), q),
+            ["jbh-1"],
+            "an earlier turn's question is not this one"
+        );
+        asked(since);
+        assert!(
+            leaves(&worker(), q).is_empty(),
+            "the session recorded its own"
+        );
+        assert_eq!(leaves(&home(), &m), ["jbh-3"]);
+    }
+
+    #[test]
+    fn the_ask_script_quotes_what_the_session_wrote() {
+        let a = asks::Ask {
+            leaf: Some("x-1".into()),
+            question: "It's `$(touch no)`?\nReally".into(),
+            options: vec!["--rec 9; \"a\"".into(), "b".into()],
+            rec: Some(2),
+        };
+        let sh = ask_script("/no such/tracker.sh", &[a], "2026-12-03T18:00:00Z")
+            .replace("bash '/no such/tracker.sh'", "printf '<%s>'");
+        let out = std::process::Command::new("bash")
+            .args(["-c", &sh])
+            .env("BATON_ASK_SETTLE", "0")
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            "<ask><x-1><--question><It's `$(touch no)`?\nReally><--option><--rec 9; \"a\">\
+             <--option><b><--rec><2><--by><turn-end><--unless-asked-since><2026-12-03T18:00:00Z>"
+        );
     }
 
     #[test]
