@@ -499,6 +499,8 @@ while :; do
   if mkdir "$LOCK" 2>/dev/null; then
     printf '%s\n' "$$" >"$LOCK/pid" 2>/dev/null
     trap 'rm -rf "$LOCK"' EXIT
+    # The previous holder may have stored its answer between our last look and taking the lock.
+    _cache_serve "$ENTRY" && exit "$C_RC"
     _fill "$@"
     rm -rf "$LOCK"; trap - EXIT
     exit "$C_RC"
