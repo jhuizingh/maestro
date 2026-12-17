@@ -5,7 +5,7 @@
 # of them may invoke `bd` (or any other backend tool) directly — the single exception is
 # `baton:beads`, which IS the beads backend's own audit skill and says so.
 #
-#   tracker.sh [--context <file|->] [--tracker <dir>] [--type <name>] <verb> [args...]
+#   tracker.sh [--context <file|->] [--tracker <dir>] [--type <name>] [--fresh] <verb> [args...]
 #
 # The full contract — the verb set, the shapes that cross the seam, the branch registry, and
 # what a new backend must implement — lives in references/tracker.md. This header covers only
@@ -41,6 +41,10 @@
 # here and handed to the backend explicitly, which pins it per invocation. A caller does not need
 # to export anything.
 #
+# READ CACHE. Read verbs are answered from a per-machine cache while it is fresh (--fresh, or
+# BATON_TRACKER_CACHE=off, reads the backend); every write through this seam invalidates it. See
+# "THE READ CACHE" below and references/tracker.md, "Keeping the store fast".
+#
 # Requires: jq (yq only via resolve-context.sh).
 
 set -uo pipefail
@@ -52,6 +56,7 @@ DEFAULT_TYPE=beads
 CTX_SRC=""
 TRACKER_DIR=""
 TYPE=""
+FRESH=""
 
 _die() { echo "tracker: $*" >&2; exit 1; }
 
@@ -60,7 +65,8 @@ while [ $# -gt 0 ]; do
     --context) CTX_SRC="${2:-}";     shift 2 || _die "option '$1' needs a value" ;;
     --tracker) TRACKER_DIR="${2:-}"; shift 2 || _die "option '$1' needs a value" ;;
     --type)    TYPE="${2:-}";        shift 2 || _die "option '$1' needs a value" ;;
-    -h|--help) sed -n '2,45p' "$0"; echo; echo "See references/tracker.md for the verb set."; exit 0 ;;
+    --fresh)   FRESH=1; shift ;;
+    -h|--help) sed -n '2,50p' "$0"; echo; echo "See references/tracker.md for the verb set."; exit 0 ;;
     --) shift; break ;;
     -*) _die "unknown option '$1'" ;;
     *) break ;;
@@ -146,6 +152,131 @@ BATON_TRACKER_CONFIG="{}"
 export BATON_TRACKER_CONFIG
 export BATON_TRACKER_LIB="$BACKEND_DIR"
 
+# THE READ CACHE (jbh-j8az). Many sessions read one tracker at once: fermata refreshes, every
+# session's hooks, status and resume. An embedded store (beads) admits one process at a time, so
+# with ~11 sessions every read queued behind the others (one `get` took 20 s at 3% CPU), and even
+# a lone read is a backend process (0.25-1.5 s). Reads far outnumber writes, and every write on
+# this machine comes through this file, so the dispatcher can serve read verbs from a cache it
+# invalidates itself. Done here, once, so every backend and every caller gets it.
+#
+#   WHAT     READ_VERBS below. An answer is cached with its stdout, stderr and exit status, and only
+#            for exit 0 or 3 (a definite answer: found, or not found). `whoami` is not cached (it
+#            reads the environment, not the store), nor is anything else.
+#   WHERE    ${XDG_CACHE_HOME:-~/.cache}/baton/tracker/<type>-<dir>/, per tracker and per machine.
+#            A cache, not state: deleting it at any time is safe. Never in the tracker's own dir.
+#   VALID    while (a) the generation it was read under is still current and (b) it is younger
+#            than BATON_TRACKER_CACHE_TTL seconds (default 60).
+#   GENERATION  a token in <cache>/gen, replaced after every write verb, `sync`, `init` and
+#            `bootstrap`, whatever the cache setting of the process doing it. A read takes the
+#            token BEFORE it asks the backend, so a read that overlapped a write is stored under
+#            the old token and never served. Writes made on other machines arrive here only
+#            through `sync` (a pull), so they invalidate too.
+#   THE TTL  bounds what the generation cannot see: a write made around this seam (`bd` by hand,
+#            baton:beads) and answers that move with the clock (beads' `ready` hides deferred
+#            tasks until their date). A backend stamp of the store was measured and rejected:
+#            on beads a plain `bd show` rewrites the Dolt manifest and grows its journal, so no
+#            file under the store stays still across a read.
+#   SINGLE FLIGHT  concurrent misses on one key wait for the first (a `.lock` directory holding
+#            its pid) instead of all queueing on the store; a dead holder's lock is taken over,
+#            and a waiter gives up after BATON_TRACKER_CACHE_WAIT seconds (default 120) and reads
+#            the backend itself.
+#   BYPASS   --fresh (before the verb) reads the backend and refreshes the entry;
+#            BATON_TRACKER_CACHE=off reads the backend and leaves the cache alone.
+# Any failure to read or write the cache just means asking the backend, as before.
+READ_VERBS=" get get-many list ready children deps label-list decisions list-branches "
+# Keyed by the tracker's physical path, so two spellings of one tracker (a symlink, /var and
+# /private/var) share one cache, and a write through either invalidates both. No cache for a
+# tracker directory that does not exist.
+CACHE_DIR=""; CACHE_TRACKER=""
+if [ -n "$TRACKER_DIR" ]; then
+  CACHE_TRACKER="$(cd "$TRACKER_DIR" 2>/dev/null && pwd -P)" || CACHE_TRACKER=""
+  [ -n "$CACHE_TRACKER" ] \
+    && CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/baton/tracker/$TYPE-${CACHE_TRACKER//[^A-Za-z0-9.-]/_}"
+fi
+CACHE_TTL="${BATON_TRACKER_CACHE_TTL:-60}"; case "$CACHE_TTL" in ''|*[!0-9]*) CACHE_TTL=60 ;; esac
+CACHE_WAIT="${BATON_TRACKER_CACHE_WAIT:-120}"; case "$CACHE_WAIT" in ''|*[!0-9]*) CACHE_WAIT=120 ;; esac
+
+_now() { if [ -n "${EPOCHSECONDS:-}" ]; then printf '%s' "$EPOCHSECONDS"; else date +%s; fi; }
+
+# The cache directory for this tracker, created on first use. Its `dir` file holds the tracker's
+# physical path: two paths that flatten to one name never share entries.
+_cache_ready() {
+  [ -n "$CACHE_DIR" ] || return 1
+  local d=""
+  [ -r "$CACHE_DIR/dir" ] && IFS= read -r d <"$CACHE_DIR/dir"
+  [ "$d" = "$CACHE_TRACKER" ] && return 0
+  [ -n "$d" ] && return 1
+  mkdir -p "$CACHE_DIR" 2>/dev/null && chmod 700 "$CACHE_DIR" 2>/dev/null || return 1
+  printf '%s\n' "$CACHE_TRACKER" >"$CACHE_DIR/dir" 2>/dev/null || return 1
+  # A new tracker cache is the moment to drop those of trackers that no longer exist (a moved
+  # tracker, a test's scratch one), so the directory stays as long as this machine's trackers.
+  local o od
+  for o in "${CACHE_DIR%/*}"/*/; do
+    o="${o%/}"; od=""
+    [ "$o" = "$CACHE_DIR" ] && continue
+    [ -r "$o/dir" ] && IFS= read -r od <"$o/dir"
+    [ -n "$od" ] && [ ! -e "$od" ] && rm -rf "$o" 2>/dev/null
+  done
+  return 0
+}
+
+# Replace the generation. Called after anything that may have changed the store.
+_cache_bump() {
+  _cache_ready || return 0
+  local tmp="$CACHE_DIR/.gen.$$.$RANDOM"
+  printf '%s.%s.%s.%s\n' "$(_now)" "$$" "$RANDOM" "$RANDOM" >"$tmp" 2>/dev/null \
+    && mv -f "$tmp" "$CACHE_DIR/gen" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+  return 0
+}
+
+# AN ENTRY is one file: line 1 `v1 <generation> <epoch> <exit status>`, line 2 the key, line 3 the
+# backend's stderr (`\` and newlines escaped, so it is one line), then its stdout byte for byte.
+# Only the three header lines are parsed: the body (a `list` can be 700 KB) is never held in a
+# shell variable, where bash's pattern operators would make splitting it quadratic.
+
+# Serve entry $1 when it is valid for key $KEY under generation $GEN, setting C_RC; otherwise
+# print nothing and return 1.
+_cache_serve() {
+  local meta key err v g t rc age
+  [ -r "$1" ] || return 1
+  {
+    IFS= read -r meta && IFS= read -r key && IFS= read -r err || return 1
+    [ "$key" = "$KEY" ] || return 1
+    read -r v g t rc <<<"$meta"
+    [ "$v" = v1 ] && [ "$g" = "$GEN" ] || return 1
+    case "$t" in ''|*[!0-9]*) return 1 ;; esac
+    case "$rc" in 0|3) ;; *) return 1 ;; esac
+    age=$(( $(_now) - t ))
+    [ "$age" -ge 0 ] && [ "$age" -lt "$CACHE_TTL" ] || return 1
+    # `read` leaves a regular file's offset just past the header. Once the body has started it is
+    # served, even if the reader goes away mid-way: a second answer must never follow it.
+    cat; true
+  } <"$1" || return 1
+  [ -n "$err" ] && printf '%b\n' "$err" >&2
+  C_RC="$rc"
+}
+
+# Read the backend, pass its answer on, and store it under the generation taken before the read.
+_fill() {
+  local outf="$CACHE_DIR/.out.$$.$RANDOM" errf="$CACHE_DIR/.err.$$.$RANDOM" tmp err="" esc
+  if ! : >"$outf" 2>/dev/null; then _read "$@"; C_RC=$?; return 0; fi
+  ( _read "$@" ) >"$outf" 2>"$errf"; C_RC=$?   # a subshell: the composed get-many may _die
+  [ -r "$errf" ] && IFS= read -r -d '' err <"$errf"
+  while [ "${err%$'\n'}" != "$err" ]; do err="${err%$'\n'}"; done
+  cat "$outf"
+  [ -n "$err" ] && printf '%s\n' "$err" >&2
+  case "$C_RC" in
+    0|3)
+      esc="${err//\\/\\\\}"; esc="${esc//$'\n'/\\n}"
+      tmp="$CACHE_DIR/.tmp.$$.$RANDOM"
+      { printf 'v1 %s %s %s\n%s\n%s\n' "$GEN" "$(_now)" "$C_RC" "$KEY" "$esc" && cat "$outf"; } >"$tmp" 2>/dev/null \
+        && mv -f "$tmp" "$ENTRY" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+      ;;
+  esac
+  rm -f "$outf" "$errf" 2>/dev/null
+  return 0
+}
+
 # WRITE-THROUGH. After a write verb succeeds, the task's file in baton's state directory
 # (references/state.md) is brought up to what the tracker shows now: its `tracker` part from `get`,
 # plus `decisions` after a decision verb and `branches` after a registry verb. Done here, once, so
@@ -222,6 +353,7 @@ _upkeep_kick() {
 _write() { # $1 = verb, then its args
   local verb="$1" out rc; shift
   out="$(bash "$BACKEND" "$verb" "$@")"; rc=$?
+  _cache_bump   # even when it failed: a failed write may still have changed something
   [ -n "$out" ] && printf '%s\n' "$out"
   [ "$rc" -eq 0 ] && { _write_through "$verb" "$out" "$@"; _upkeep_kick; }
   return "$rc"
@@ -257,6 +389,7 @@ case "$WRITE_VERBS" in
         fi
       done
       OUT="$(bash "$BACKEND" "$VERB" ${ARGS[@]+"${ARGS[@]}"})"; RC=$?
+      _cache_bump
       [ -n "$OUT" ] && printf '%s\n' "$OUT"
       if [ "$RC" -eq 0 ]; then
         _write_through "$VERB" "$OUT" ${ARGS[@]+"${ARGS[@]}"}
@@ -276,9 +409,10 @@ esac
 # per task). Its answer is fully defined by get, decisions --all and list-branches, so a backend
 # that exits 4 gets it built from those here, exactly, and a caller never needs a fallback path.
 # A part a backend cannot give (exit 4) is left out of that entry, as the verb itself would.
-if [ "$1" = get-many ]; then
+_get_many() {
+  local OUT RC WITH IDS SEEN RES ID T E D B W
   OUT="$(bash "$BACKEND" "$@")"; RC=$?
-  [ "$RC" -eq 4 ] || { [ -n "$OUT" ] && printf '%s\n' "$OUT"; exit "$RC"; }
+  [ "$RC" -eq 4 ] || { [ -n "$OUT" ] && printf '%s\n' "$OUT"; return "$RC"; }
   shift
   WITH=""; IDS=()
   while [ $# -gt 0 ]; do
@@ -310,16 +444,73 @@ if [ "$1" = get-many ]; then
       elif [ "$RC" -ne 4 ]; then _die "get-many: list-branches $ID failed"; fi ;;
     esac
     printf '%s\n' "$E"
-  done)" || exit 1
+  done)" || return 1
   jq -cs . <<<"$RES"
-  exit $?
-fi
+}
 
-# A sync moves the store (a pull merges the remote's commits in), so it kicks upkeep too.
+# A read verb, from the backend.
+_read() {
+  if [ "$1" = get-many ]; then _get_many "$@"; return; fi
+  bash "$BACKEND" "$@"
+}
+
+# A sync moves the store (a pull merges the remote's commits in), so it kicks upkeep too, and
+# invalidates the read cache: this is how other machines' writes reach it.
 if [ "$1" = sync ]; then
   bash "$BACKEND" "$@"; RC=$?
+  _cache_bump
   [ "$RC" -eq 0 ] && _upkeep_kick
   exit "$RC"
 fi
 
-exec bash "$BACKEND" "$@"
+case "$READ_VERBS" in
+  *" $1 "*) ;;
+  *)
+    case "$1" in
+      init|bootstrap) bash "$BACKEND" "$@"; RC=$?; _cache_bump; exit "$RC" ;;
+    esac
+    exec bash "$BACKEND" "$@"
+    ;;
+esac
+
+# ---- a read verb, through the cache (THE READ CACHE, above) ----------------------------------
+if [ "${BATON_TRACKER_CACHE:-}" = off ] || ! _cache_ready; then
+  _read "$@"; exit $?
+fi
+# The key quotes every argument, so it is unambiguous and holds no newline. The file name is the
+# key made safe, or its checksum when long; the key itself is stored in the entry and compared,
+# so two keys that share a name only ever miss.
+printf -v KEY '%q ' "$@"
+NAME="${KEY% }"; NAME="${NAME// /,}"; NAME="${NAME//[^A-Za-z0-9.,-]/_}"
+if [ "${#NAME}" -gt 120 ]; then
+  NAME="$(printf '%s' "$KEY" | cksum)"; NAME="h${NAME// /-}"
+fi
+ENTRY="$CACHE_DIR/$NAME"
+LOCK="$CACHE_DIR/.$NAME.lock"
+GEN=none; [ -r "$CACHE_DIR/gen" ] && IFS= read -r GEN <"$CACHE_DIR/gen"; GEN="${GEN:-none}"
+C_RC=1
+
+if [ -n "$FRESH" ]; then _fill "$@"; exit "$C_RC"; fi
+_cache_serve "$ENTRY" && exit "$C_RC"
+
+# A miss. One process per key reads the backend; the others wait for its entry.
+WAITED=0
+while :; do
+  if mkdir "$LOCK" 2>/dev/null; then
+    printf '%s\n' "$$" >"$LOCK/pid" 2>/dev/null
+    trap 'rm -rf "$LOCK"' EXIT
+    _fill "$@"
+    rm -rf "$LOCK"; trap - EXIT
+    exit "$C_RC"
+  fi
+  sleep 0.1; WAITED=$((WAITED + 1))
+  _cache_serve "$ENTRY" && exit "$C_RC"
+  HOLDER=""; [ -r "$LOCK/pid" ] && IFS= read -r HOLDER <"$LOCK/pid"
+  if [ -n "$HOLDER" ] && ! kill -0 "$HOLDER" 2>/dev/null; then
+    rm -rf "$LOCK"; continue      # its reader died: take the lock over
+  fi
+  [ -d "$LOCK" ] || continue      # released without a usable entry (another generation): our turn
+  if [ "$WAITED" -ge $((CACHE_WAIT * 10)) ]; then
+    _fill "$@"; exit "$C_RC"
+  fi
+done

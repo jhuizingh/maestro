@@ -717,6 +717,12 @@ background once they go quiet (`task_tracking.upkeep`, default on), and `baton:d
 health times a read and warns when it is slow. See "Keeping the store fast" in
 [`references/tracker.md`](./references/tracker.md).
 
+From 0.68.0 `tracker.sh` answers read verbs (`get`, `get-many`, `list`, `ready`, …) from a read
+cache in `~/.cache/baton/tracker/`, so many sessions reading one tracker no longer queue on its
+store: eight parallel reads went from 2–3 s to 0.12 s. Every write through the seam and every
+`sync` invalidates it at once; a write made around the seam (`bd` by hand) shows within 60 s
+(`BATON_TRACKER_CACHE_TTL`), or at once with `tracker.sh --fresh`.
+
 The `baton-hook` binary writes the files, through the `baton-state` library that Rust readers use
 too: `baton-hook <agent> event` on every session hook (`claude-code` or `kiro`), and
 `baton-hook state …` from `baton:start`, `resume`, `pr`, `finish`, `cleanup-worktrees`, the

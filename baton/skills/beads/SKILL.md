@@ -22,6 +22,12 @@ One thing the seam already fixed: baton's own reads and writes can no longer suf
 `BEADS_DIR` drift in Step 2, because `tracker.sh` pins the tracker location on every call. Step 2
 still matters — for `bd` run by hand, and for anything outside baton sharing the shell.
 
+The seam's read cache is the other thing `bd` run directly goes around: `tracker.sh` serves reads
+from it and invalidates it only on writes made through itself. A fix made with `bd` here (or a
+`bd dolt pull` the user runs) reaches baton's reads within 60 s (`BATON_TRACKER_CACHE_TTL`), or at
+once for a read made with `tracker.sh --fresh`. See "Keeping the store fast" in
+`../../references/tracker.md`.
+
 ### Step 1 — Resolve the tracker to audit
 
 If the skill's argument is a path, use it as `TRACKER`. Otherwise resolve the active context:
