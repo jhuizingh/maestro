@@ -136,14 +136,15 @@ fi
 # --- one at a time ----------------------------------------------------------------------------
 LOCK="$SD/.refresh.running"
 if [ -z "$TASK" ]; then
-  if ! mkdir "$LOCK" 2>/dev/null; then
+  . "$(cd "$(dirname "$0")" && pwd)/lib-lock.sh"
+  if ! _lock_take "$LOCK"; then
     P="$(cat "$LOCK/pid" 2>/dev/null)"
+    [ -n "$P" ] || { sleep 0.2; P="$(cat "$LOCK/pid" 2>/dev/null)"; }   # taken, its pid not written yet
     if [[ "$P" =~ ^[0-9]+$ ]] && kill -0 "$P" 2>/dev/null; then
       _say running "another refresh (pid $P) is under way"; exit 0
     fi
-    rm -rf "$LOCK"; mkdir "$LOCK" 2>/dev/null || { _say running "another refresh just started"; exit 0; }
+    rm -rf "$LOCK"; _lock_take "$LOCK" || { _say running "another refresh just started"; exit 0; }
   fi
-  echo $$ >"$LOCK/pid"
 fi
 TMPD="$(mktemp -d "${TMPDIR:-/tmp}/baton-refresh.XXXXXX")" || _die "cannot make a temp directory"
 trap 'rm -rf "$TMPD"; [ -z "$TASK" ] && rm -rf "$LOCK"' EXIT

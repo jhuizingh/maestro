@@ -34,7 +34,7 @@ export XDG_CACHE_HOME="$TMP/cache" BATON_TRACKER_CACHE=off
 
 # A plugin tree: scripts/, hooks/run, and the plugin.json baton-hook reads its version from.
 P="$TMP/baton"; S="$P/scripts"; mkdir -p "$S/tracker" "$S/forge" "$P/hooks" "$P/.claude-plugin"
-cp "$HERE/state.sh" "$HERE/pr-review.sh" "$HERE/tracker.sh" "$HERE/tracker-relay.sh" "$HERE/forge.sh" "$S/"
+cp "$HERE/state.sh" "$HERE/lib-lock.sh" "$HERE/pr-review.sh" "$HERE/tracker.sh" "$HERE/tracker-relay.sh" "$HERE/forge.sh" "$S/"
 cp "$HERE"/tracker/lib-*.sh "$S/tracker/"
 cp "$HERE/../hooks/run" "$P/hooks/"
 cp "$HERE/../.claude-plugin/plugin.json" "$P/.claude-plugin/"
