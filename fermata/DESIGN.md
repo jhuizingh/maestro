@@ -500,7 +500,7 @@ These go into the context's `guidance.md` and worker brief, not into fermata:
 
 - A worker's Agent `description` starts with its task id.
 - A worker, or the sweep, updates the context's status file for the task (for example `STATUS.md`).
-- Decisions are posed with `tracker.sh decide` (question, options, recommendation) and closed
+- Decisions are posed with `tracker.sh ask` (question, options, recommendation) and closed
   with `tracker.sh resolve` once acted on; `reply --kind response` answers a user's question.
   The verbs keep the `needs-decision` label in step. A `DECISION (…)` note with the label is
   the legacy form and is still read; so are `DECISION` notes left as the task's last notes
@@ -1275,7 +1275,7 @@ question is a decision like any other.
   the session and `since`, and syncs. Options are the labels; a `(Recommended)` label is the
   recommendation; posed `--by session`. A question in a home session, or one fermata was not
   running to see, is not mirrored. This is a safety net: baton tells every session never to open
-  a picker, and to ask in numbered plain text posed with `decide` instead (baton's
+  a picker, and to ask in numbered plain text with `tracker.sh ask` instead (baton's
   `references/asking-questions.md`), so a home session's questions reach Decisions too. An answer
   picked here is typed as `Option N: <label>`, prefixed `[fermata <task> <decision> answer]` like
   any decision reply.
@@ -1304,8 +1304,9 @@ question is a decision like any other.
   mirrored decision stands for it: at once for a question (until the tracker has it), always for a
   permission, plan or elicitation dialog. A tracker decision whose dialog is open says "open in
   the pane". Only a structural dialog (`delivery::open_prompt`) becomes a decision: a session idle
-  at its input line with no dialog is never one, whatever its last message says. A session that
-  wants an answer records it with `decide`, and that decision is what shows. An older record
+  at its input line with no dialog is never one: fermata does not read its last message. A session
+  that wants an answer records it with `tracker.sh ask`, or baton's turn-end hook records the
+  question for it, and that decision is what shows. An older record
   with no `prompt` falls back to its `status_message`, so no dialog is ever textless.
 - **What an idle session waits on** (`prompts::waiting_on`, also the API's `waiting_on`). Read
   from baton's records alone, never from the session's last message: the task's declared state,

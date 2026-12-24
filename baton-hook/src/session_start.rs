@@ -146,12 +146,13 @@ fn home_message(name: &str, baton: &Path) -> String {
         "This is the home (orchestrator) session of baton context {name}. \
          Head each part of a reply that is about a task with a line `### <task-id>`, unless the turn \
          answers a single `[fermata <task-id>] …` message. \
-         Ask the user in plain text, never a modal picker such as AskUserQuestion: the question, \
-         numbered options with the recommendation marked, then `Reply with a number, or your own \
-         answer.` In the same turn, pose it with `tracker.sh decide <task-id> --question … --option …` \
-         (one per question, never a free-text DECISION note; format: {ask}), and \
-         `tracker.sh resolve` it once acted on; a question that replaces one still open is posed \
-         with `--supersedes <old decision-id>`. \
+         Ask the user in plain text, never a modal picker such as AskUserQuestion: run \
+         `tracker.sh ask <task-id> --question … --option … --rec <n> --by orchestrator`, which \
+         records the decision and `waiting-on-me` and prints the numbered question, then end that \
+         task's section with the printed text, unchanged, down to its last line `Reply with a \
+         number, or your own answer.` (one `ask` per question, never a free-text DECISION note; \
+         format: {ask}), and `tracker.sh resolve` it once acted on; a question that replaces one \
+         still open is asked with `--supersedes <old decision-id>`. \
          When you answer a `[fermata <task-id> <decision-id> question]` message, also record it with \
          `tracker.sh reply <task-id> <decision-id> --kind response`. \
          When you write to a task (note, state, decision, message to its worker), say so in its \
@@ -171,18 +172,19 @@ fn worker_message(agent: Agent, ctx: &str, leaf: &str, br: &str, baton: &Path) -
         "This session is in a baton worktree (context: {ctx}) for bead {leaf} on branch {br}. \
          Run the {resume} skill to load the task and continue where it left off. \
          When you need the user to decide something, never open a modal picker such as \
-         AskUserQuestion: ask in plain text (the question, numbered options with the recommendation \
-         marked, then `Reply with a number, or your own answer.`) and, in the same turn, pose it with \
-         `tracker.sh decide {leaf} --question … --option … --by session`. \
+         AskUserQuestion: run `tracker.sh ask {leaf} --question … --option … --rec <n> --by session`, \
+         which records the decision and `waiting-on-me` and prints the numbered question, then end \
+         your message with the printed text, unchanged, down to its last line `Reply with a number, \
+         or your own answer.` \
          A message `[fermata <task-id> <decision-id> answer] …` is the user's answer to that decision \
          (fermata has already recorded it): act on it, then `tracker.sh resolve` it. \
          An answer typed in this pane is recorded by you: `tracker.sh reply <task-id> <decision-id> \
          --kind answer --by user --text …`, then resolve it once acted on. A question that replaces \
-         one still open is posed with `--supersedes <old decision-id>`, which closes the old one. \
+         one still open is asked with `--supersedes <old decision-id>`, which closes the old one. \
          One ending `question]` is a question about the decision: answer it, record your answer with \
          `tracker.sh reply <task-id> <decision-id> --kind response`, and leave the decision open. \
          Before ending a turn that waits on the user, declare it in that turn: \
-         `tracker.sh state {leaf} waiting-on-me --why …` with a question, \
+         `ask` does it for a question, \
          `tracker.sh state {leaf} waiting-on-action --on \"<what the user must do>\"` when they have \
          to do something, `working` once you carry on; after a merge, never leave \
          `waiting-on-review` behind. The turn-end hook records whether you did ({decl}). \
@@ -206,6 +208,12 @@ mod tests {
         assert!(kiro.contains("Run the baton-resume skill"));
         assert!(!kiro.contains("baton:resume"));
         assert!(cc.contains("tracker.sh state x-1 waiting-on-action --on"));
+        for m in [&cc, &kiro] {
+            assert!(m.contains("tracker.sh ask x-1 --question"));
+            assert!(m.contains(crate::asks::FOOTER));
+        }
+        assert!(home_message("c", b).contains("tracker.sh ask <task-id> --question"));
+        assert!(home_message("c", b).contains(crate::asks::FOOTER));
         assert!(cc.contains("/b/references/declared-state.md"));
         assert!(home_message("c", b).contains("waiting-on-action"));
     }

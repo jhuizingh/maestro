@@ -1147,6 +1147,75 @@ printf '#!/bin/sh\necho "baton-hook state: unknown state verb '"'"'observe'"'"'"
 STUB_DB="$STUBDB" PATH="$STUBBIN:$PATH" XDG_STATE_HOME="$WTSTATE" BATON_HOOK_BIN="$TMP/old-hook" \
   bash "$TRACKER" --context "$WTCTX" label-add wt-2 y >/dev/null 2>"$TMP/wt-err"
 _eq "a binary older than the plugin is skipped silently" "$(cat "$TMP/wt-err")" ""
+
+# The event log (state.md, "events/"): a decision's question and answer, once each.
+_e() { jq -rs "$2" "$WTSTATE/baton/contexts/wt/events/$1.jsonl" 2>/dev/null; }
+_eq "decide logged one question event, with its decision id" \
+    "$(_e wt-1 'map(select(.kind == "question")) | map("\(.text)|\(.options | join("/"))|\(.decision)|\(.source)") | join(";")')" \
+    "Which way?|left/right|$DID|tracker"
+_eq "reply --kind answer logged the matching answer event" \
+    "$(_e wt-1 'map(select(.kind == "answer")) | map("\(.text)|\(.decision)|\(.from)") | join(";")')" "left|$DID|person"
+_mkissue wt-3 open
+D3="$(_w decide wt-3 --question "Ship it?" --option yes --option no 2>/dev/null)"
+_w reply wt-3 "$D3" --kind question --text "what breaks?" >/dev/null 2>&1
+_w reply wt-3 "$D3" --text yes --via fermata --kind answer >/dev/null 2>&1
+_eq "a question about a decision is no answer; one through a frontend is the reader's" \
+    "$(_e wt-3 'map("\(.kind):\(.from // "")") | join(",")')" "question:,answer:reader"
+cat >"$TMP/mid-hook" <<'MID'
+#!/bin/sh
+case " $* " in *" --asked "*) echo "baton-hook state: unknown option '--asked'" >&2; exit 1 ;; esac
+echo "$*" >>"$MID_LOG"
+MID
+chmod +x "$TMP/mid-hook"
+MID_LOG="$TMP/mid.log" STUB_DB="$STUBDB" PATH="$STUBBIN:$PATH" XDG_STATE_HOME="$WTSTATE" BATON_HOOK_BIN="$TMP/mid-hook" \
+  bash "$TRACKER" --context "$WTCTX" decide wt-3 --question "Again?" >/dev/null 2>"$TMP/wt-err"
+_eq "a binary without the event flags still gets the snapshot, silently" \
+    "$(grep -c 'state observe' "$TMP/mid.log"):$(cat "$TMP/wt-err")" "1:"
+
+echo
+echo "ask: the question, the decision and the declared state in one call"
+_mkissue wt-4 open
+OUT="$(_w ask wt-4 --question "Merge #12 now?" --option "Merge: checks are green" --option "Wait" --rec 1 --by session 2>"$TMP/wt-err")"; RC=$?
+WANT="Merge #12 now?
+
+1. Merge: checks are green (recommended)
+2. Wait
+
+Reply with a number, or your own answer."
+_eq "ask prints exactly the question block"          "$RC:$OUT" "0:$WANT"
+D4="$(_f wt-4 '.decisions.items[0].id')"
+_has "  and names the decision on stderr"            "$(cat "$TMP/wt-err")" "recorded as $D4 on wt-4"
+_eq "  the decision is open, with the recommendation" \
+    "$(_f wt-4 '.decisions.items[0] | "\(.status)|\(.recommendation)|\(.asked_by)"')" "open|1|session"
+_eq "  the task waits on the user, and says for what" "$(_f wt-4 '.tracker.state | "\(.state)|\(.why)"')" "waiting-on-me|Merge #12 now?"
+_eq "  and one question event is logged"             "$(_e wt-4 'map(.kind + ":" + .decision) | join(",")')" "question:$D4"
+OUT="$(_w ask wt-4 --question "**Merge #12  now?**" --option a --option b --by turn-end --unless-asked-since 2099-01-01T00:00:00Z 2>"$TMP/wt-err")"; RC=$?
+_eq "the guard skips a question that is already open" "$RC:$OUT:$(_f wt-4 '.decisions.items | length')" "0::1"
+_has "  and says which"                              "$(cat "$TMP/wt-err")" "already recorded on wt-4 as $D4"
+_w ask wt-4 --question "Other words" --option "merge: checks are green (recommended)" --option wait --unless-asked-since 2099-01-01T00:00:00Z >/dev/null 2>&1
+_eq "  or one with the same options"                 "$(_f wt-4 '.decisions.items | length')" "1"
+_w ask wt-4 --question "Another?" --option x --by turn-end --unless-asked-since 2020-01-01T00:00:00.5Z >/dev/null 2>&1
+_eq "  or anything the session asked since then"     "$(_f wt-4 '.decisions.items | length')" "1"
+_w ask wt-4 --question "Another?" --option x --by turn-end --unless-asked-since 2099-01-01T00:00:00Z >/dev/null 2>&1
+_eq "  and records one nobody did"                   "$(_f wt-4 '.decisions.items | length')" "2"
+_w ask wt-4 --question "And this?" --option y --by turn-end --unless-asked-since 2020-01-01T00:00:00Z >/dev/null 2>&1
+_eq "  (still: the session's own record is in range)" "$(_f wt-4 '.decisions.items | length')" "2"
+_w ask wt-4 --question "Instead?" --option z --supersedes "$D4" >/dev/null 2>&1
+_eq "ask passes --supersedes on"                     "$(_f wt-4 ".decisions.items[] | select(.id == \"$D4\") | .status")" "resolved"
+_mkissue wt-5 closed
+_w ask wt-5 --question "Q?" --option a >/dev/null 2>&1; RC=$?
+_eq "ask on a closed task is refused (exit 5), with nothing recorded" "$RC:$(_w decisions wt-5 --all | jq length)" "5:0"
+_w ask no-such-task --question "Q?" --option a >/dev/null 2>&1; RC=$?
+_eq "ask on an unknown task exits 3"                 "$RC" "3"
+_mkissue wt-6 open
+for BAD in "--question Q?" "--option a" "--question Q? --option a --rec 2" "--question Q? --option a --rec x" "--question Q? --option a --nope 1"; do
+  OUT="$(_w ask wt-6 $BAD 2>/dev/null)"; RC=$?
+  _eq "ask $BAD is refused, printing no question"    "$RC:$OUT" "1:"
+done
+_eq "  and none of them recorded anything"           "$(_w decisions wt-6 --all | jq length)" "0"
+OUT="$(STUB_DB="$STUBDB" PATH="$STUBBIN:$PATH" XDG_STATE_HOME="$WTSTATE" BATON_HOOK_BIN="$BATON_HOOK_BIN" \
+  bash "$TRACKER" --context - ask wt-6 --question "Piped?" --option a 2>/dev/null <"$WTCTX" | head -1)"
+_eq "ask works with the context on stdin"            "$OUT:$(_f wt-6 '.tracker.state.state')" "Piped?:waiting-on-me"
 OUT="$(_w decide no-such-task --question "Q?" 2>/dev/null)"; RC=$?
 _eq "a failed tracker write keeps its exit status"   "$RC" "3"
 _eq "  and writes nothing"                           "$([ -e "$WTDIR/no-such-task.json" ] && echo yes || echo no)" "no"

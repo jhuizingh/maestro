@@ -118,7 +118,7 @@ writes the new state **at the step that changes it**, not later:
 | when | declare |
 |---|---|
 | the session stops for the user to do something | `waiting-on-action --on "<the action>"` |
-| the session asks the user a question | `waiting-on-me --why "<the question>"`, with the `decide` |
+| the session asks the user a question | `waiting-on-me --why "<the question>"`, which `tracker.sh ask` declares with the decision |
 | the user did the action, or answered and the session carries on | `working` |
 | a PR opens | `waiting-on-review --on <PR>` (`baton:pr`) |
 | the PR merged and the task is not closing in the same turn (a post-deploy check, a follow-up) | the state that is true now: `waiting-on-action` for a check the user must trigger, `working` for one the session runs, `waiting-until` for a dated one |
@@ -131,21 +131,24 @@ writes the new state **at the step that changes it**, not later:
 ### The turn-end marker
 
 What a session declared is a claim; whether it declared anything *this turn* is a fact baton can
-record without reading a word of the conversation. At every turn end the session hook compares the
+record. At every turn end the session hook compares the
 task's declared state (the task file's `tracker.state.at`) with when the turn began (the session's
 `turn_started_at`, its last prompt) and writes the session file's `declared_state`
 ([state.md](./state.md), sessions):
 
 | `declared_state` | means |
 |---|---|
-| `current` | a state was declared during this turn |
+| `current` | a state was declared during this turn, or the turn ended with a question that baton is recording itself (below) |
 | `stale` | the declared state is older than this turn (or its time can't be read) |
 | `none` | the task has no declared state |
 
-It is null while a turn runs and for a home session. The hook does no text classification: a turn
-that ends with a question in its last message and no declared state reads `stale` or `none`, and
-a reader shows that plainly ("idle, state not declared this turn") beside the declared state,
-rather than guessing from the message what the session is waiting on. A session that ends a turn
+It is null while a turn runs and for a home session. The hook does not guess what a message means.
+It knows one thing: a question in baton's exact format, ending `Reply with a number, or your own
+answer.` When the session recorded none that turn, the hook records it with `tracker.sh ask`, which
+declares `waiting-on-me` ([asking-questions.md](./asking-questions.md), "When a question was not
+recorded"). Any other turn with no declared state, even one whose last message asks something in
+its own words, reads `stale` or `none`, and a reader shows that plainly ("idle, state not declared
+this turn") beside the declared state. A session that ends a turn
 waiting on the user (an answer, an action, a review) should therefore declare that state in the
 turn, even when it is unchanged.
 

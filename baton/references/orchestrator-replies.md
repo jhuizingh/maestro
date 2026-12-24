@@ -34,22 +34,22 @@ Still waiting on review.
 
 ## Asking the user
 
-**Ask in plain text as a numbered list, never a modal picker, and pose the same question with
-`decide` in the same turn.** The format and the reasons are in
+**Ask with `tracker.sh ask`, and end the task's `### <task-id>` section with the numbered text it
+prints. Never open a modal picker.** The format and the reasons are in
 [asking-questions.md](./asking-questions.md); it applies to worker sessions too. Never write a
 question as a free-text note (`note "DECISION …"`), and do not add or remove `needs-decision` by
 hand: the verbs keep it.
 
 ```bash
-"$TRK" decide <task-id> --question "Merge #12 now?" --option "merge and finish" --option "keep open" --rec 1 --by orchestrator
+"$TRK" ask <task-id> --question "Merge #12 now?" --option "merge and finish" --option "keep open" --rec 1 --by orchestrator
 "$TRK" decisions <task-id>                                        # what is still unresolved
 "$TRK" resolve <task-id> <decision-id> --outcome "merged"         # once acted on, or withdrawn
 ```
 
-- One `decide` per question. Each has its own id, so several can be open on one task, and
+- One `ask` per question. Each has its own id, so several can be open on one task, and
   answering one never hides another.
 - Check `decisions` before asking again: an open question does not need posing twice.
-- A question that replaces one still open is posed with `--supersedes <old decision-id>`, which
+- A question that replaces one still open is asked with `--supersedes <old decision-id>`, which
   resolves the old one as superseded; nothing you are no longer waiting on stays open.
 - When the user answers in the chat rather than through fermata, record it on that decision:
   `"$TRK" reply <task-id> <decision-id> --kind answer --by user --text "<the answer>"`.

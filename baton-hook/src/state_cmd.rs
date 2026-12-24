@@ -7,7 +7,7 @@
 //!     [--agent A] [--repo R] [--branch B] [--worktree W] [--tracker JSON]
 //!     [--workflow JSON --cause C] [--no-create]
 //! baton-hook state observe --context C --leaf L [--tracker JSON] [--decisions JSON]
-//!     [--branches JSON]
+//!     [--branches JSON] [--asked ID | --answered ID]
 //! baton-hook state remove --context C --leaf L
 //! baton-hook state prune --context C
 //! baton-hook state derive [--now T] < inputs.json
@@ -40,8 +40,13 @@
 //! only for a task the tracker shows active (`TrackerTask::active`); any other task's file is
 //! updated only if it already exists (it has local work here, or was active until this write).
 //! Each branch keeps the forge's `change` it already had (matched by repo and branch): the forge
-//! is read separately, and a tracker write says nothing about it. Touches neither
-//! `last_activity` nor the event log: a tracker write is not activity on this machine.
+//! is read separately, and a tracker write says nothing about it. It does not touch
+//! `last_activity`: a tracker write is not activity on this machine.
+//!
+//! `--asked` and `--answered` say which decision this write opened or answered, and log it as the
+//! task's `question` or `answer` event (state.md, "events/"), from `--decisions`. One event per
+//! question: none for a decision that mirrors a dialog, whose question the session hook logged.
+//! Without them nothing is logged.
 //!
 //! Prints one JSON object (`result`, and what was written); exit 0 on success, 1 on a usage or
 //! write error. Callers in skills treat a failure as non-fatal: the state is a view, not a record.
@@ -56,7 +61,7 @@ pub const USAGE: &str = "usage: baton-hook state write --context C --leaf L [--s
            [--kind task|review] [--agent A] [--repo R] [--branch B] [--worktree W]
            [--tracker JSON] [--workflow JSON --cause C] [--no-create]
        baton-hook state observe --context C --leaf L [--tracker JSON] [--decisions JSON]
-           [--branches JSON]
+           [--branches JSON] [--asked ID | --answered ID]
        baton-hook state remove --context C --leaf L
        baton-hook state prune --context C
        baton-hook state derive [--now <RFC 3339>] < inputs.json
@@ -79,10 +84,23 @@ const VALUED: &[&str] = &[
     "cause",
     "decisions",
     "branches",
+    "asked",
+    "answered",
 ];
 
 /// The options `observe` takes: only the tracker owner's parts.
-const OBSERVE: &[&str] = &["context", "leaf", "tracker", "decisions", "branches"];
+const OBSERVE: &[&str] = &[
+    "context",
+    "leaf",
+    "tracker",
+    "decisions",
+    "branches",
+    "asked",
+    "answered",
+];
+
+/// The `source` of the events a tracker write logs (state.md, "events/").
+const SOURCE: &str = "tracker";
 
 struct Opts {
     verb: String,
@@ -125,7 +143,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         }
     }
     if verb == "write" {
-        for k in ["decisions", "branches"] {
+        for k in ["decisions", "branches", "asked", "answered"] {
             if v.contains_key(k) {
                 return Err(format!("--{k} is the tracker owner's: use observe"));
             }
@@ -277,6 +295,28 @@ fn observe(o: &Opts, store: &Store, leaf: &str) -> Result<Value, String> {
         Some(v) => Some(BranchEntry::observe(&v, &now).map_err(|e| format!("--branches: {e}"))?),
     };
     let create = tracker.as_ref().is_some_and(TrackerTask::active);
+    // The log line first, as every writer does. A failed append must not cost the snapshot, so it
+    // is reported after it.
+    let mut logged = Ok(());
+    if create || store.task_path(leaf).exists() {
+        let find = |k: &str| {
+            let id = o.v.get(k).filter(|s| !s.is_empty())?;
+            decisions.as_ref()?.items.iter().find(|d| d.id == *id)
+        };
+        let body = match (find("asked"), find("answered")) {
+            (Some(d), _) if !mirrors_dialog(store, leaf, d) => Some(Body::Question {
+                text: d.question.clone(),
+                options: d.options.clone(),
+                decision: Some(d.id.clone()),
+                tool: None,
+            }),
+            (None, Some(d)) => answer_of(d),
+            _ => None,
+        };
+        if let Some(b) = body {
+            logged = store.append(&Event::new(b, &now, SOURCE, None, Some(leaf)));
+        }
+    }
     let written = store
         .update_task(leaf, create, |t| {
             if let Some(tr) = tracker {
@@ -297,7 +337,53 @@ fn observe(o: &Opts, store: &Store, leaf: &str) -> Result<Value, String> {
             }
         })
         .map_err(|e| e.to_string())?;
+    logged.map_err(|e| format!("event log: {e}"))?;
     Ok(json!({"result": format!("{written:?}").to_lowercase(), "leaf": leaf}))
+}
+
+/// The decision's last answer, as an event. `reader` when it came through a channel (a frontend
+/// passes `--via`), else the person answered in the session, which recorded it.
+fn answer_of(d: &Decision) -> Option<Body> {
+    let r = d.replies.iter().rev().find(|r| r.kind == "answer")?;
+    let via = r.via.as_deref().is_some_and(|v| !v.is_empty());
+    Some(Body::Answer {
+        text: r.text.clone(),
+        decision: Some(d.id.clone()),
+        from: if via { "reader" } else { "person" }.into(),
+    })
+}
+
+/// Whether `d` is a frontend's copy of a question in a dialog that is open in one of the task's
+/// sessions (fermata poses those, so they can be answered there). The session hook logged that
+/// question when the dialog opened, with its `tool`.
+fn mirrors_dialog(store: &Store, leaf: &str, d: &Decision) -> bool {
+    if d.asked_by.as_deref() != Some("session") {
+        return false;
+    }
+    let open = store.sessions().into_iter().find_map(|(_, s)| {
+        let s = s.ok()?;
+        let w = s.waiting?;
+        let ours = s.leaf.as_deref() == Some(leaf) && s.status != "ended";
+        (ours && w.tool.is_some() && w.kind != "permission").then_some(w)
+    });
+    let Some(w) = open else { return false };
+    let same = |text: &str| same_text(text, &d.question);
+    same(&w.text)
+        || baton_state::read::Cursor::new(store.log_path(Some(leaf)))
+            .read_new()
+            .into_iter()
+            .flatten()
+            .filter(|e| e.at >= w.since)
+            .any(|e| matches!(e.body(), Some(Body::Question { text, tool: Some(_), .. }) if same(&text)))
+}
+
+/// Whether `copy` is `text`, trimmed, or the start of it cut with an ellipsis.
+fn same_text(text: &str, copy: &str) -> bool {
+    let (text, copy) = (text.trim(), copy.trim());
+    text == copy
+        || copy
+            .strip_suffix('…')
+            .is_some_and(|c| !c.is_empty() && text.starts_with(c))
 }
 
 fn write(o: &Opts, store: &Store, leaf: &str) -> Result<Value, String> {
@@ -916,6 +1002,142 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
+    fn a_decision_write_logs_its_question_and_answer() {
+        let dir = std::env::temp_dir().join(format!("baton-hook-asked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::new(&dir, "jbh").unwrap();
+        let obs = |leaf: &str, status: &str, decisions: &str, extra: &[&str]| {
+            let tracker = json!({"id": leaf, "title": "T", "status": status}).to_string();
+            let mut v = a(&["observe", "--context", "jbh", "--leaf", leaf]);
+            v.extend(a(&["--tracker", &tracker, "--decisions", decisions]));
+            v.extend(a(extra));
+            main(&v, Some(dir.clone()))
+        };
+        let events = |leaf: &str| -> Vec<Event> {
+            read::Cursor::new(store.log_path(Some(leaf)))
+                .read_new()
+                .into_iter()
+                .map(Result::unwrap)
+                .collect()
+        };
+        let open = r#"[{"id":"d0","question":"Old?","options":[],"status":"open"},
+            {"id":"d1","question":"Q?","options":["a","b"],"asked_by":"session","status":"open"}]"#;
+        assert_eq!(obs("l", "in_progress", open, &["--asked", "d1"]), 0);
+        let ev = events("l");
+        assert_eq!(ev.len(), 1);
+        assert_eq!(
+            (
+                ev[0].source.as_str(),
+                ev[0].session_id.as_deref(),
+                ev[0].leaf.as_deref()
+            ),
+            ("tracker", None, Some("l"))
+        );
+        assert_eq!(
+            ev[0].body().unwrap(),
+            Body::Question {
+                text: "Q?".into(),
+                options: vec!["a".into(), "b".into()],
+                decision: Some("d1".into()),
+                tool: None
+            }
+        );
+        // The answer: the last one given, and who typed it.
+        let answered = |via: &str| {
+            format!(
+                r#"[{{"id":"d1","question":"Q?","options":["a","b"],"status":"answered","replies":[
+                  {{"kind":"answer","text":"1","at":"2026-12-01T00:00:00Z","by":"user","via":null}},
+                  {{"kind":"answer","text":"Option 2: b","at":"2026-12-01T00:01:00Z","by":"user","via":{via}}}]}}]"#
+            )
+        };
+        for (via, from) in [("null", "person"), (r#""fermata""#, "reader")] {
+            assert_eq!(
+                obs("l", "in_progress", &answered(via), &["--answered", "d1"]),
+                0
+            );
+            assert_eq!(
+                events("l").last().unwrap().body().unwrap(),
+                Body::Answer {
+                    text: "Option 2: b".into(),
+                    decision: Some("d1".into()),
+                    from: from.into()
+                }
+            );
+        }
+        // An id the list lacks logs nothing; neither does a task with no file that isn't active.
+        assert_eq!(obs("l", "in_progress", open, &["--asked", "d9"]), 0);
+        assert_eq!(events("l").len(), 3);
+        assert_eq!(obs("other", "closed", open, &["--asked", "d1"]), 0);
+        assert!(!store.log_path(Some("other")).exists());
+
+        // A frontend's copy of an open dialog: the hook already logged each of its questions.
+        let long = "x".repeat(2100);
+        let at = store.now();
+        for text in ["First?", &long] {
+            let q = Body::Question {
+                text: text.into(),
+                options: vec![],
+                decision: None,
+                tool: Some("AskUserQuestion".into()),
+            };
+            store
+                .append(&Event::new(
+                    q,
+                    &at,
+                    "hook:claude-code",
+                    Some("s"),
+                    Some("l"),
+                ))
+                .unwrap();
+        }
+        store
+            .update_session("s", true, |s| {
+                s.leaf = Some("l".into());
+                s.status = "needs_input".into();
+                let mut w = baton_state::Waiting::new("question", "First?", &at);
+                w.tool = Some("AskUserQuestion".into());
+                s.waiting = Some(w);
+            })
+            .unwrap();
+        let n = events("l").len();
+        let posed = |q: &str, by: &str| {
+            json!([{"id":"d2","question":q,"options":[],"asked_by":by,"status":"open"}]).to_string()
+        };
+        let cut = format!("{}…", "x".repeat(2000));
+        for q in ["First?", cut.as_str()] {
+            assert_eq!(
+                obs("l", "in_progress", &posed(q, "session"), &["--asked", "d2"]),
+                0
+            );
+        }
+        assert_eq!(
+            events("l").len(),
+            n,
+            "no second event for a mirrored dialog"
+        );
+        // Another question while the dialog is open is its own.
+        assert_eq!(
+            obs(
+                "l",
+                "in_progress",
+                &posed("Else?", "session"),
+                &["--asked", "d2"]
+            ),
+            0
+        );
+        assert_eq!(
+            obs(
+                "l",
+                "in_progress",
+                &posed("First?", "orchestrator"),
+                &["--asked", "d2"]
+            ),
+            0
+        );
+        assert_eq!(events("l").len(), n + 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
     fn observes_the_tracker_parts() {
         let dir = std::env::temp_dir().join(format!("baton-hook-obs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -950,6 +1172,7 @@ mod tests {
         assert_eq!(t.decisions.as_ref().unwrap().items[0].id, "d1");
         assert_eq!(t.last_activity.what, "created", "observe is not activity");
         assert!(!store.log_path(Some("l")).exists(), "and logs no event");
+        assert_eq!(t.decisions.as_ref().unwrap().items[0].status, "open");
         // A branch keeps the change the forge last showed on it.
         store
             .update_task("l", false, |t| {
